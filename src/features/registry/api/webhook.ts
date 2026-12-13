@@ -66,7 +66,7 @@ export async function POST(request: NextRequest) {
       if (!settlementResult.ok) return settlementResult.response;
 
       const { settlement } = settlementResult;
-      const { name, email, message, code, addressFields } = mapStripeMetadataToContributor(
+      const { name, email, message, code, unitCount, addressFields } = mapStripeMetadataToContributor(
         paymentIntent.metadata,
         { trimIdentity: false }
       );
@@ -81,6 +81,7 @@ export async function POST(request: NextRequest) {
           name,
           email,
           amount: settlement.baseAmount,
+          ...(unitCount !== undefined ? { unitCount } : {}),
           code,
           message,
           coverFee: settlement.coverFee,
@@ -100,6 +101,7 @@ export async function POST(request: NextRequest) {
               name,
               email,
               amount: settlement.baseAmount,
+              ...(unitCount !== undefined ? { unitCount } : {}),
               message,
               coverFee: settlement.coverFee,
               stripePaymentIntentId: settlement.stripePaymentIntentId,

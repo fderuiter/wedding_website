@@ -1916,5 +1916,56 @@ describe('POST /api/registry/contribute', () => {
       expect(allowedByMetaRes.status).toBe(200);
       expect(registryService.contributeToItem).toHaveBeenCalledTimes(1);
     });
+
+    it('prefers mapped.unitCount from verified Stripe PaymentIntent metadata over client-submitted unitCount', async () => {
+      mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+        id: 'pi_units_meta_pref',
+        client_secret: 'pi_units_meta_pref_secret',
+        status: 'succeeded',
+        currency: 'usd',
+        amount: 24000,
+        amount_received: 24000,
+        metadata: {
+          itemId: 'item-123',
+          baseAmount: '240.00',
+          coverFee: 'false',
+          unitCount: '2',
+          contributorName: 'Jordan Lee',
+          contributorEmail: 'jordan@example.com',
+        },
+      });
+      (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+        ...mockItem,
+        amountContributed: 240,
+        contributors: [],
+      });
+
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/registry/contribute', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            itemId: 'item-123',
+            name: 'Jordan Lee',
+            email: 'jordan@example.com',
+            amount: 240,
+            unitCount: 1,
+            coverFee: false,
+            paymentIntentId: 'pi_units_meta_pref',
+            clientSecret: 'pi_units_meta_pref_secret',
+          }),
+        })
+      );
+
+      expect(res.status).toBe(200);
+      expect(registryService.contributeToItem).toHaveBeenCalledWith(
+        'item-123',
+        expect.objectContaining({
+          amount: 240,
+          unitCount: 2,
+          stripePaymentIntentId: 'pi_units_meta_pref',
+        })
+      );
+    });
   });
 });

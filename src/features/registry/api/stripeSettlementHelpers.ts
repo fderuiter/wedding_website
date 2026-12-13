@@ -180,14 +180,38 @@ function truncateStripeMetadata(value?: string | null): string {
 
 type StripeMetadataSerializerInput = AddressInput & {
   itemId: string; itemName: string; baseAmount: number; feeAmount: number; coverFee: boolean; totalChargeAmount: number;
+  unitCount?: number | null;
   contributorName?: string | null; contributorEmail?: string | null; contributorMessage?: string | null; invitationCode?: string | null;
 };
+
+function serializeStripeMetadataUnitCount(unitCount?: number | null): string | undefined {
+  if (unitCount === undefined) {
+    return undefined;
+  }
+  if (typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0) {
+    return String(unitCount);
+  }
+  return '';
+}
+
+function parseStripeMetadataUnitCount(raw?: string): number | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
 
 export function serializeStripePaymentIntentMetadata(input: StripeMetadataSerializerInput): Record<string, string> {
   const addressMetadata: Record<string, string> = {};
   for (const key of ADDRESS_KEYS) {
     addressMetadata[key] = truncateStripeMetadata(input[key]?.trim());
   }
+  const serializedUnitCount = serializeStripeMetadataUnitCount(input.unitCount);
   return {
     itemId: truncateStripeMetadata(input.itemId),
     itemName: truncateStripeMetadata(input.itemName),
@@ -195,6 +219,7 @@ export function serializeStripePaymentIntentMetadata(input: StripeMetadataSerial
     feeAmount: input.feeAmount.toFixed(2),
     coverFee: input.coverFee ? 'true' : 'false',
     totalChargeAmount: input.totalChargeAmount.toFixed(2),
+    ...(serializedUnitCount !== undefined ? { unitCount: serializedUnitCount } : {}),
     contributorName: truncateStripeMetadata(input.contributorName),
     contributorEmail: truncateStripeMetadata(input.contributorEmail),
     contributorMessage: truncateStripeMetadata(input.contributorMessage),
@@ -285,6 +310,7 @@ export function mapStripeMetadataToContributor(metadata: Record<string, string |
     email: pick(meta.contributorEmail) || null,
     message: pick(meta.contributorMessage) || null,
     code: pick(meta.invitationCode) || undefined,
+    unitCount: parseStripeMetadataUnitCount(meta.unitCount),
     addressFields: buildOptionalAddressFields(meta, { trim: true }),
   };
 }

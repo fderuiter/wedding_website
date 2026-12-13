@@ -127,6 +127,7 @@ interface SyncedPaymentIntentSnapshot {
   clientSecret: string;
   baseAmountCents: number;
   coverFee: boolean;
+  unitCount?: number;
   hasGuestMetadata: boolean;
   name: string;
   email: string;
@@ -168,6 +169,15 @@ function isPasscodeOrAccessSubmissionError(
   return /wedding passcode|sign in with.*passcode|household invitation code|access denied|forbidden/i.test(
     errorMessage
   );
+}
+
+function isNonRetryablePaymentIntentError(
+  errorMessage: string | null,
+  has403Status: boolean
+): boolean {
+  if (!errorMessage) return false;
+  if (isPasscodeOrAccessSubmissionError(errorMessage, has403Status)) return true;
+  return /group gifting is currently disabled/i.test(errorMessage);
 }
 
 /**
@@ -498,6 +508,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   });
 
   const isEmailRequired = requireEmailWhenUnverified && !isCodeLocked;
+  const requestedUnitCount =
+    isWholeUnitSelection && Number.isInteger(selectedUnits) && selectedUnits > 0
+      ? selectedUnits
+      : undefined;
   if (isCodeLocked && !hasLockedCodeOnce) {
     setHasLockedCodeOnce(true);
   }
@@ -677,13 +691,27 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     [guestVerificationKey]
   );
   const paymentIntentErrorRef = useRef<string | null>(null);
+  const [paymentIntentRetryCount, setPaymentIntentRetryCount] = useState(0);
   const [isSubmissionAccessDenied, setIsSubmissionAccessDenied] = useState(false);
   const hasUnverifiedInvitationCode = Boolean(invitationCode.trim()) && !isCodeLocked;
   const isBusy = isSubmitting || isCardProcessing;
+  const isBlockingPaymentIntentError =
+    isCardMode &&
+    Boolean(paymentIntentError) &&
+    isNonRetryablePaymentIntentError(paymentIntentError, isSubmissionAccessDenied);
   const isEffectiveSubmitDisabled =
     isSubmitDisabled ||
     isCardProcessing ||
-    (isCardMode && Boolean(paymentIntentError) && !hasUnverifiedInvitationCode);
+    (isBlockingPaymentIntentError && !hasUnverifiedInvitationCode);
+
+  const handleRetryPaymentSetup = () => {
+    paymentIntentErrorRef.current = null;
+    setPaymentIntentError(null);
+    setIsSubmissionAccessDenied(false);
+    setSubmissionError(null);
+    setModalStatusMessage('');
+    setPaymentIntentRetryCount((count) => count + 1);
+  };
 
   // Stripe PaymentIntent state (only used in Card Checkout mode, scoped by item.id)
   const [paymentIntentData, setPaymentIntentData] = useState<{
@@ -859,7 +887,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       currentSynced &&
       !currentSynced.isMock &&
       currentSynced.baseAmountCents === baseAmountCents &&
-      currentSynced.coverFee === effectiveCoverFee
+      currentSynced.coverFee === effectiveCoverFee &&
+      currentSynced.unitCount === requestedUnitCount
     ) {
       return;
     }
@@ -879,6 +908,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           itemId: item.id,
           amount: baseContributionAmount,
           coverFee: effectiveCoverFee,
+          ...(requestedUnitCount !== undefined ? { unitCount: requestedUnitCount } : {}),
           ...(existingPaymentIntentId && existingClientSecret
             ? {
               paymentIntentId: existingPaymentIntentId,
@@ -900,6 +930,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             clientSecret: res.clientSecret,
             baseAmountCents,
             coverFee: effectiveCoverFee,
+            unitCount: requestedUnitCount,
             hasGuestMetadata: false,
             name: '',
             email: '',
@@ -936,6 +967,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             clientSecret: mockSecret,
             baseAmountCents,
             coverFee: effectiveCoverFee,
+            unitCount: requestedUnitCount,
             hasGuestMetadata: false,
             name: '',
             email: '',
@@ -997,6 +1029,8 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     hasPasscodeSession,
     baseContributionAmount,
     effectiveCoverFee,
+    requestedUnitCount,
+    paymentIntentRetryCount,
     setPaymentIntentError,
     setSubmissionError,
   ]);
@@ -1061,9 +1095,18 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     }
 
     if (isCardMode && paymentIntentErrorRef.current) {
-      setSubmissionError(paymentIntentErrorRef.current);
-      setModalStatusMessage(paymentIntentErrorRef.current);
-      return;
+      const isBlockingError = isNonRetryablePaymentIntentError(
+        paymentIntentErrorRef.current,
+        isSubmissionAccessDenied
+      );
+      if (isBlockingError) {
+        setSubmissionError(paymentIntentErrorRef.current);
+        setModalStatusMessage(paymentIntentErrorRef.current);
+        return;
+      }
+      paymentIntentErrorRef.current = null;
+      setPaymentIntentError(null);
+      setIsSubmissionAccessDenied(false);
     }
 
     if (!validateContribution(verifiedIdentity)) {
@@ -1155,6 +1198,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
         !currentSynced.clientSecret ||
         currentSynced.baseAmountCents !== baseAmountCents ||
         currentSynced.coverFee !== effectiveCoverFee ||
+        currentSynced.unitCount !== requestedUnitCount ||
         !currentSynced.hasGuestMetadata ||
         currentSynced.name !== normalizedName ||
         currentSynced.email !== normalizedEmail ||
@@ -1184,6 +1228,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             itemId: item.id,
             amount: baseContributionAmount,
             coverFee: effectiveCoverFee,
+            ...(requestedUnitCount !== undefined ? { unitCount: requestedUnitCount } : {}),
             ...(hasRealSyncedIntent && currentSynced?.paymentIntentId && syncClientSecret
               ? {
                 paymentIntentId: currentSynced.paymentIntentId,
@@ -1204,12 +1249,16 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           if (intentRes?.paymentIntentId && intentRes?.clientSecret) {
             intentId = intentRes.paymentIntentId;
             secret = intentRes.clientSecret;
+            paymentIntentErrorRef.current = null;
+            setPaymentIntentError(null);
+            setIsSubmissionAccessDenied(false);
             syncedPaymentIntentRef.current = {
               itemId: item.id,
               paymentIntentId: intentRes.paymentIntentId,
               clientSecret: intentRes.clientSecret,
               baseAmountCents,
               coverFee: effectiveCoverFee,
+              unitCount: requestedUnitCount,
               hasGuestMetadata: true,
               name: normalizedName,
               email: normalizedEmail,
@@ -1239,6 +1288,12 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             intentId = 'pi_mock_intent';
             secret = 'pi_mock_secret';
           } else {
+            const intentErrorMessage =
+              intentErr instanceof Error && intentErr.message.trim()
+                ? intentErr.message.trim()
+                : 'Unable to initialize card checkout right now. Please try again.';
+            paymentIntentErrorRef.current = intentErrorMessage;
+            setPaymentIntentError(intentErrorMessage);
             throw intentErr;
           }
         }
@@ -3090,6 +3145,25 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           {submissionError && (
             <FormGroup state="error" className="mb-3">
               <FormMessage>{submissionError}</FormMessage>
+              {isCardMode &&
+                Boolean(paymentIntentError) &&
+                !isSubmissionAccessDenied &&
+                !isNonRetryablePaymentIntentError(submissionError, isSubmissionAccessDenied) && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="retry-payment-setup-button"
+                    onClick={handleRetryPaymentSetup}
+                    disabled={isBusy}
+                    className="inline-flex items-center gap-1.5 text-xs bg-white dark:bg-slate-900"
+                  >
+                    <Icon name="RotateCw" className="w-3.5 h-3.5" aria-hidden="true" />
+                    Retry Payment Setup
+                  </Button>
+                </div>
+              )}
               {isPasscodeOrAccessSubmissionError(submissionError, isSubmissionAccessDenied) && (
                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
                   <Link

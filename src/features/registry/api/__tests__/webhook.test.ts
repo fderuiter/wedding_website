@@ -1021,4 +1021,58 @@ describe('POST /api/registry/webhook/stripe', () => {
       }
     });
   });
+
+  it('propagates unitCount from Stripe metadata on payment_intent.succeeded webhooks', async () => {
+    const mockPaymentIntent = {
+      id: 'pi_webhook_units_2',
+      status: 'succeeded',
+      amount: 24000,
+      amount_received: 24000,
+      currency: 'usd',
+      latest_charge: 'ch_webhook_units_2',
+      created: 1731763200,
+      metadata: {
+        itemId: 'phys-dinnerware-1',
+        contributorName: 'Jordan Lee',
+        contributorEmail: 'jordan@example.com',
+        coverFee: 'false',
+        baseAmount: '240.00',
+        unitCount: '2',
+      },
+    };
+
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'payment_intent.succeeded',
+      data: { object: mockPaymentIntent },
+    });
+    (registryService.contributeToItem as jest.Mock).mockResolvedValueOnce({
+      id: 'phys-dinnerware-1',
+      name: 'Ceramic Dinnerware Set',
+      amountContributed: 240,
+      contributors: [],
+    });
+
+    const response = await POST(
+      new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+        method: 'POST',
+        headers: { 'stripe-signature': 't=12345,v1=validsig' },
+        body: JSON.stringify({
+          type: 'payment_intent.succeeded',
+          data: { object: mockPaymentIntent },
+        }),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(registryService.contributeToItem).toHaveBeenCalledWith(
+      'phys-dinnerware-1',
+      expect.objectContaining({
+        name: 'Jordan Lee',
+        email: 'jordan@example.com',
+        amount: 240,
+        unitCount: 2,
+        stripePaymentIntentId: 'pi_webhook_units_2',
+      })
+    );
+  });
 });

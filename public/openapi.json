@@ -30703,6 +30703,13 @@
                     "minimum": 0,
                     "exclusiveMinimum": true
                   },
+                  "unitCount": {
+                    "nullable": true,
+                    "type": "integer",
+                    "minimum": 0,
+                    "exclusiveMinimum": true,
+                    "maximum": 9007199254740991
+                  },
                   "coverFee": {
                     "default": false,
                     "type": "boolean"

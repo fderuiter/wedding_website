@@ -577,4 +577,150 @@ describe('POST /api/registry/payment-intent', () => {
     expect(getStripeInstance).not.toHaveBeenCalled();
     expect(mockPaymentIntentsCreate).not.toHaveBeenCalled();
   });
+
+  it('validates and serializes unitCount for multi-unit physical group gifts and clears unitCount on custom-amount updates', async () => {
+    const physicalGroupItem = {
+      id: 'phys-dinnerware-1',
+      name: 'Ceramic Dinnerware Set',
+      price: 120,
+      quantity: 6,
+      amountContributed: 240,
+      purchased: false,
+      isGroupGift: true,
+      isSample: false,
+      itemType: 'PHYSICAL',
+      contributors: [
+        { status: 'CONFIRMED', amount: 240, refundedAmount: 0, unitCount: 2 },
+      ],
+    };
+    (registryService.getItemById as jest.Mock).mockResolvedValue(physicalGroupItem);
+
+    // Valid whole-unit request (2 units * $120 = $240, remainingUnits = 4)
+    const validRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'phys-dinnerware-1',
+          amount: 240,
+          unitCount: 2,
+          coverFee: false,
+          name: 'Jordan Lee',
+          email: 'jordan@example.com',
+        }),
+      })
+    );
+    expect(validRes.status).toBe(200);
+    expect(mockPaymentIntentsCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 24000,
+        metadata: expect.objectContaining({
+          itemId: 'phys-dinnerware-1',
+          baseAmount: '240.00',
+          unitCount: '2',
+        }),
+      })
+    );
+
+    // Reject unitCount mismatching contribution amount
+    const mismatchRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'phys-dinnerware-1',
+          amount: 180,
+          unitCount: 2,
+          coverFee: false,
+        }),
+      })
+    );
+    expect(mismatchRes.status).toBe(400);
+
+    // Reject unitCount exceeding remainingUnits (4 remaining, requesting 5)
+    const exceedRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'phys-dinnerware-1',
+          amount: 600,
+          unitCount: 5,
+          coverFee: false,
+        }),
+      })
+    );
+    expect(exceedRes.status).toBe(400);
+
+    // Updating an existing PaymentIntent from whole units to custom dollar amount clears metadata.unitCount
+    mockPaymentIntentsRetrieve.mockResolvedValueOnce({
+      id: 'pi_test_existing_456',
+      status: 'requires_payment_method',
+      client_secret: 'pi_test_existing_456_secret_def',
+      metadata: {
+        itemId: 'phys-dinnerware-1',
+        unitCount: '2',
+      },
+    });
+    const updateCustomRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'phys-dinnerware-1',
+          amount: 150,
+          coverFee: false,
+          paymentIntentId: 'pi_test_existing_456',
+          clientSecret: 'pi_test_existing_456_secret_def',
+        }),
+      })
+    );
+    expect(updateCustomRes.status).toBe(200);
+    expect(mockPaymentIntentsUpdate).toHaveBeenCalledWith(
+      'pi_test_existing_456',
+      expect.objectContaining({
+        amount: 15000,
+        metadata: expect.objectContaining({
+          unitCount: '',
+        }),
+      })
+    );
+  });
+
+  it('rejects unitCount on cash and experience funds with HTTP 400', async () => {
+    const cashFundRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'fund-101',
+          amount: 100,
+          unitCount: 1,
+          coverFee: false,
+        }),
+      })
+    );
+    expect(cashFundRes.status).toBe(400);
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled();
+
+    (registryService.getItemById as jest.Mock).mockResolvedValueOnce({
+      ...mockCashFundItem,
+      id: 'exp-102',
+      itemType: 'EXPERIENCE_FUND',
+    });
+    const expFundRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/payment-intent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: 'exp-102',
+          amount: 100,
+          unitCount: 1,
+          coverFee: false,
+        }),
+      })
+    );
+    expect(expFundRes.status).toBe(400);
+    expect(mockPaymentIntentsCreate).not.toHaveBeenCalled();
+  });
 });

@@ -19,6 +19,7 @@ import { parseJsonRequestBody } from '@/utils/contentType';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { prisma } from '@/lib/prisma';
+import { computeItemCapacity } from '@/lib/registry/capacityMath';
 import { getHydratedGuestInvitation } from '@/lib/requestContext';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
@@ -96,7 +97,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const {
-    itemId, amount, coverFee, paymentIntentId, clientSecret,
+    itemId, amount, unitCount, coverFee, paymentIntentId, clientSecret,
     name, email, message, code, ...addressFields
   } = parseResult.data;
 
@@ -123,23 +124,49 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }
   }
 
-  const isFund =
-    targetItem.itemType === 'CASH_FUND' || targetItem.itemType === 'EXPERIENCE_FUND';
-  const quantity = isFund ? 1 : Math.max(1, Math.floor(targetItem.quantity || 1));
-  const unitPriceCents = Math.round(targetItem.price * 100);
-  const totalTargetCents = unitPriceCents * quantity;
-  const contributedCents = Math.round(targetItem.amountContributed * 100);
-  const remainingCents = totalTargetCents - contributedCents;
+  const capacity = computeItemCapacity(targetItem);
+  const {
+    isFund,
+    unitPriceCents,
+    remainingUnits,
+  } = capacity;
+  const remainingCents =
+    !isFund && !targetItem.isGroupGift ? capacity.wholeUnitRemainingCents : capacity.remainingCents;
   const contributionCents = Math.round(amount * 100);
+  const requestedUnitCount =
+    typeof unitCount === 'number' && Number.isInteger(unitCount) && unitCount > 0
+      ? unitCount
+      : null;
+
+  if (requestedUnitCount !== null && isFund) {
+    throw new ApiError(400, 'Unit count is not supported for cash or experience funds.');
+  }
 
   if (contributionCents > remainingCents) {
     throw new ApiError(400, 'Contribution cannot be greater than the remaining amount.');
   }
 
+  let resolvedUnitCount: number | undefined;
   if (!isFund && !targetItem.isGroupGift && unitPriceCents > 0) {
     if (contributionCents < unitPriceCents || contributionCents % unitPriceCents !== 0) {
       throw new ApiError(400, 'Contribution amount must match a whole number of available units.');
     }
+    const derivedUnits = Math.round(contributionCents / unitPriceCents);
+    if (requestedUnitCount !== null && requestedUnitCount !== derivedUnits) {
+      throw new ApiError(400, 'Selected unit count does not match the contribution amount.');
+    }
+    if (derivedUnits > remainingUnits) {
+      throw new ApiError(400, 'Contribution cannot be greater than the remaining amount.');
+    }
+    resolvedUnitCount = derivedUnits;
+  } else if (!isFund && requestedUnitCount !== null) {
+    if (requestedUnitCount > remainingUnits) {
+      throw new ApiError(400, 'Contribution cannot be greater than the remaining amount.');
+    }
+    if (unitPriceCents > 0 && contributionCents !== requestedUnitCount * unitPriceCents) {
+      throw new ApiError(400, 'Selected unit count does not match the contribution amount.');
+    }
+    resolvedUnitCount = requestedUnitCount;
   }
 
   const [session, isAdmin, isPasscodeGuest] = await Promise.all([
@@ -198,6 +225,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     feeAmount,
     coverFee: Boolean(coverFee),
     totalChargeAmount,
+    unitCount: resolvedUnitCount ?? (paymentIntentId ? null : undefined),
     contributorName: name,
     contributorEmail: trimmedEmail,
     contributorMessage: message,

@@ -857,4 +857,214 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
       email: '',
     });
   });
+
+  it('recovers from transient background payment-intent errors via Retry Payment Setup button without disabling Submit', async () => {
+    let shouldFail = true;
+    postSpy.mockImplementation(async (url) => {
+      if (url === '/api/registry/payment-intent') {
+        if (shouldFail) {
+          throw new Error('Unable to initialize card checkout right now. Please try again.');
+        }
+        return {
+          clientSecret: 'pi_retry_ok_secret',
+          paymentIntentId: 'pi_retry_ok',
+          amount: 100,
+          feeAmount: 0,
+        };
+      }
+      return {};
+    });
+
+    render(
+      <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={unconfiguredFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_real_publishable_12345"
+          />
+        </Overlay>
+      </GuestSessionProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Contribution Amount/i), { target: { value: '100' } });
+
+    // Background setup fails -> error banner and Retry Payment Setup appear, Submit stays enabled
+    const retryAlert = await screen.findByRole('alert');
+    expect(retryAlert).toHaveTextContent(
+      'Unable to initialize card checkout right now. Please try again.'
+    );
+    const retryButton = screen.getByTestId('retry-payment-setup-button');
+    expect(retryButton).toHaveTextContent('Retry Payment Setup');
+    expect(screen.getByRole('button', { name: 'Submit Contribution' })).not.toBeDisabled();
+
+    // Server recovers and guest clicks Retry Payment Setup
+    shouldFail = false;
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      const intentCalls = postSpy.mock.calls.filter(([url]) => url === '/api/registry/payment-intent');
+      expect(intentCalls.length).toBeGreaterThanOrEqual(2);
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('retry-payment-setup-button')).not.toBeInTheDocument();
+    });
+  });
+
+  it('allows clicking Submit directly after a transient background setup error to sync and complete checkout', async () => {
+    let shouldFail = true;
+    postSpy.mockImplementation(async (url) => {
+      if (url === '/api/registry/payment-intent') {
+        if (shouldFail) {
+          throw new Error('Temporary payment gateway timeout');
+        }
+        return {
+          clientSecret: 'pi_submit_recover_secret',
+          paymentIntentId: 'pi_submit_recover',
+          amount: 100,
+          feeAmount: 0,
+        };
+      }
+      return {};
+    });
+    mockConfirmPayment.mockResolvedValueOnce({
+      paymentIntent: {
+        id: 'pi_submit_recover',
+        client_secret: 'pi_submit_recover_secret',
+        status: 'succeeded',
+      },
+    });
+
+    render(
+      <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={unconfiguredFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_real_publishable_12345"
+          />
+        </Overlay>
+      </GuestSessionProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Jordan Lee' } });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: 'jordan@example.com' },
+    });
+    fireEvent.change(screen.getByLabelText(/Contribution Amount/i), { target: { value: '100' } });
+
+    const submitAlert = await screen.findByRole('alert');
+    expect(submitAlert).toHaveTextContent('Temporary payment gateway timeout');
+    const submitButton = screen.getByRole('button', { name: 'Submit Contribution' });
+    expect(submitButton).not.toBeDisabled();
+
+    // Server recovers; guest clicks Submit directly without clicking Retry first
+    shouldFail = false;
+    fireEvent.click(submitButton);
+
+    await waitFor(() => {
+      expect(screen.getByText('Contribution Confirmed!')).toBeInTheDocument();
+    });
+    expect(mockConfirmPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clientSecret: 'pi_submit_recover_secret',
+      })
+    );
+  });
+
+  it('sends unitCount to payment-intent when buying whole units on a multi-unit physical group gift and updates when switching modes', async () => {
+    const multiUnitPhysicalGroupGift: RegistryItem = createMockRegistryItem({
+      id: 'phys-dinnerware-1',
+      name: 'Ceramic Dinnerware Set',
+      description: 'Handcrafted stoneware dinnerware set.',
+      price: 120,
+      quantity: 6,
+      amountContributed: 240,
+      purchased: false,
+      isGroupGift: true,
+      itemType: 'PHYSICAL',
+      category: 'Kitchen',
+      paymentHandleType: undefined,
+      paymentHandle: undefined,
+      contributors: [],
+    });
+
+    mockConfirmPayment.mockResolvedValueOnce({
+      paymentIntent: {
+        id: 'pi_units_2',
+        client_secret: 'pi_units_2_secret',
+        status: 'succeeded',
+      },
+    });
+
+    postSpy.mockImplementation(async (url, body) => {
+      if (url === '/api/registry/payment-intent') {
+        const payload = (body ?? {}) as { amount?: number; paymentIntentId?: string };
+        return {
+          clientSecret: 'pi_units_2_secret',
+          paymentIntentId: payload.paymentIntentId || 'pi_units_2',
+          amount: payload.amount ?? 240,
+          feeAmount: 0,
+        };
+      }
+      return {};
+    });
+
+    render(
+      <GuestSessionProvider initialSession={{ isVerified: false, hasPasscodeSession: true }}>
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={multiUnitPhysicalGroupGift}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_real_publishable_12345"
+          />
+        </Overlay>
+      </GuestSessionProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Jordan Lee' } });
+    fireEvent.change(screen.getByLabelText(/Email Address/i), {
+      target: { value: 'jordan@example.com' },
+    });
+
+    // Switch to "Buy whole units" and choose 2 units ($240)
+    fireEvent.click(screen.getByRole('button', { name: /Buy whole units/i }));
+    const unitSelect = screen.getByLabelText(/Quantity to Claim/i);
+    fireEvent.change(unitSelect, { target: { value: '2' } });
+
+    await waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/api/registry/payment-intent',
+        expect.objectContaining({
+          itemId: 'phys-dinnerware-1',
+          amount: 240,
+          unitCount: 2,
+        })
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Contribution' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Contribution Confirmed!')).toBeInTheDocument();
+    });
+
+    const onSubmitCalls = postSpy.mock.calls.filter(
+      ([url, payload]) =>
+        url === '/api/registry/payment-intent' &&
+        Boolean((payload as { name?: string })?.name)
+    );
+    expect(onSubmitCalls).toHaveLength(1);
+    expect(onSubmitCalls[0][1]).toMatchObject({
+      itemId: 'phys-dinnerware-1',
+      amount: 240,
+      unitCount: 2,
+      name: 'Jordan Lee',
+    });
+  });
 });
