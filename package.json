@@ -261,7 +261,7 @@
   },
   "lint-staged": {
     "{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},.githooks/*}": "eslint --cache --cache-location .eslintcache --cache-strategy content --no-warn-ignored --no-error-on-unmatched-pattern --fix --max-warnings=0",
-    ".github/workflows/*.{yml,yaml}": "npm run check:action-pins",
+    "{.github/workflows/*.{yml,yaml},.github/actions/*/action.{yml,yaml}}": "npm run check:action-pins",
     "prisma/migrations/**/*.sql": "npm run lint:migrations",
     "{prisma/schema.prisma,src/lib/readinessManifest.ts}": "npm run check:prisma -- --skip-generate",
     "{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}": "npm run check:standalone -- --static-only",
