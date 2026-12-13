@@ -509,4 +509,101 @@ describe('POST /api/rsvp Route', () => {
       deliveryMode: 'after',
     });
   });
+
+  it('accepts unnamed PLUS_ONE dietary updates (empty string or OPEN_PLUS_ONE_PLACEHOLDER) in batch partyMembers', async () => {
+    mockGetGuestInviteSession.mockResolvedValue({
+      code: 'PLUS1OPEN26',
+      guestName: 'Alex Rivera',
+    });
+    mockSubmitSubEventRsvps.mockResolvedValue([
+      {
+        id: 'rsvp-open-1',
+        subEventId: 'se-1',
+        invitationCodeId: 'inv-open',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
+    ]);
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rsvps: [{ subEventId: 'se-1', status: 'attending' }],
+          partyMembers: [
+            {
+              id: 'm-plus1',
+              fullName: '',
+              dietaryNotes: 'Vegetarian, Nut-Free',
+            },
+            {
+              id: 'm-plus2',
+              fullName: 'Open Plus-One Slot',
+              dietaryNotes: 'Gluten-Free',
+            },
+          ],
+        }),
+      }),
+      {}
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(mockSubmitSubEventRsvps).toHaveBeenCalledWith(
+      'PLUS1OPEN26',
+      [{ subEventId: 'se-1', status: 'attending', plusOneCount: 0, dietaryNotes: '' }],
+      undefined,
+      {
+        partyMembers: [
+          {
+            id: 'm-plus1',
+            fullName: '',
+            dietaryNotes: 'Vegetarian, Nut-Free',
+          },
+          {
+            id: 'm-plus2',
+            fullName: 'Open Plus-One Slot',
+            dietaryNotes: 'Gluten-Free',
+          },
+        ],
+        onReceiptSnapshot: expect.any(Function),
+      }
+    );
+  });
+
+  it('rejects placeholder names like Plus-One #1 in batch partyMembers', async () => {
+    mockGetGuestInviteSession.mockResolvedValue({
+      code: 'PLACEHOLDER26',
+      guestName: 'Alex Rivera',
+    });
+
+    const res = await POST(
+      new NextRequest('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rsvps: [{ subEventId: 'se-1', status: 'attending' }],
+          partyMembers: [
+            {
+              id: 'm-plus1',
+              fullName: 'Plus-One #1',
+              dietaryNotes: 'Nut-Free',
+            },
+          ],
+        }),
+      }),
+      {}
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(400);
+    expect(json.success).toBe(false);
+    expect(json.error).toMatch(/real full name/i);
+    expect(mockSubmitSubEventRsvps).not.toHaveBeenCalled();
+  });
 });

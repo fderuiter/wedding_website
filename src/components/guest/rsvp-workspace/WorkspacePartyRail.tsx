@@ -68,6 +68,19 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
           </span>
         </div>
 
+        {dietaryBadges.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {dietaryBadges.map((badge) => (
+              <span
+                key={badge}
+                className="inline-flex items-center rounded-md bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 text-[11px] font-semibold text-rose-800 dark:text-rose-200 border border-rose-200 dark:border-rose-800"
+              >
+                {badge}
+              </span>
+            ))}
+          </div>
+        )}
+
         {effectiveRsvpOpen ? (
           <>
             <FormGroup
@@ -115,6 +128,9 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
                 onChange={(e) => onUpdatePartyDraft(member.id, 'dietaryNotes', e.target.value)}
                 placeholder="e.g. Vegetarian, Nut-Free"
               />
+              <p className="mt-1 text-[11px] leading-snug text-gray-600 dark:text-zinc-300">
+                Saved even before you add a companion name.
+              </p>
             </FormGroup>
           </>
         ) : (
@@ -171,7 +187,10 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
       {effectiveRsvpOpen ? (
         <>
           {isExpanded && (
-            <div className="space-y-2.5 pt-1 border-t border-gray-100 dark:border-zinc-700">
+            <div
+              id={`party-member-details-${member.id}`}
+              className="space-y-2.5 pt-1 border-t border-gray-100 dark:border-zinc-700"
+            >
               <FormGroup
                 required
                 state={memberError ? 'error' : 'default'}
@@ -273,10 +292,16 @@ const WorkspacePartyMemberCard = memo(function WorkspacePartyMemberCard({
               </Label>
               <button
                 type="button"
+                aria-expanded={isExpanded}
+                aria-controls={`party-member-details-${member.id}`}
                 onClick={() => onToggleExpanded(member.id)}
                 className="text-[11px] font-semibold text-[var(--color-primary-text)] dark:text-red-300 underline hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] rounded"
               >
-                {isExpanded ? 'Hide Details' : 'Edit Contact'}
+                {isExpanded
+                  ? 'Hide Details'
+                  : member.role === 'CHILD'
+                    ? 'Edit Name'
+                    : 'Edit Contact'}
               </button>
             </div>
             <Input

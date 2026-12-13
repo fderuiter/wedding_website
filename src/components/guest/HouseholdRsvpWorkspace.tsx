@@ -1049,7 +1049,7 @@ function HouseholdRsvpWorkspaceComponent({
           memberIdsToExpand.push(member.id);
         }
       }
-      if (member.role !== 'CHILD') {
+      if (member.role !== 'CHILD' && member.role !== 'PLUS_ONE') {
         const emailError = validateOptionalContactEmail(member.email);
         const phoneError = validateOptionalContactPhone(member.phone);
         if (emailError || phoneError) {
@@ -1080,12 +1080,23 @@ function HouseholdRsvpWorkspaceComponent({
     setPartyContactErrors({});
 
     const rosterPayload: GuestPartyRosterMemberInput[] = partyDrafts
-      .filter((m) => m.role !== 'PLUS_ONE' || m.fullName.trim().length > 0)
+      .filter(
+        (m) =>
+          m.role !== 'PLUS_ONE' ||
+          m.fullName.trim().length > 0 ||
+          m.dietaryNotes.trim() !== m.baselineDietaryNotes.trim()
+      )
       .map((m) => ({
         id: m.id,
         fullName: m.fullName.trim(),
-        email: m.role === 'CHILD' ? null : m.email.trim() || null,
-        phone: m.role === 'CHILD' ? null : m.phone.trim() || null,
+        ...(m.role === 'CHILD'
+          ? { email: null, phone: null }
+          : m.role !== 'PLUS_ONE'
+            ? {
+              email: m.email.trim() || null,
+              phone: m.phone.trim() || null,
+            }
+            : {}),
         dietaryNotes: m.dietaryNotes.trim() || null,
       }));
 
@@ -1179,7 +1190,7 @@ function HouseholdRsvpWorkspaceComponent({
             memberIdsToExpand.push(member.id);
           }
 
-          if (member.role !== 'CHILD') {
+          if (member.role !== 'CHILD' && member.role !== 'PLUS_ONE') {
             const emailError = validateOptionalContactEmail(member.email);
             const phoneError = validateOptionalContactPhone(member.phone);
             if (emailError || phoneError) {
@@ -1215,18 +1226,24 @@ function HouseholdRsvpWorkspaceComponent({
       const partyMembersForSubmit: SubEventRsvpPartyMemberUpdate[] | undefined = isRelationalMode
         ? partyDrafts
           .filter((m) => {
-            if (m.role === 'PLUS_ONE' && !m.fullName.trim()) {
-              return Boolean(m.dietaryNotes.trim() !== m.baselineDietaryNotes.trim());
+            const trimmedName = m.fullName.trim();
+            if (trimmedName && isPlaceholderPlusOneName(trimmedName)) {
+              return false;
+            }
+            if (m.role === 'PLUS_ONE' && !trimmedName) {
+              return m.dietaryNotes.trim() !== m.baselineDietaryNotes.trim();
+            }
+            if (!trimmedName) {
+              return false;
             }
             return (
-              isPartyMemberDraftDirty(m) || (m.role === 'PLUS_ONE' && Boolean(m.fullName.trim()))
+              isPartyMemberDraftDirty(m) || (m.role === 'PLUS_ONE' && Boolean(trimmedName))
             );
           })
-          .filter((m) => Boolean(m.fullName.trim()) && !isPlaceholderPlusOneName(m.fullName))
           .map((m) => ({
             id: m.id,
             fullName: m.fullName.trim(),
-            ...(m.role !== 'CHILD'
+            ...(m.role !== 'CHILD' && m.role !== 'PLUS_ONE'
               ? {
                 email: m.email.trim() || null,
                 phone: m.phone.trim() || null,
@@ -1328,7 +1345,7 @@ function HouseholdRsvpWorkspaceComponent({
           memberIdsToExpand.push(member.id);
         }
 
-        if (member.role !== 'CHILD') {
+        if (member.role !== 'CHILD' && member.role !== 'PLUS_ONE') {
           const emailError = validateOptionalContactEmail(member.email);
           const phoneError = validateOptionalContactPhone(member.phone);
           if (emailError || phoneError) {
@@ -1364,16 +1381,22 @@ function HouseholdRsvpWorkspaceComponent({
     const partyMembersForSubmit: SubEventRsvpPartyMemberUpdate[] | undefined = isRelationalMode
       ? partyDrafts
         .filter((m) => {
-          if (m.role === 'PLUS_ONE' && !m.fullName.trim()) {
-            return Boolean(m.dietaryNotes.trim() !== m.baselineDietaryNotes.trim());
+          const trimmedName = m.fullName.trim();
+          if (trimmedName && isPlaceholderPlusOneName(trimmedName)) {
+            return false;
           }
-          return isPartyMemberDraftDirty(m) || (m.role === 'PLUS_ONE' && Boolean(m.fullName.trim()));
+          if (m.role === 'PLUS_ONE' && !trimmedName) {
+            return m.dietaryNotes.trim() !== m.baselineDietaryNotes.trim();
+          }
+          if (!trimmedName) {
+            return false;
+          }
+          return isPartyMemberDraftDirty(m) || (m.role === 'PLUS_ONE' && Boolean(trimmedName));
         })
-        .filter((m) => Boolean(m.fullName.trim()) && !isPlaceholderPlusOneName(m.fullName))
         .map((m) => ({
           id: m.id,
           fullName: m.fullName.trim(),
-          ...(m.role !== 'CHILD'
+          ...(m.role !== 'CHILD' && m.role !== 'PLUS_ONE'
             ? {
               email: m.email.trim() || null,
               phone: m.phone.trim() || null,

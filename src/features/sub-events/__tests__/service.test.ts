@@ -2914,6 +2914,225 @@ describe('SubEventService', () => {
         })
       );
     });
+
+    it('persists dietaryNotes for an unnamed PLUS_ONE without overwriting existing email/phone and keeps OPEN_PLUS_ONE_PLACEHOLDER', async () => {
+      mockPrisma.householdMember = {
+        update: jest.fn().mockResolvedValue({}),
+      };
+      mockPrisma.invitationCode.findUnique.mockResolvedValue({
+        id: 'inv-open-p1',
+        code: 'OPENP126',
+        guestName: 'Alex Rivera',
+        plusOneAllocations: 1,
+        extraFields: {},
+        members: [
+          {
+            id: 'm-primary',
+            invitationCodeId: 'inv-open-p1',
+            fullName: 'Alex Rivera',
+            firstName: 'Alex',
+            lastName: 'Rivera',
+            role: 'PRIMARY',
+            email: 'alex@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: null,
+          },
+          {
+            id: 'm-plus1',
+            invitationCodeId: 'inv-open-p1',
+            fullName: 'Open Plus-One Slot',
+            firstName: null,
+            lastName: null,
+            role: 'PLUS_ONE',
+            email: 'imported@example.com',
+            phone: '+1 555-0199',
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 1,
+            seatNumber: null,
+          },
+        ],
+      });
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-1',
+          title: 'Welcome Dinner',
+          isPrivate: false,
+          accesses: [],
+          mealOptions: [],
+          customQuestions: [],
+        },
+      ]);
+      mockPrisma.subEventRsvp.upsert.mockResolvedValue({
+        id: 'rsvp-open-p1',
+        subEventId: 'se-1',
+        invitationCodeId: 'inv-open-p1',
+        status: 'attending',
+        plusOneCount: 0,
+        dietaryNotes: '',
+        mealSelections: [],
+        customAnswers: {},
+        plusOneNames: [],
+      });
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([
+        {
+          id: 'rsvp-open-p1',
+          subEventId: 'se-1',
+          invitationCodeId: 'inv-open-p1',
+          status: 'attending',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          subEvent: { id: 'se-1', title: 'Welcome Dinner', mealOptions: [], customQuestions: [] },
+          memberRsvps: [],
+        },
+      ]);
+      mockPrisma.invitationCode.update.mockResolvedValue({});
+
+      await service.submitSubEventRsvps(
+        'OPENP126',
+        [
+          {
+            subEventId: 'se-1',
+            plusOneCount: 0,
+            memberRsvps: [
+              { householdMemberId: 'm-primary', status: 'attending' },
+              { householdMemberId: 'm-plus1', status: 'pending' },
+            ],
+            dietaryNotes: '',
+          },
+        ],
+        new Date('2026-08-01T12:00:00.000Z'),
+        {
+          partyMembers: [
+            {
+              id: 'm-plus1',
+              fullName: '',
+              dietaryNotes: 'Vegetarian, Nut-Free',
+            },
+          ],
+        }
+      );
+
+      expect(mockPrisma.householdMember.update).toHaveBeenCalledWith({
+        where: { id: 'm-plus1' },
+        data: {
+          fullName: 'Open Plus-One Slot',
+          firstName: null,
+          lastName: null,
+          dietaryNotes: 'Vegetarian, Nut-Free',
+        },
+      });
+      const updatePayload = mockPrisma.householdMember.update.mock.calls[0][0].data;
+      expect(updatePayload).not.toHaveProperty('email');
+      expect(updatePayload).not.toHaveProperty('phone');
+    });
+
+    it('rejects blank or OPEN_PLUS_ONE_PLACEHOLDER names on non-PLUS_ONE roles, placeholder names on all roles, and attending unnamed PLUS_ONE members', async () => {
+      const inviteFixture = {
+        id: 'inv-guards',
+        code: 'GUARD26',
+        guestName: 'Alex Rivera',
+        plusOneAllocations: 1,
+        extraFields: {},
+        members: [
+          {
+            id: 'm-primary',
+            invitationCodeId: 'inv-guards',
+            fullName: 'Alex Rivera',
+            firstName: 'Alex',
+            lastName: 'Rivera',
+            role: 'PRIMARY',
+            email: 'alex@example.com',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: null,
+          },
+          {
+            id: 'm-plus1',
+            invitationCodeId: 'inv-guards',
+            fullName: 'Open Plus-One Slot',
+            firstName: null,
+            lastName: null,
+            role: 'PLUS_ONE',
+            email: null,
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 1,
+            seatNumber: null,
+          },
+        ],
+      };
+      mockPrisma.invitationCode.findUnique.mockResolvedValue(inviteFixture);
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-1',
+          title: 'Ceremony',
+          isPrivate: false,
+          accesses: [],
+          mealOptions: [],
+          customQuestions: [],
+        },
+      ]);
+
+      // Blank name on PRIMARY is rejected
+      await expect(
+        service.submitSubEventRsvps(
+          'GUARD26',
+          [{ subEventId: 'se-1', plusOneCount: 0, memberRsvps: [{ householdMemberId: 'm-primary', status: 'attending' }], dietaryNotes: '' }],
+          new Date('2026-08-01T12:00:00.000Z'),
+          { partyMembers: [{ id: 'm-primary', fullName: '', dietaryNotes: 'Nut-Free' }] }
+        )
+      ).rejects.toThrow(/Guest name is required/i);
+
+      // OPEN_PLUS_ONE_PLACEHOLDER on PRIMARY is rejected
+      await expect(
+        service.submitSubEventRsvps(
+          'GUARD26',
+          [{ subEventId: 'se-1', plusOneCount: 0, memberRsvps: [{ householdMemberId: 'm-primary', status: 'attending' }], dietaryNotes: '' }],
+          new Date('2026-08-01T12:00:00.000Z'),
+          { partyMembers: [{ id: 'm-primary', fullName: 'Open Plus-One Slot', dietaryNotes: null }] }
+        )
+      ).rejects.toThrow(/real full name/i);
+
+      // Placeholder "Plus-One #1" on PLUS_ONE is rejected
+      await expect(
+        service.submitSubEventRsvps(
+          'GUARD26',
+          [{ subEventId: 'se-1', plusOneCount: 0, memberRsvps: [{ householdMemberId: 'm-primary', status: 'attending' }], dietaryNotes: '' }],
+          new Date('2026-08-01T12:00:00.000Z'),
+          { partyMembers: [{ id: 'm-plus1', fullName: 'Plus-One #1', dietaryNotes: 'Nut-Free' }] }
+        )
+      ).rejects.toThrow(/real full name/i);
+
+      // Attending PLUS_ONE still requires a real name
+      await expect(
+        service.submitSubEventRsvps(
+          'GUARD26',
+          [
+            {
+              subEventId: 'se-1',
+              plusOneCount: 1,
+              memberRsvps: [
+                { householdMemberId: 'm-primary', status: 'attending' },
+                { householdMemberId: 'm-plus1', status: 'attending' },
+              ],
+              dietaryNotes: '',
+            },
+          ],
+          new Date('2026-08-01T12:00:00.000Z'),
+          { partyMembers: [{ id: 'm-plus1', fullName: '', dietaryNotes: 'Nut-Free' }] }
+        )
+      ).rejects.toThrow(/full names for all plus-one guests attending/i);
+    });
   });
 
   describe('adminUpdateInvitationRsvps', () => {
