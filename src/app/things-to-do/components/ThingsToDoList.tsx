@@ -60,10 +60,20 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
       setSelectedAttractionId(attractionId);
       if (typeof document !== 'undefined') {
         const cardEl = document.getElementById(`attraction-card-${attractionId}`);
-        cardEl?.scrollIntoView?.({
+        if (!cardEl) {
+          return;
+        }
+        cardEl.scrollIntoView?.({
           behavior: prefersReducedMotion ? 'auto' : 'smooth',
           block: 'center',
         });
+        if (typeof cardEl.focus === 'function') {
+          try {
+            cardEl.focus({ preventScroll: true });
+          } catch {
+            cardEl.focus();
+          }
+        }
       }
     },
     [prefersReducedMotion]

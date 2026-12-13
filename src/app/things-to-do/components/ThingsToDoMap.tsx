@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MapContainer, TileLayer, Marker, Popup, useMap } from 'react-leaflet';
 import type { AttractionDTO } from '@/features/attractions';
@@ -16,6 +16,7 @@ import { isHotelRecommendation } from '@/utils/attractions';
 import { useTheme } from '@/components/ThemeProvider';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import 'leaflet/dist/leaflet.css';
 import L from 'leaflet';
@@ -90,12 +91,28 @@ export function createVenueMarkerIcon(title: string) {
   });
 }
 
+function focusElementSafely(element: HTMLElement | null | undefined): boolean {
+  if (!element || !element.isConnected || typeof element.focus !== 'function') {
+    return false;
+  }
+  try {
+    element.focus({ preventScroll: true });
+  } catch {
+    element.focus();
+  }
+  return true;
+}
+
+export function formatClusterLabel(cluster: { getChildCount: () => number }): string {
+  const count = cluster.getChildCount();
+  return `${count} nearby ${count === 1 ? 'location' : 'locations'}, press Enter or Space to expand`;
+}
+
 export function createClusterMarkerIcon(cluster: { getChildCount: () => number }) {
   const count = cluster.getChildCount();
-  const label = `${count} nearby locations, tap to expand`;
   return L.divIcon({
     className: 'custom-cluster-pin',
-    html: `<div class="map-cluster-badge" role="img" aria-label="${escapeHtml(label)}" style="width: 40px; height: 40px; border-radius: 9999px; background-color: var(--color-primary, #9e1b32); color: #ffffff; border: 2.5px solid #ffffff; box-shadow: 0 4px 12px rgba(31, 41, 55, 0.25); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; cursor: pointer;">${count}</div>`,
+    html: `<div class="map-cluster-badge" aria-hidden="true" style="width: 40px; height: 40px; border-radius: 9999px; background-color: var(--color-primary, #9e1b32); color: #ffffff; border: 2.5px solid #ffffff; box-shadow: 0 4px 12px rgba(31, 41, 55, 0.25); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; cursor: pointer;">${count}</div>`,
     iconSize: [40, 40],
     iconAnchor: [20, 20],
   });
@@ -238,7 +255,7 @@ const AttractionPopupContent = React.memo<AttractionPopupContentProps>(({
             <AccessibleExternalLink
               href={directionsUrl}
               aria-label={`Directions to ${attraction.name}`}
-              className="inline-flex min-h-7 items-center text-xs font-semibold text-gray-800 hover:text-primary hover:underline dark:text-gray-200"
+              className="inline-flex min-h-7 items-center text-xs font-semibold text-primary hover:underline"
             >
               Directions
             </AccessibleExternalLink>
@@ -550,12 +567,21 @@ const MapController: React.FC<MapControllerProps> = ({ attractions, defaultCente
         const activeEl = document.activeElement;
         const activePopupEl =
           activeEl instanceof HTMLElement ? activeEl.closest('.leaflet-popup') : null;
+        const mapContainer =
+          typeof map.getContainer === 'function' ? map.getContainer() : null;
         const movedToAnotherMarkerOrPopup =
           activeEl instanceof HTMLElement &&
           activeEl !== sourceMarker &&
           (activeEl.classList.contains('leaflet-marker-icon') ||
             Boolean(activePopupEl && activePopupEl !== closingPopupEl));
-        if (!movedToAnotherMarkerOrPopup) {
+        const movedOutsideMap =
+          activeEl instanceof HTMLElement &&
+          activeEl !== document.body &&
+          activeEl !== document.documentElement &&
+          activeEl !== sourceMarker &&
+          (!closingPopupEl || !closingPopupEl.contains(activeEl)) &&
+          (!mapContainer || !mapContainer.contains(activeEl));
+        if (!movedToAnotherMarkerOrPopup && !movedOutsideMap) {
           sourceMarker.focus();
         }
       };
@@ -599,6 +625,7 @@ interface ClusteredMarkersProps {
   selectionRequest?: MapSelectionRequest | null;
   onSelectAttraction?: (attractionId: string | null) => void;
   onViewCard?: (attractionId: string) => void;
+  onClusterAnnouncement?: (message: string) => void;
 }
 
 interface PortalPopupEntry {
@@ -621,6 +648,7 @@ const FallbackAttractionMarker = React.memo<FallbackAttractionMarkerProps>(({
   venueCoords,
   onViewCard,
 }) => {
+  const map = useMap();
   const position = useMemo<[number, number]>(
     () => [attraction.latitude, attraction.longitude],
     [attraction.latitude, attraction.longitude]
@@ -629,6 +657,17 @@ const FallbackAttractionMarker = React.memo<FallbackAttractionMarkerProps>(({
     () => getAttractionMarkerIcon(attraction, isSelected),
     [attraction, isSelected]
   );
+  const handleViewCard = useMemo(() => {
+    if (!onViewCard) {
+      return undefined;
+    }
+    return (attractionId: string) => {
+      onViewCard(attractionId);
+      if (typeof map?.closePopup === 'function') {
+        map.closePopup();
+      }
+    };
+  }, [map, onViewCard]);
 
   return (
     <Marker position={position} icon={icon}>
@@ -636,7 +675,7 @@ const FallbackAttractionMarker = React.memo<FallbackAttractionMarkerProps>(({
         <AttractionPopupContent
           attraction={attraction}
           venueCoords={venueCoords}
-          onViewCard={onViewCard}
+          onViewCard={handleViewCard}
         />
       </Popup>
     </Marker>
@@ -655,6 +694,7 @@ const ClusteredMarkers = React.memo<ClusteredMarkersProps>(({
   selectionRequest,
   onSelectAttraction,
   onViewCard,
+  onClusterAnnouncement,
 }) => {
   const map = useMap();
   const prefersReducedMotion = useReducedMotion();
@@ -666,10 +706,27 @@ const ClusteredMarkers = React.memo<ClusteredMarkersProps>(({
   const prevSelectedIdRef = useRef<string | null>(null);
   const activePopupRef = useRef<L.Popup | null>(null);
   const onSelectAttractionRef = useRef(onSelectAttraction);
+  const onClusterAnnouncementRef = useRef(onClusterAnnouncement);
 
   useEffect(() => {
     onSelectAttractionRef.current = onSelectAttraction;
   }, [onSelectAttraction]);
+
+  useEffect(() => {
+    onClusterAnnouncementRef.current = onClusterAnnouncement;
+  }, [onClusterAnnouncement]);
+
+  const handleViewCardAndClose = useMemo(() => {
+    if (!onViewCard) {
+      return undefined;
+    }
+    return (attractionId: string) => {
+      onViewCard(attractionId);
+      if (typeof map?.closePopup === 'function') {
+        map.closePopup();
+      }
+    };
+  }, [map, onViewCard]);
 
   const canCluster = Boolean(
     map &&
@@ -736,6 +793,7 @@ const ClusteredMarkers = React.memo<ClusteredMarkersProps>(({
       animate: !prefersReducedMotion,
       animateAddingMarkers: false,
       iconCreateFunction: createClusterMarkerIcon,
+      clusterLabel: formatClusterLabel,
     });
 
     const nextMarkersById = new Map<string, { marker: L.Marker; attraction: AttractionDTO }>();
@@ -801,7 +859,271 @@ const ClusteredMarkers = React.memo<ClusteredMarkersProps>(({
     markersByIdRef.current = nextMarkersById;
     markersByKeyRef.current = nextMarkersByKey;
 
+    type ClusterLayerLike = {
+      getChildCount?: () => number;
+      getAllChildMarkers?: () => L.Marker[];
+      getElement?: () => HTMLElement | null;
+      zoomToBounds?: () => void;
+      spiderfy?: () => void;
+      unspiderfy?: () => void;
+    };
+
+    type ClusterKeyEvent = {
+      layer?: ClusterLayerLike;
+      originalEvent?: KeyboardEvent;
+    };
+
+    type ClusterSpiderfyEvent = {
+      cluster?: ClusterLayerLike;
+      markers?: L.Marker[];
+    };
+
+    type ClusterEventEmitter = {
+      on?: (event: string, handler: (ev: unknown) => void) => void;
+      off?: (event: string, handler: (ev: unknown) => void) => void;
+      getVisibleParent?: (marker: L.Marker) => ClusterLayerLike | L.Marker | null;
+      _spiderfied?: unknown;
+      _neverSplits?: (cluster: ClusterLayerLike) => boolean;
+      _spiderfiesOnClick?: (cluster: ClusterLayerLike) => boolean;
+      _inZoomAnimation?: number;
+    };
+
+    const clusterEmitter = clusterGroup as unknown as ClusterEventEmitter;
+    let pendingClusterExpansion: {
+      childMarkers: L.Marker[];
+      childCount: number;
+      sourceClusterEl: HTMLElement | null;
+    } | null = null;
+
+    const resolveExpandedFocusTarget = (
+      childMarkers: L.Marker[],
+      sourceClusterEl: HTMLElement | null
+    ): { element: HTMLElement; label: string; isSubCluster: boolean } | null => {
+      for (const marker of childMarkers) {
+        const markerEl = marker.getElement?.() ?? null;
+        if (
+          markerEl &&
+          markerEl.isConnected &&
+          markerEl !== sourceClusterEl &&
+          markerEl.style.opacity !== '0'
+        ) {
+          const label =
+            marker.options?.title ||
+            markerEl.getAttribute('aria-label') ||
+            markerEl.getAttribute('title') ||
+            'first location';
+          return { element: markerEl, label, isSubCluster: false };
+        }
+      }
+
+      if (typeof clusterEmitter.getVisibleParent === 'function') {
+        for (const marker of childMarkers) {
+          const visibleParent = clusterEmitter.getVisibleParent(marker);
+          const parentEl = visibleParent?.getElement?.() ?? null;
+          if (
+            parentEl &&
+            parentEl.isConnected &&
+            parentEl !== sourceClusterEl &&
+            parentEl.style.opacity !== '0'
+          ) {
+            const isSubCluster = visibleParent !== marker;
+            const label =
+              parentEl.getAttribute('aria-label') ||
+              (isSubCluster ? 'nested cluster' : marker.options?.title || 'first location');
+            return { element: parentEl, label, isSubCluster };
+          }
+        }
+      }
+
+      return null;
+    };
+
+    let zoomFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearZoomFallbackTimer = () => {
+      if (zoomFallbackTimer !== null) {
+        clearTimeout(zoomFallbackTimer);
+        zoomFallbackTimer = null;
+      }
+    };
+
+    const completePendingExpansion = (revealedMarkers?: L.Marker[]) => {
+      clearZoomFallbackTimer();
+      const pending = pendingClusterExpansion;
+      if (!pending) return;
+      pendingClusterExpansion = null;
+
+      const candidates =
+        revealedMarkers && revealedMarkers.length > 0 ? revealedMarkers : pending.childMarkers;
+      const target = resolveExpandedFocusTarget(candidates, pending.sourceClusterEl);
+      const countLabel = `${pending.childCount} ${pending.childCount === 1 ? 'location' : 'locations'}`;
+
+      if (target && focusElementSafely(target.element)) {
+        onClusterAnnouncementRef.current?.(
+          `Expanded cluster of ${countLabel}. Focus moved to ${target.label}.`
+        );
+        return;
+      }
+
+      const mapContainer = typeof map.getContainer === 'function' ? map.getContainer() : null;
+      focusElementSafely(mapContainer);
+      onClusterAnnouncementRef.current?.(`Expanded cluster of ${countLabel}.`);
+    };
+
+    const handleClusterKeyActivation = (rawEvent: unknown) => {
+      const event = rawEvent as ClusterKeyEvent;
+      const originalEvent = event?.originalEvent;
+      const cluster = event?.layer;
+      if (!originalEvent || !cluster || originalEvent.defaultPrevented) {
+        return;
+      }
+
+      const isActivateKey =
+        originalEvent.key === 'Enter' ||
+        originalEvent.key === ' ' ||
+        originalEvent.key === 'Spacebar' ||
+        originalEvent.code === 'Space';
+      if (!isActivateKey) {
+        return;
+      }
+
+      originalEvent.preventDefault();
+      originalEvent.stopPropagation();
+
+      if (clusterEmitter._spiderfied === cluster) {
+        cluster.unspiderfy?.();
+        onClusterAnnouncementRef.current?.('Collapsed expanded cluster.');
+        return;
+      }
+
+      const childMarkers =
+        typeof cluster.getAllChildMarkers === 'function' ? cluster.getAllChildMarkers() : [];
+      const childCount =
+        typeof cluster.getChildCount === 'function'
+          ? cluster.getChildCount()
+          : childMarkers.length;
+      const sourceClusterEl =
+        typeof cluster.getElement === 'function' ? cluster.getElement() : null;
+
+      clearZoomFallbackTimer();
+      pendingClusterExpansion = { childMarkers, childCount, sourceClusterEl };
+
+      const hasInternalClusterTree = Array.isArray(
+        (cluster as { _childClusters?: unknown })._childClusters
+      );
+      const neverSplits =
+        hasInternalClusterTree && typeof clusterEmitter._neverSplits === 'function'
+          ? clusterEmitter._neverSplits(cluster)
+          : false;
+      const shouldSpiderfy =
+        hasInternalClusterTree && typeof clusterEmitter._spiderfiesOnClick === 'function'
+          ? clusterEmitter._spiderfiesOnClick(cluster)
+          : typeof clusterEmitter._spiderfiesOnClick === 'function' && !hasInternalClusterTree
+            ? (() => {
+              try {
+                return clusterEmitter._spiderfiesOnClick(cluster);
+              } catch {
+                return false;
+              }
+            })()
+            : false;
+
+      if (!neverSplits && typeof cluster.zoomToBounds === 'function') {
+        cluster.zoomToBounds();
+      }
+      if (shouldSpiderfy && typeof cluster.spiderfy === 'function') {
+        cluster.spiderfy();
+      } else if (neverSplits && typeof cluster.spiderfy === 'function') {
+        cluster.spiderfy();
+      } else if (
+        typeof cluster.zoomToBounds !== 'function' &&
+        typeof cluster.spiderfy === 'function'
+      ) {
+        cluster.spiderfy();
+      }
+    };
+
+    const handleSpiderfied = (rawEvent: unknown) => {
+      const event = rawEvent as ClusterSpiderfyEvent;
+      if (!pendingClusterExpansion) {
+        const count =
+          event?.markers?.length ??
+          (typeof event?.cluster?.getChildCount === 'function'
+            ? event.cluster.getChildCount()
+            : 0);
+        if (count > 0) {
+          onClusterAnnouncementRef.current?.(
+            `Expanded cluster of ${count} ${count === 1 ? 'location' : 'locations'}.`
+          );
+        }
+        return;
+      }
+      completePendingExpansion(event?.markers);
+    };
+
+    const handleMapZoomEnd = () => {
+      if (!pendingClusterExpansion) return;
+      if (clusterEmitter._inZoomAnimation && clusterEmitter._inZoomAnimation > 0) {
+        return;
+      }
+      const target = resolveExpandedFocusTarget(
+        pendingClusterExpansion.childMarkers,
+        pendingClusterExpansion.sourceClusterEl
+      );
+      if (target) {
+        completePendingExpansion();
+        return;
+      }
+      const sourceEl = pendingClusterExpansion.sourceClusterEl;
+      if (sourceEl && sourceEl.isConnected) {
+        // Cluster split animation or MarkerClusterGroup._zoomEnd has not finished yet
+        clearZoomFallbackTimer();
+        zoomFallbackTimer = setTimeout(() => {
+          zoomFallbackTimer = null;
+          completePendingExpansion();
+        }, 450);
+        return;
+      }
+      completePendingExpansion();
+    };
+
+    const handleClusterAnimationEnd = () => {
+      if (!pendingClusterExpansion) return;
+      if (clusterEmitter._spiderfied) {
+        return;
+      }
+      completePendingExpansion();
+    };
+
+    clusterEmitter.on?.('clusterkeydown', handleClusterKeyActivation);
+    clusterEmitter.on?.('clusterkeypress', handleClusterKeyActivation);
+    clusterEmitter.on?.('spiderfied', handleSpiderfied);
+    clusterEmitter.on?.('animationend', handleClusterAnimationEnd);
+    let isDisposed = false;
+    let zoomEndBound = false;
+    const bindZoomEnd = () => {
+      if (isDisposed || zoomEndBound || typeof map.on !== 'function') {
+        return;
+      }
+      zoomEndBound = true;
+      map.on('zoomend', handleMapZoomEnd);
+    };
+    if (typeof map.whenReady === 'function') {
+      map.whenReady(bindZoomEnd);
+    } else {
+      bindZoomEnd();
+    }
+
     return () => {
+      isDisposed = true;
+      clearZoomFallbackTimer();
+      pendingClusterExpansion = null;
+      clusterEmitter.off?.('clusterkeydown', handleClusterKeyActivation);
+      clusterEmitter.off?.('clusterkeypress', handleClusterKeyActivation);
+      clusterEmitter.off?.('spiderfied', handleSpiderfied);
+      clusterEmitter.off?.('animationend', handleClusterAnimationEnd);
+      if (zoomEndBound && typeof map.off === 'function') {
+        map.off('zoomend', handleMapZoomEnd);
+      }
       if (typeof map.removeLayer === 'function') {
         map.removeLayer(clusterLayer);
       }
@@ -946,7 +1268,7 @@ const ClusteredMarkers = React.memo<ClusteredMarkersProps>(({
           <AttractionPopupContent
             attraction={activePortalEntry.attraction}
             venueCoords={venueCoords}
-            onViewCard={onViewCard}
+            onViewCard={handleViewCardAndClose}
           />
         ) : null,
         activePortalEntry.container,
@@ -1146,6 +1468,10 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
   onViewCard,
 }) => {
   const { resolvedTheme } = useTheme();
+  const [clusterStatusMessage, setClusterStatusMessage] = useState('');
+  const handleClusterAnnouncement = useCallback((message: string) => {
+    setClusterStatusMessage(message);
+  }, []);
 
   const defaultLat = defaultCenter?.[0];
   const defaultLng = defaultCenter?.[1];
@@ -1228,32 +1554,38 @@ const ThingsToDoMap: React.FC<ThingsToDoMapProps> = ({
     : undefined;
 
   return (
-    <MapContainer
-      center={initialCenter}
-      zoom={13}
-      style={{ height: '100%', width: '100%' }}
-      role="region"
-      aria-label="Things to do map"
-    >
-      <MapController attractions={attractions} defaultCenter={initialCenter} venue={venue} />
-      <MapPanControls />
-      <TileLayer
-        url={tileUrl}
-        attribution={tileAttribution}
-      />
-      <ClusteredMarkers
-        attractions={validAttractions}
-        hasValidVenue={hasValidVenue}
-        venue={venue}
-        venueTitle={venueTitle}
-        venueDirectionsUrl={venueDirectionsUrl}
-        venueCoords={venueCoords}
-        selectedAttractionId={selectedAttractionId}
-        selectionRequest={selectionRequest}
-        onSelectAttraction={onSelectAttraction}
-        onViewCard={onViewCard}
-      />
-    </MapContainer>
+    <>
+      <LiveStatusRegion data-testid="map-cluster-status">
+        {clusterStatusMessage}
+      </LiveStatusRegion>
+      <MapContainer
+        center={initialCenter}
+        zoom={13}
+        style={{ height: '100%', width: '100%' }}
+        role="region"
+        aria-label="Things to do map"
+      >
+        <MapController attractions={attractions} defaultCenter={initialCenter} venue={venue} />
+        <MapPanControls />
+        <TileLayer
+          url={tileUrl}
+          attribution={tileAttribution}
+        />
+        <ClusteredMarkers
+          attractions={validAttractions}
+          hasValidVenue={hasValidVenue}
+          venue={venue}
+          venueTitle={venueTitle}
+          venueDirectionsUrl={venueDirectionsUrl}
+          venueCoords={venueCoords}
+          selectedAttractionId={selectedAttractionId}
+          selectionRequest={selectionRequest}
+          onSelectAttraction={onSelectAttraction}
+          onViewCard={onViewCard}
+          onClusterAnnouncement={handleClusterAnnouncement}
+        />
+      </MapContainer>
+    </>
   );
 };
 

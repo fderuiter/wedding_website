@@ -1,4 +1,6 @@
 import React from 'react';
+import fs from 'fs';
+import path from 'path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import L from 'leaflet';
 import ThingsToDoMap, {
@@ -7,6 +9,7 @@ import ThingsToDoMap, {
   createHotelMarkerIcon,
   createMapMarkerIcon,
   createVenueMarkerIcon,
+  formatClusterLabel,
   type VenueMapPin,
 } from '../ThingsToDoMap';
 import { useTheme } from '@/components/ThemeProvider';
@@ -505,7 +508,14 @@ describe('ThingsToDoMap', () => {
     expect(clusterIcon.options.className).toBe('custom-cluster-pin');
     expect(clusterIcon.options.iconSize).toEqual([40, 40]);
     expect(clusterIcon.options.html).toContain('>4<');
-    expect(clusterIcon.options.html).toContain('4 nearby locations');
+    expect(clusterIcon.options.html).not.toContain('role="img"');
+    expect(clusterIcon.options.html).toContain('aria-hidden="true"');
+    expect(formatClusterLabel({ getChildCount: () => 4 })).toBe(
+      '4 nearby locations, press Enter or Space to expand'
+    );
+    expect(formatClusterLabel({ getChildCount: () => 1 })).toBe(
+      '1 nearby location, press Enter or Space to expand'
+    );
   });
 
   it('renders enriched attraction popups with category, distance from venue, room rate, View card, and Directions', () => {
@@ -966,6 +976,295 @@ describe('ThingsToDoMap', () => {
         unmount();
       } finally {
         divIconSpy.mockRestore();
+      }
+    });
+
+    it('overrides Leaflet popup link color with --color-primary-text in globals.css and uses text-primary on popup Directions links', () => {
+      const globalsCss = fs.readFileSync(
+        path.resolve(process.cwd(), 'src/app/globals.css'),
+        'utf8'
+      );
+      const darkCloseIdx = globalsCss.indexOf('.dark .leaflet-container a.leaflet-popup-close-button:hover');
+      const popupLinkIdx = globalsCss.indexOf('.leaflet-container .leaflet-popup-content a');
+      expect(darkCloseIdx).toBeGreaterThan(-1);
+      expect(popupLinkIdx).toBeGreaterThan(darkCloseIdx);
+      expect(globalsCss.slice(popupLinkIdx, popupLinkIdx + 220)).toContain(
+        'color: var(--color-primary-text);'
+      );
+      expect(globalsCss).toContain(':focus-visible {\n  outline: 2px solid var(--color-focus-ring, currentColor);');
+
+      render(
+        <ThingsToDoMap
+          attractions={attractions}
+          venue={{ name: 'Willow Creek Arbor', latitude: 45.2, longitude: -90.2 }}
+        />
+      );
+      const directionsLinks = screen.getAllByRole('link', { name: /Directions to/i });
+      expect(directionsLinks.length).toBeGreaterThanOrEqual(2);
+      for (const link of directionsLinks) {
+        expect(link).toHaveClass('text-primary');
+      }
+    });
+
+    it('closes popup on View card and skips marker snap-back when focus moves outside the map, while Escape/close button still return focus to marker', async () => {
+      const { trackedMarkers, mapListeners, restore } = setupClusteredTestHarness();
+      const typedMockMap = mockMap as ClusteredMapMock & { getContainer?: () => HTMLElement };
+      const originalGetContainer = typedMockMap.getContainer;
+      const originalRaf = window.requestAnimationFrame;
+      const originalCancelRaf = window.cancelAnimationFrame;
+
+      const mapContainer = document.createElement('div');
+      document.body.appendChild(mapContainer);
+      typedMockMap.getContainer = () => mapContainer;
+
+      window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+        cb(0);
+        return 1;
+      }) as typeof window.requestAnimationFrame;
+      window.cancelAnimationFrame = jest.fn();
+
+      const externalCard = document.createElement('article');
+      externalCard.id = 'attraction-card-1';
+      externalCard.tabIndex = -1;
+      document.body.appendChild(externalCard);
+
+      const onViewCard = jest.fn((id: string) => {
+        const el = document.getElementById(`attraction-card-${id}`);
+        el?.focus({ preventScroll: true });
+      });
+
+      try {
+        const { unmount } = render(
+          <ThingsToDoMap attractions={attractions} onViewCard={onViewCard} />
+        );
+
+        const markerA = trackedMarkers[0];
+        const markerEl = document.createElement('div');
+        markerEl.className = 'leaflet-marker-icon';
+        markerEl.tabIndex = 0;
+        mapContainer.appendChild(markerEl);
+
+        const popupEl = document.createElement('div');
+        popupEl.className = 'leaflet-popup';
+        const contentEl = document.createElement('div');
+        contentEl.className = 'leaflet-popup-content';
+        contentEl.appendChild(markerA.container as HTMLElement);
+        const closeBtn = document.createElement('a');
+        closeBtn.className = 'leaflet-popup-close-button';
+        closeBtn.href = '#close';
+        closeBtn.textContent = '×';
+        popupEl.appendChild(contentEl);
+        popupEl.appendChild(closeBtn);
+        mapContainer.appendChild(popupEl);
+
+        markerA.popup.getElement = () => popupEl;
+        markerA.popup._source = { getElement: () => markerEl };
+
+        typedMockMap.closePopup?.mockImplementation(() => {
+          popupEl.remove();
+          for (const cb of mapListeners.popupclose ?? []) {
+            cb({ popup: markerA.popup });
+          }
+        });
+
+        // Open popup
+        markerEl.focus();
+        await act(async () => {
+          for (const cb of mapListeners.popupopen ?? []) {
+            cb({ popup: markerA.popup });
+          }
+          for (const cb of markerA.listeners.popupopen ?? []) {
+            cb({ popup: markerA.popup });
+          }
+          await Promise.resolve();
+        });
+
+        const viewCardBtn = popupEl.querySelector('button') as HTMLButtonElement;
+        expect(viewCardBtn).toHaveFocus();
+
+        // Clicking View card focuses external card and closes popup without snapping back to marker
+        fireEvent.click(viewCardBtn);
+        expect(onViewCard).toHaveBeenCalledWith('1');
+        expect(typedMockMap.closePopup).toHaveBeenCalled();
+        expect(externalCard).toHaveFocus();
+        expect(markerEl).not.toHaveFocus();
+
+        // Re-open popup and close via close button -> focus MUST return to originating marker
+        mapContainer.appendChild(popupEl);
+        markerEl.focus();
+        act(() => {
+          for (const cb of mapListeners.popupopen ?? []) {
+            cb({ popup: markerA.popup });
+          }
+        });
+        closeBtn.focus();
+        act(() => {
+          popupEl.remove();
+          for (const cb of mapListeners.popupclose ?? []) {
+            cb({ popup: markerA.popup });
+          }
+        });
+        expect(markerEl).toHaveFocus();
+
+        unmount();
+      } finally {
+        typedMockMap.getContainer = originalGetContainer;
+        window.requestAnimationFrame = originalRaf;
+        window.cancelAnimationFrame = originalCancelRaf;
+        externalCard.remove();
+        mapContainer.remove();
+        restore();
+      }
+    });
+
+    it('supports Space and Enter cluster expansion with focus handoff to child marker, nested sub-cluster, or map container and LiveStatusRegion announcements', () => {
+      const { mapListeners, restore } = setupClusteredTestHarness();
+      const typedMockMap = mockMap as ClusteredMapMock & { getContainer?: () => HTMLElement };
+      const originalGetContainer = typedMockMap.getContainer;
+
+      const mapContainer = document.createElement('div');
+      mapContainer.tabIndex = 0;
+      document.body.appendChild(mapContainer);
+      typedMockMap.getContainer = () => mapContainer;
+
+      try {
+        const { unmount } = render(<ThingsToDoMap attractions={fiveAttractions} />);
+
+        const addedClusterGroup = typedMockMap.addLayer?.mock.calls[0]?.[0] as {
+          options: { clusterLabel?: (c: { getChildCount: () => number }) => string };
+          fire: (event: string, payload?: unknown) => void;
+          getVisibleParent: (marker: L.Marker) => unknown;
+        };
+        expect(addedClusterGroup).toBeDefined();
+        expect(addedClusterGroup.options.clusterLabel?.({ getChildCount: () => 3 })).toBe(
+          '3 nearby locations, press Enter or Space to expand'
+        );
+
+        const statusRegion = screen.getByTestId('map-cluster-status');
+        expect(statusRegion).toHaveAttribute('role', 'status');
+        expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+
+        // 1. Space activation -> spiderfied moves focus to first revealed child marker
+        const childMarkerEl = document.createElement('div');
+        childMarkerEl.className = 'leaflet-marker-icon';
+        childMarkerEl.tabIndex = 0;
+        mapContainer.appendChild(childMarkerEl);
+
+        const childMarker = {
+          options: { title: 'Test Food Place' },
+          getElement: () => childMarkerEl,
+        } as unknown as L.Marker;
+
+        const mockClusterSpiderfy = {
+          getChildCount: () => 2,
+          getAllChildMarkers: () => [childMarker],
+          zoomToBounds: jest.fn(),
+          spiderfy: jest.fn(() => {
+            addedClusterGroup.fire('spiderfied', {
+              cluster: mockClusterSpiderfy,
+              markers: [childMarker],
+            });
+          }),
+        };
+
+        const spaceEvent = new KeyboardEvent('keydown', {
+          key: ' ',
+          code: 'Space',
+          cancelable: true,
+          bubbles: true,
+        });
+        const prevSpiderfies = (addedClusterGroup as any)._spiderfiesOnClick;
+        (addedClusterGroup as any)._spiderfiesOnClick = () => true;
+
+        act(() => {
+          addedClusterGroup.fire('clusterkeydown', {
+            layer: mockClusterSpiderfy,
+            originalEvent: spaceEvent,
+          });
+        });
+
+        expect(spaceEvent.defaultPrevented).toBe(true);
+        expect(mockClusterSpiderfy.spiderfy).toHaveBeenCalledTimes(1);
+        expect(childMarkerEl).toHaveFocus();
+        expect(statusRegion).toHaveTextContent(
+          'Expanded cluster of 2 locations. Focus moved to Test Food Place.'
+        );
+
+        // 2. Enter activation -> zoomend expanding into nested sub-cluster focuses sub-cluster icon
+        (addedClusterGroup as any)._spiderfiesOnClick = prevSpiderfies;
+        const subClusterEl = document.createElement('div');
+        subClusterEl.className = 'leaflet-marker-icon custom-cluster-pin';
+        subClusterEl.tabIndex = 0;
+        subClusterEl.setAttribute(
+          'aria-label',
+          '3 nearby locations, press Enter or Space to expand'
+        );
+        mapContainer.appendChild(subClusterEl);
+
+        const hiddenChildMarker = {
+          options: { title: 'Hidden Spot' },
+          getElement: () => null,
+        } as unknown as L.Marker;
+
+        const visibleParentSpy = jest
+          .spyOn(addedClusterGroup, 'getVisibleParent')
+          .mockReturnValue({ getElement: () => subClusterEl } as any);
+
+        const mockClusterZoom = {
+          getChildCount: () => 5,
+          getAllChildMarkers: () => [hiddenChildMarker],
+          zoomToBounds: jest.fn(() => {
+            for (const cb of mapListeners.zoomend ?? []) {
+              cb({});
+            }
+          }),
+        };
+
+        const enterEvent = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          cancelable: true,
+          bubbles: true,
+        });
+
+        act(() => {
+          addedClusterGroup.fire('clusterkeydown', {
+            layer: mockClusterZoom,
+            originalEvent: enterEvent,
+          });
+        });
+
+        expect(enterEvent.defaultPrevented).toBe(true);
+        expect(mockClusterZoom.zoomToBounds).toHaveBeenCalledTimes(1);
+        expect(subClusterEl).toHaveFocus();
+        expect(statusRegion).toHaveTextContent(
+          'Expanded cluster of 5 locations. Focus moved to 3 nearby locations, press Enter or Space to expand.'
+        );
+
+        // 3. Fallback to map container only when no child marker or sub-cluster mounts
+        visibleParentSpy.mockReturnValue(null as any);
+        const spaceFallbackEvent = new KeyboardEvent('keydown', {
+          key: ' ',
+          code: 'Space',
+          cancelable: true,
+          bubbles: true,
+        });
+
+        act(() => {
+          addedClusterGroup.fire('clusterkeydown', {
+            layer: mockClusterZoom,
+            originalEvent: spaceFallbackEvent,
+          });
+        });
+
+        expect(mapContainer).toHaveFocus();
+        expect(statusRegion).toHaveTextContent('Expanded cluster of 5 locations.');
+
+        visibleParentSpy.mockRestore();
+        unmount();
+      } finally {
+        typedMockMap.getContainer = originalGetContainer;
+        mapContainer.remove();
+        restore();
       }
     });
   });

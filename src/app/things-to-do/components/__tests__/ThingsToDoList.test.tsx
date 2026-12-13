@@ -416,4 +416,55 @@ describe('ThingsToDoList', () => {
     const renderedIds = distanceSpy.mock.calls.map((call) => (call[1] as { id?: string })?.id);
     expect(renderedIds).toEqual(['1', '2']);
   });
+
+  it('focuses the target card with preventScroll on View card, falls back to plain focus(), and guards missing cards', async () => {
+    const scrollIntoViewMock = jest.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    render(<ThingsToDoList attractions={attractions as any} />);
+    await screen.findByTestId('things-to-do-map');
+
+    const latestMapProps = mapCalls[mapCalls.length - 1];
+    const card2 = document.getElementById('attraction-card-2') as HTMLElement;
+    const focusSpy = jest.spyOn(card2, 'focus');
+
+    act(() => {
+      latestMapProps.onViewCard('2');
+    });
+
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+    expect(card2).toHaveFocus();
+
+    // Fallback to plain focus() when focus({ preventScroll: true }) throws
+    focusSpy.mockRestore();
+    const originalFocus = card2.focus.bind(card2);
+    const fallbackFocusSpy = jest.spyOn(card2, 'focus').mockImplementation((options?: FocusOptions) => {
+      if (options && 'preventScroll' in options) {
+        throw new TypeError('preventScroll not supported');
+      }
+      originalFocus();
+    });
+
+    act(() => {
+      latestMapProps.onViewCard('2');
+    });
+    expect(fallbackFocusSpy).toHaveBeenCalledWith({ preventScroll: true });
+    expect(fallbackFocusSpy).toHaveBeenCalledWith();
+    fallbackFocusSpy.mockRestore();
+
+    // Missing card target leaves current focus intact and does not throw
+    const outsideBtn = document.createElement('button');
+    document.body.appendChild(outsideBtn);
+    outsideBtn.focus();
+    expect(outsideBtn).toHaveFocus();
+
+    expect(() => {
+      act(() => {
+        latestMapProps.onViewCard('non-existent-id');
+      });
+    }).not.toThrow();
+    expect(outsideBtn).toHaveFocus();
+    outsideBtn.remove();
+  });
 });
