@@ -87,6 +87,7 @@ interface BatchSubEventAccessRequest {
   partyTags?: string[];
   partyGroups?: string[];
   householdName?: string[];
+  dryRun?: boolean;
 }
 
 interface PendingBulkRevoke {
@@ -316,6 +317,20 @@ function SubEventsMatrixPageContent() {
   // Bulk revocation confirmation dialog state (WCAG 3.3.4)
   const [pendingRevoke, setPendingRevoke] = useState<PendingBulkRevoke | null>(null);
   const [isConfirmingRevoke, setIsConfirmingRevoke] = useState<boolean>(false);
+  const [isPreviewingRevoke, setIsPreviewingRevoke] = useState<boolean>(false);
+
+  // Mobile quick-jump event pill state & column header refs
+  const [activeJumpEventId, setActiveJumpEventId] = useState<string | null>(null);
+  const subEventHeaderRefs = useRef<Record<string, HTMLTableCellElement | null>>({});
+
+  // Per-cell versioned mutation tracking for targeted rollbacks
+  const accessMatrixRef = useRef<Record<string, string[]>>({});
+  const cellMutationSeqRef = useRef<number>(0);
+  const latestCellRequestRef = useRef<Map<string, number>>(new Map());
+
+  useEffect(() => {
+    accessMatrixRef.current = accessMatrix;
+  }, [accessMatrix]);
 
   // Create / Edit / Delete Sub-Event Modals
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
@@ -478,21 +493,88 @@ function SubEventsMatrixPageContent() {
   // Paginated Codes are directly returned from the API
   const paginatedCodes = invitationCodes;
 
-  // Optimistic Single Cell Toggle
-  const handleToggleCell = async (invitationCodeId: string, subEventId: string, willAllow: boolean) => {
-    const currentAllowed = accessMatrix[invitationCodeId] || [];
-    const updated = willAllow
-      ? Array.from(new Set([...currentAllowed, subEventId]))
-      : currentAllowed.filter((id) => id !== subEventId);
+  const applyOptimisticCellMutation = useCallback(
+    (entries: Array<{ invitationCodeId: string; subEventId: string; allow: boolean }>) => {
+      const requestId = ++cellMutationSeqRef.current;
+      const previousStates = new Map<string, boolean>();
 
-    const previousMatrix = { ...accessMatrix };
-    setAccessMatrix((prev) => ({ ...prev, [invitationCodeId]: updated }));
+      for (const { invitationCodeId, subEventId } of entries) {
+        const cellKey = `${invitationCodeId}:${subEventId}`;
+        latestCellRequestRef.current.set(cellKey, requestId);
+        previousStates.set(
+          cellKey,
+          (accessMatrixRef.current[invitationCodeId] || []).includes(subEventId)
+        );
+      }
+
+      setAccessMatrix((prev) => {
+        const next = { ...prev };
+        let changed = false;
+
+        for (const { invitationCodeId, subEventId, allow } of entries) {
+          const cellKey = `${invitationCodeId}:${subEventId}`;
+          const currentList = next[invitationCodeId] || [];
+          const currentlyAllowed = currentList.includes(subEventId);
+          previousStates.set(cellKey, currentlyAllowed);
+
+          if (currentlyAllowed === allow) {
+            continue;
+          }
+          changed = true;
+          next[invitationCodeId] = allow
+            ? Array.from(new Set([...currentList, subEventId]))
+            : currentList.filter((id) => id !== subEventId);
+        }
+
+        return changed ? next : prev;
+      });
+
+      const rollback = () => {
+        setAccessMatrix((prev) => {
+          const next = { ...prev };
+          let changed = false;
+
+          for (const { invitationCodeId, subEventId } of entries) {
+            const cellKey = `${invitationCodeId}:${subEventId}`;
+            if (latestCellRequestRef.current.get(cellKey) !== requestId) {
+              continue;
+            }
+            const previousAllowed = previousStates.get(cellKey) ?? false;
+            const currentList = next[invitationCodeId] || [];
+            const currentlyAllowed = currentList.includes(subEventId);
+            if (currentlyAllowed === previousAllowed) {
+              continue;
+            }
+            changed = true;
+            next[invitationCodeId] = previousAllowed
+              ? Array.from(new Set([...currentList, subEventId]))
+              : currentList.filter((id) => id !== subEventId);
+          }
+
+          return changed ? next : prev;
+        });
+      };
+
+      return { rollback };
+    },
+    []
+  );
+
+  // Optimistic Atomic Single Cell Toggle
+  const handleToggleCell = async (invitationCodeId: string, subEventId: string, willAllow: boolean) => {
+    const { rollback } = applyOptimisticCellMutation([
+      { invitationCodeId, subEventId, allow: willAllow },
+    ]);
 
     try {
-      const res = await fetch(withBasePath('/api/admin/sub-events/access'), {
-        method: 'PUT',
+      const res = await fetch(withBasePath('/api/admin/sub-events/access/batch'), {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ invitationCodeId, allowedSubEventIds: updated }),
+        body: JSON.stringify({
+          invitationCodeIds: [invitationCodeId],
+          subEventIds: [subEventId],
+          action: willAllow ? 'grant' : 'revoke',
+        }),
       });
 
       if (!res.ok) {
@@ -502,7 +584,7 @@ function SubEventsMatrixPageContent() {
       addToast('Sub-event access updated.', 'success');
       invalidateRsvpSummary();
     } catch (e: unknown) {
-      setAccessMatrix(previousMatrix);
+      rollback();
       addToast(getErrorMessage(e, 'Failed to update access. Reverted changes.'), 'error');
     }
   };
@@ -601,17 +683,13 @@ function SubEventsMatrixPageContent() {
     const privateIds = privateSubEvents.map((s) => s.id);
     if (privateIds.length === 0) return;
 
-    const previousMatrix = { ...accessMatrix };
-
-    const current = accessMatrix[invitationCodeId] || [];
-    let updated: string[];
-    if (action === 'grant') {
-      updated = Array.from(new Set([...current, ...privateIds]));
-    } else {
-      updated = current.filter((id) => !privateIds.includes(id));
-    }
-
-    setAccessMatrix((prev) => ({ ...prev, [invitationCodeId]: updated }));
+    const { rollback } = applyOptimisticCellMutation(
+      privateIds.map((subEventId) => ({
+        invitationCodeId,
+        subEventId,
+        allow: action === 'grant',
+      }))
+    );
 
     try {
       const res = await fetch(withBasePath('/api/admin/sub-events/access/batch'), {
@@ -631,7 +709,7 @@ function SubEventsMatrixPageContent() {
       addToast(`Row permissions ${action === 'grant' ? 'granted' : 'revoked'}.`, 'success');
       invalidateRsvpSummary();
     } catch (e: unknown) {
-      setAccessMatrix(previousMatrix);
+      rollback();
       addToast(getErrorMessage(e, 'Failed to update row access. Reverted changes.'), 'error');
     }
   };
@@ -674,18 +752,15 @@ function SubEventsMatrixPageContent() {
   ) => {
     if (targetRowIds.length === 0 || targetSubEventIds.length === 0) return;
 
-    const previousMatrix = { ...accessMatrix };
-
-    const nextMatrix = { ...accessMatrix };
-    targetRowIds.forEach((codeId) => {
-      const current = nextMatrix[codeId] || [];
-      if (action === 'grant') {
-        nextMatrix[codeId] = Array.from(new Set([...current, ...targetSubEventIds]));
-      } else {
-        nextMatrix[codeId] = current.filter((id) => !targetSubEventIds.includes(id));
-      }
-    });
-    setAccessMatrix(nextMatrix);
+    const { rollback } = applyOptimisticCellMutation(
+      targetRowIds.flatMap((invitationCodeId) =>
+        targetSubEventIds.map((subEventId) => ({
+          invitationCodeId,
+          subEventId,
+          allow: action === 'grant',
+        }))
+      )
+    );
 
     try {
       const res = await fetch(withBasePath('/api/admin/sub-events/access/batch'), {
@@ -706,7 +781,7 @@ function SubEventsMatrixPageContent() {
       addToast(`Batch ${action} completed for ${targetRowIds.length} selected guests.`, 'success');
       invalidateRsvpSummary();
     } catch (e: unknown) {
-      setAccessMatrix(previousMatrix);
+      rollback();
       addToast(getErrorMessage(e, 'Batch update failed. Reverted changes.'), 'error');
     }
   };
@@ -724,22 +799,59 @@ function SubEventsMatrixPageContent() {
       return;
     }
 
+    if (isPreviewingRevoke) return;
+
     const eventTitles = targetEventIdsSnapshot
       .map((id) => subEvents.find((s) => s.id === id)?.title)
       .filter((t): t is string => Boolean(t));
     const eventSummaryLabel = formatEventListLabel(eventTitles);
-    const selectedSet = new Set(targetRowIdsSnapshot);
-    const submittedRsvpCount = invitationCodes.filter((c) => {
-      if (!selectedSet.has(c.id)) return false;
-      return targetEventIdsSnapshot.some((evtId) => {
-        const st = c.eventRsvps?.[evtId]?.status;
-        return st === 'attending' || st === 'declined';
-      });
-    }).length;
+    const currentPageIds = new Set(invitationCodes.map((c) => c.id));
+    const hasCrossPageSelection = targetRowIdsSnapshot.some((id) => !currentPageIds.has(id));
+
+    let submittedRsvpCount: number | null;
+    if (!hasCrossPageSelection) {
+      const selectedSet = new Set(targetRowIdsSnapshot);
+      submittedRsvpCount = invitationCodes.filter((c) => {
+        if (!selectedSet.has(c.id)) return false;
+        return targetEventIdsSnapshot.some((evtId) => {
+          const st = c.eventRsvps?.[evtId]?.status;
+          return st === 'attending' || st === 'declined';
+        });
+      }).length;
+    } else {
+      setIsPreviewingRevoke(true);
+      try {
+        const res = await fetch(withBasePath('/api/admin/sub-events/access/batch'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            invitationCodeIds: targetRowIdsSnapshot,
+            subEventIds: targetEventIdsSnapshot,
+            action: 'revoke',
+            dryRun: true,
+          }),
+        });
+        if (!res.ok) {
+          submittedRsvpCount = null;
+        } else {
+          const json = await res.json().catch(() => null);
+          const rawCount = (json?.data ?? json)?.submittedRsvpCount;
+          submittedRsvpCount =
+            typeof rawCount === 'number' && Number.isFinite(rawCount) ? rawCount : null;
+        }
+      } catch {
+        submittedRsvpCount = null;
+      } finally {
+        setIsPreviewingRevoke(false);
+      }
+    }
+
     const rsvpSuffix =
-      submittedRsvpCount > 0
-        ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for these events.`
-        : '';
+      submittedRsvpCount === null
+        ? ' Submitted RSVP count across selected guests is currently unavailable.'
+        : submittedRsvpCount > 0
+          ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for ${targetEventIdsSnapshot.length === 1 ? 'this event' : 'these events'}.`
+          : '';
 
     setIsTargetPickerOpen(false);
     setPendingRevoke({
@@ -1045,355 +1157,408 @@ function SubEventsMatrixPageContent() {
             No sub-events created yet. Click &quot;+ Create New Sub-Event&quot; to get started.
           </div>
         ) : (
-          <Table
-            containerAriaLabel="Sub-events access matrix"
-            containerClassName="focus-visible:ring-inset"
-            scrollPaddingLeft="19.5rem"
-            className="text-left border-collapse"
-          >
-            <thead>
-              <tr className="bg-gray-100 dark:bg-gray-700/60 border-b border-gray-200 dark:border-gray-700">
-                {/* Select All Checkbox */}
-                <th
-                  scope="col"
-                  className="sticky left-0 z-20 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700"
-                >
-                  <input
-                    type="checkbox"
-                    aria-label="Select all page guests"
-                    checked={isAllPaginatedSelected}
-                    onChange={(e) => handleToggleSelectAllPaginated(e.target.checked)}
-                    className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
-                  />
-                </th>
-
-                {/* Guest Header */}
-                <th
-                  scope="col"
-                  className="sticky left-12 z-20 p-3 font-semibold text-gray-900 dark:text-white w-64 min-w-[16rem] max-w-[16rem] bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 shadow-[4px_0_12px_-2px_rgba(11,28,48,0.08)] dark:shadow-[4px_0_12px_-2px_rgba(0,0,0,0.35)]"
-                >
-                  Guest / Code Details
-                </th>
-
-                {/* Sub-Events Column Headers */}
-                {subEvents.map((evt) => {
-                  const scheduleLabel = formatSubEventSchedule(
-                    evt.startTime,
-                    evt.endTime,
-                    effectiveTimezone
-                  );
-                  const eventSummary = rsvpSummaryByEvent[evt.id];
-                  return (
-                    <th key={evt.id} scope="col" className="p-3 font-semibold text-gray-900 dark:text-white min-w-[220px] border-l border-gray-200 dark:border-gray-700 align-top">
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="truncate font-bold" title={evt.title}>
-                            {evt.title}
-                          </span>
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-bold ${
-                              evt.isPrivate
-                                ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
-                                : 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200 border border-green-300 dark:border-green-700'
-                            }`}
-                          >
-                            {evt.isPrivate ? 'Private' : 'Public'}
-                          </span>
-                        </div>
-
-                        {scheduleLabel && (
-                          <span
-                            className="text-[11px] font-normal text-gray-700 dark:text-gray-200"
-                            data-testid={`sub-event-schedule-${evt.id}`}
-                          >
-                            {scheduleLabel}
-                          </span>
-                        )}
-
-                        {eventSummary && (
-                          <div
-                            className="flex flex-wrap gap-1 mt-1"
-                            data-testid={`sub-event-rsvp-badges-${evt.id}`}
-                          >
-                            <span
-                              className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"
-                              title={
-                                eventSummary.attendingPlusOnes > 0
-                                  ? `${eventSummary.attendingCount} household(s) + ${eventSummary.attendingPlusOnes} plus-one(s)`
-                                  : `${eventSummary.attendingCount} attending`
-                              }
-                            >
-                              Attending: {eventSummary.attendingHeadcount}
-                            </span>
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border border-rose-300 dark:border-rose-700">
-                              Declined: {eventSummary.declinedCount}
-                            </span>
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-600">
-                              Pending: {eventSummary.pendingCount}
-                            </span>
-                            {eventSummary.mealCounts.map((meal) => (
-                              <span
-                                key={meal.optionId}
-                                data-testid={`sub-event-meal-badge-${evt.id}-${meal.optionId}`}
-                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 border border-amber-200 dark:border-amber-800"
-                              >
-                                {meal.label}: {meal.count}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        <div className="flex items-center gap-2 text-xs font-normal mt-0.5">
-                          <button
-                            type="button"
-                            aria-label={`Edit sub-event ${evt.title}`}
-                            onClick={() => {
-                              setEditingSubEvent(evt);
-                              setIsModalOpen(true);
-                            }}
-                            className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-red-300 hover:underline font-medium"
-                          >
-                            Edit
-                          </button>
-                          <span aria-hidden="true" className="text-muted-text">|</span>
-                          <button
-                            type="button"
-                            aria-label={`Delete sub-event ${evt.title}`}
-                            onClick={() => setDeletingSubEvent(evt)}
-                            className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-800 dark:text-red-200 hover:underline font-medium"
-                          >
-                            Delete
-                          </button>
-                        </div>
-
-                        {evt.isPrivate ? (
-                          <div className="flex items-center gap-2 text-xs font-normal text-gray-700 dark:text-gray-200 mt-0.5">
-                            <span>Bulk:</span>
-                            <button
-                              type="button"
-                              className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-primary hover:underline font-semibold"
-                              onClick={() => handleColumnToggle(evt.id, 'grant')}
-                              title={`Grant ${evt.title} access to all ${totalRecords} matching guests`}
-                            >
-                              Grant All
-                            </button>
-                            <span>|</span>
-                            <button
-                              type="button"
-                              className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-800 dark:text-red-200 hover:underline font-semibold"
-                              onClick={() => handleColumnToggle(evt.id, 'revoke')}
-                              title={`Revoke ${evt.title} access from all ${totalRecords} matching guests`}
-                            >
-                              Revoke All
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-muted-text italic mt-0.5">
-                            Accessible to all guests
-                          </span>
-                        )}
-                      </div>
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-
-            <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-              {paginatedCodes.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={2 + subEvents.length}
-                    className="p-12 text-center text-gray-500 dark:text-gray-400"
-                  >
-                    No invitation codes match your filter criteria.
-                  </td>
-                </tr>
-              ) : paginatedCodes.map((code) => {
-                const allowedIds = accessMatrix[code.id] || [];
-                const isSelectedRow = selectedRowIds.includes(code.id);
-
+          <>
+            {/* Mobile-only Quick-Jump Event Pill Strip */}
+            <div
+              role="navigation"
+              aria-label="Jump to sub-event column"
+              data-testid="mobile-event-jump-strip"
+              className="md:hidden px-3 py-2.5 border-b border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 flex items-center gap-2 overflow-x-auto"
+            >
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                Jump to event:
+              </span>
+              {subEvents.map((evt) => {
+                const isActive = activeJumpEventId === evt.id;
                 return (
-                  <tr
-                    key={code.id}
-                    className={`hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors ${
-                      isSelectedRow ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
+                  <button
+                    key={evt.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      setActiveJumpEventId(evt.id);
+                      const headerEl = subEventHeaderRefs.current[evt.id];
+                      if (headerEl && typeof headerEl.scrollIntoView === 'function') {
+                        headerEl.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'nearest',
+                          inline: 'start',
+                        });
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      isActive
+                        ? 'font-semibold bg-red-50 dark:bg-red-950/50 border-primary text-primary dark:text-red-200'
+                        : 'font-medium bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600'
                     }`}
                   >
-                    {/* Row Checkbox */}
-                    <td
-                      className={`sticky left-0 z-10 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center border-r border-gray-200 dark:border-gray-700 ${
-                        isSelectedRow
-                          ? 'bg-amber-50 dark:bg-amber-950'
-                          : 'bg-white dark:bg-gray-800'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label={`Select row for ${code.guestName}`}
-                        checked={isSelectedRow}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedRowIds([...selectedRowIds, code.id]);
-                          } else {
-                            setSelectedRowIds(selectedRowIds.filter((id) => id !== code.id));
-                          }
+                    {evt.title}
+                  </button>
+                );
+              })}
+            </div>
+
+            <Table
+              containerAriaLabel="Sub-events access matrix"
+              containerClassName="focus-visible:ring-inset"
+              scrollPaddingLeft="19.5rem"
+              className="text-left border-collapse"
+            >
+              <thead>
+                <tr className="bg-gray-100 dark:bg-gray-700/60 border-b border-gray-200 dark:border-gray-700">
+                  {/* Select All Checkbox */}
+                  <th
+                    scope="col"
+                    className="md:sticky md:left-0 md:z-20 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700"
+                  >
+                    <input
+                      type="checkbox"
+                      aria-label="Select all page guests"
+                      checked={isAllPaginatedSelected}
+                      onChange={(e) => handleToggleSelectAllPaginated(e.target.checked)}
+                      className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
+                    />
+                  </th>
+
+                  {/* Guest Header */}
+                  <th
+                    scope="col"
+                    className="md:sticky md:left-12 md:z-20 p-3 font-semibold text-gray-900 dark:text-white min-w-[11rem] md:w-64 md:min-w-[16rem] md:max-w-[16rem] bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 md:shadow-[4px_0_12px_-2px_rgba(11,28,48,0.08)] md:dark:shadow-[4px_0_12px_-2px_rgba(0,0,0,0.35)]"
+                  >
+                    Guest / Code Details
+                  </th>
+
+                  {/* Sub-Events Column Headers */}
+                  {subEvents.map((evt) => {
+                    const scheduleLabel = formatSubEventSchedule(
+                      evt.startTime,
+                      evt.endTime,
+                      effectiveTimezone
+                    );
+                    const eventSummary = rsvpSummaryByEvent[evt.id];
+                    return (
+                      <th
+                        key={evt.id}
+                        ref={(el) => {
+                          subEventHeaderRefs.current[evt.id] = el;
                         }}
-                        className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
-                      />
-                    </td>
+                        scope="col"
+                        className="p-3 font-semibold text-gray-900 dark:text-white min-w-[220px] border-l border-gray-200 dark:border-gray-700 align-top"
+                      >
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="truncate font-bold" title={evt.title}>
+                              {evt.title}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded uppercase font-bold ${
+                                evt.isPrivate
+                                  ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700'
+                                  : 'bg-green-100 dark:bg-green-900/50 text-green-800 dark:text-green-200 border border-green-300 dark:border-green-700'
+                              }`}
+                            >
+                              {evt.isPrivate ? 'Private' : 'Public'}
+                            </span>
+                          </div>
 
-                    {/* Guest Info Header Cell */}
+                          {scheduleLabel && (
+                            <span
+                              className="text-[11px] font-normal text-gray-700 dark:text-gray-200"
+                              data-testid={`sub-event-schedule-${evt.id}`}
+                            >
+                              {scheduleLabel}
+                            </span>
+                          )}
+
+                          {eventSummary && (
+                            <div
+                              className="flex flex-wrap gap-1 mt-1"
+                              data-testid={`sub-event-rsvp-badges-${evt.id}`}
+                            >
+                              <span
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700"
+                                title={
+                                  eventSummary.attendingPlusOnes > 0
+                                    ? `${eventSummary.attendingCount} household(s) + ${eventSummary.attendingPlusOnes} plus-one(s)`
+                                    : `${eventSummary.attendingCount} attending`
+                                }
+                              >
+                                Attending: {eventSummary.attendingHeadcount}
+                              </span>
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-200 border border-rose-300 dark:border-rose-700">
+                                Declined: {eventSummary.declinedCount}
+                              </span>
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-600">
+                                Pending: {eventSummary.pendingCount}
+                              </span>
+                              {eventSummary.mealCounts.map((meal) => (
+                                <span
+                                  key={meal.optionId}
+                                  data-testid={`sub-event-meal-badge-${evt.id}-${meal.optionId}`}
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 border border-amber-200 dark:border-amber-800"
+                                >
+                                  {meal.label}: {meal.count}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-2 text-xs font-normal mt-0.5">
+                            <button
+                              type="button"
+                              aria-label={`Edit sub-event ${evt.title}`}
+                              onClick={() => {
+                                setEditingSubEvent(evt);
+                                setIsModalOpen(true);
+                              }}
+                              className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-gray-600 dark:text-gray-300 hover:text-primary dark:hover:text-red-300 hover:underline font-medium"
+                            >
+                              Edit
+                            </button>
+                            <span aria-hidden="true" className="text-muted-text">|</span>
+                            <button
+                              type="button"
+                              aria-label={`Delete sub-event ${evt.title}`}
+                              onClick={() => setDeletingSubEvent(evt)}
+                              className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-800 dark:text-red-200 hover:underline font-medium"
+                            >
+                              Delete
+                            </button>
+                          </div>
+
+                          {evt.isPrivate ? (
+                            <div className="flex items-center gap-2 text-xs font-normal text-gray-700 dark:text-gray-200 mt-0.5">
+                              <span>Bulk:</span>
+                              <button
+                                type="button"
+                                aria-label={`Grant All for ${evt.title}`}
+                                className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-primary hover:underline font-semibold"
+                                onClick={() => handleColumnToggle(evt.id, 'grant')}
+                                title={`Grant ${evt.title} access to all ${totalRecords} matching guests`}
+                              >
+                                Grant All
+                              </button>
+                              <span>|</span>
+                              <button
+                                type="button"
+                                aria-label={`Revoke All for ${evt.title}`}
+                                className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-800 dark:text-red-200 hover:underline font-semibold"
+                                onClick={() => handleColumnToggle(evt.id, 'revoke')}
+                                title={`Revoke ${evt.title} access from all ${totalRecords} matching guests`}
+                              >
+                                Revoke All
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-[11px] text-muted-text italic mt-0.5">
+                              Accessible to all guests
+                            </span>
+                          )}
+                        </div>
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                {paginatedCodes.length === 0 ? (
+                  <tr>
                     <td
-                      className={`sticky left-12 z-10 p-3 font-medium text-gray-900 dark:text-white w-64 min-w-[16rem] max-w-[16rem] border-r border-gray-200 dark:border-gray-700 shadow-[4px_0_12px_-2px_rgba(11,28,48,0.08)] dark:shadow-[4px_0_12px_-2px_rgba(0,0,0,0.35)] ${
-                        isSelectedRow
-                          ? 'bg-amber-50 dark:bg-amber-950'
-                          : 'bg-white dark:bg-gray-800'
+                      colSpan={2 + subEvents.length}
+                      className="p-12 text-center text-gray-500 dark:text-gray-400"
+                    >
+                      No invitation codes match your filter criteria.
+                    </td>
+                  </tr>
+                ) : paginatedCodes.map((code) => {
+                  const allowedIds = accessMatrix[code.id] || [];
+                  const isSelectedRow = selectedRowIds.includes(code.id);
+
+                  return (
+                    <tr
+                      key={code.id}
+                      className={`hover:bg-gray-50 dark:hover:bg-gray-750 transition-colors ${
+                        isSelectedRow ? 'bg-amber-50/50 dark:bg-amber-950/20' : ''
                       }`}
                     >
-                      <div className="flex flex-col gap-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-gray-900 dark:text-white">{code.guestName}</span>
-                          <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 font-mono">
-                            {code.code}
-                          </span>
+                      {/* Row Checkbox */}
+                      <td
+                        className={`md:sticky md:left-0 md:z-10 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center border-r border-gray-200 dark:border-gray-700 ${
+                          isSelectedRow
+                            ? 'bg-amber-50 dark:bg-amber-950'
+                            : 'bg-white dark:bg-gray-800'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`Select row for ${code.guestName}`}
+                          checked={isSelectedRow}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedRowIds([...selectedRowIds, code.id]);
+                            } else {
+                              setSelectedRowIds(selectedRowIds.filter((id) => id !== code.id));
+                            }
+                          }}
+                          className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
+                        />
+                      </td>
+
+                      {/* Guest Info Header Cell */}
+                      <td
+                        className={`md:sticky md:left-12 md:z-10 p-3 font-medium text-gray-900 dark:text-white min-w-[11rem] md:w-64 md:min-w-[16rem] md:max-w-[16rem] border-r border-gray-200 dark:border-gray-700 md:shadow-[4px_0_12px_-2px_rgba(11,28,48,0.08)] md:dark:shadow-[4px_0_12px_-2px_rgba(0,0,0,0.35)] ${
+                          isSelectedRow
+                            ? 'bg-amber-50 dark:bg-amber-950'
+                            : 'bg-white dark:bg-gray-800'
+                        }`}
+                      >
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-gray-900 dark:text-white">{code.guestName}</span>
+                            <span className="text-xs px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-600 dark:text-gray-300 font-mono">
+                              {code.code}
+                            </span>
+                          </div>
+
+                          {(code.householdName || code.partyGroup || (code.partyTags && code.partyTags.length > 0)) && (
+                            <div className="flex flex-wrap gap-1 text-[11px] text-gray-500 dark:text-gray-400">
+                              {code.householdName && (
+                                <span className="bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
+                                  H: {code.householdName}
+                                </span>
+                              )}
+                              {code.partyGroup && (
+                                <span className="bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-800">
+                                  G: {code.partyGroup}
+                                </span>
+                              )}
+                              {code.partyTags?.map((tag) => (
+                                <span key={tag} className="bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 px-1.5 py-0.5 rounded">
+                                  #{tag}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Row Bulk Toggle Controls */}
+                          {privateSubEvents.length > 0 && (
+                            <div className="flex items-center gap-2 text-xs font-normal text-gray-500 dark:text-gray-400 mt-1">
+                              <span>Row:</span>
+                              <button
+                                type="button"
+                                aria-label={`Grant All private events for ${code.guestName}`}
+                                className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-primary hover:underline font-semibold"
+                                onClick={() => handleRowToggle(code.id, 'grant')}
+                              >
+                                Grant All
+                              </button>
+                              <span>|</span>
+                              <button
+                                type="button"
+                                aria-label={`Revoke All private events for ${code.guestName}`}
+                                className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-600 dark:text-red-400 hover:underline font-semibold"
+                                onClick={() => handleRowToggle(code.id, 'revoke')}
+                              >
+                                Revoke All
+                              </button>
+                            </div>
+                          )}
                         </div>
+                      </td>
 
-                        {(code.householdName || code.partyGroup || (code.partyTags && code.partyTags.length > 0)) && (
-                          <div className="flex flex-wrap gap-1 text-[11px] text-gray-500 dark:text-gray-400">
-                            {code.householdName && (
-                              <span className="bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800">
-                                H: {code.householdName}
-                              </span>
-                            )}
-                            {code.partyGroup && (
-                              <span className="bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 px-1.5 py-0.5 rounded border border-purple-200 dark:border-purple-800">
-                                G: {code.partyGroup}
-                              </span>
-                            )}
-                            {code.partyTags?.map((tag) => (
-                              <span key={tag} className="bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 px-1.5 py-0.5 rounded">
-                                #{tag}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {/* Row Bulk Toggle Controls */}
-                        {privateSubEvents.length > 0 && (
-                          <div className="flex items-center gap-2 text-xs font-normal text-gray-500 dark:text-gray-400 mt-1">
-                            <span>Row:</span>
-                            <button
-                              type="button"
-                              className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-primary hover:underline font-semibold"
-                              onClick={() => handleRowToggle(code.id, 'grant')}
-                            >
-                              Grant All
-                            </button>
-                            <span>|</span>
-                            <button
-                              type="button"
-                              className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-600 dark:text-red-400 hover:underline font-semibold"
-                              onClick={() => handleRowToggle(code.id, 'revoke')}
-                            >
-                              Revoke All
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* Sub-Event Access Matrix Cells */}
-                    {subEvents.map((evt) => {
-                      const isAllowed = allowedIds.includes(evt.id);
-                      const guestEventRsvp = code.eventRsvps?.[evt.id];
-                      const rsvpStatusBadgeClasses =
-                        guestEventRsvp?.status === 'attending'
-                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800'
-                          : guestEventRsvp?.status === 'declined'
-                            ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-200 dark:border-rose-800'
-                            : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800';
-                      const rsvpDetailsBlock = guestEventRsvp ? (
-                        <div
-                          className="mt-1.5 space-y-1 text-left text-[11px]"
-                          data-testid={`matrix-cell-rsvp-${code.id}-${evt.id}`}
-                        >
-                          <div className="flex flex-wrap items-center justify-center gap-1">
-                            <span
-                              className={`inline-flex items-center px-1.5 py-0.5 rounded font-semibold border ${rsvpStatusBadgeClasses}`}
-                            >
-                              {guestEventRsvp.status.charAt(0).toUpperCase() +
+                      {/* Sub-Event Access Matrix Cells */}
+                      {subEvents.map((evt) => {
+                        const isAllowed = allowedIds.includes(evt.id);
+                        const guestEventRsvp = code.eventRsvps?.[evt.id];
+                        const rsvpStatusBadgeClasses =
+                          guestEventRsvp?.status === 'attending'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-200 dark:border-emerald-800'
+                            : guestEventRsvp?.status === 'declined'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200 dark:bg-rose-950/50 dark:text-rose-200 dark:border-rose-800'
+                              : 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800';
+                        const rsvpDetailsBlock = guestEventRsvp ? (
+                          <div
+                            className="mt-1.5 space-y-1 text-left text-[11px]"
+                            data-testid={`matrix-cell-rsvp-${code.id}-${evt.id}`}
+                          >
+                            <div className="flex flex-wrap items-center justify-center gap-1">
+                              <span
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded font-semibold border ${rsvpStatusBadgeClasses}`}
+                              >
+                                {guestEventRsvp.status.charAt(0).toUpperCase() +
                                 guestEventRsvp.status.slice(1)}
-                              {guestEventRsvp.status === 'attending' &&
+                                {guestEventRsvp.status === 'attending' &&
                               guestEventRsvp.plusOneCount > 0
-                                ? ` (+${guestEventRsvp.plusOneCount})`
-                                : ''}
-                            </span>
+                                  ? ` (+${guestEventRsvp.plusOneCount})`
+                                  : ''}
+                              </span>
+                            </div>
+                            {guestEventRsvp.plusOneNames.length > 0 && (
+                              <div className="text-gray-600 dark:text-gray-300 text-center">
+                                +1: {guestEventRsvp.plusOneNames.join(', ')}
+                              </div>
+                            )}
+                            {guestEventRsvp.meals.length > 0 && (
+                              <div className="text-indigo-800 dark:text-indigo-200 bg-indigo-50/70 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded border border-indigo-200 dark:border-indigo-800/60">
+                                {guestEventRsvp.meals
+                                  .map((sel) => {
+                                    const tags =
+                                      sel.dietaryTags.length > 0
+                                        ? ` (${sel.dietaryTags.join(', ')})`
+                                        : '';
+                                    return `${sel.attendee}: ${sel.label}${tags}`;
+                                  })
+                                  .join('; ')}
+                              </div>
+                            )}
+                            {guestEventRsvp.answers.length > 0 && (
+                              <div className="text-sky-800 dark:text-sky-200 bg-sky-50/70 dark:bg-sky-950/40 px-1.5 py-0.5 rounded border border-sky-200 dark:border-sky-800/60">
+                                {guestEventRsvp.answers
+                                  .map((ans) => `${ans.prompt}: ${ans.answer}`)
+                                  .join('; ')}
+                              </div>
+                            )}
+                            {guestEventRsvp.dietaryNotes && (
+                              <div className="text-amber-800 dark:text-amber-200 bg-amber-50/70 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800/60">
+                                Dietary: {guestEventRsvp.dietaryNotes}
+                              </div>
+                            )}
                           </div>
-                          {guestEventRsvp.plusOneNames.length > 0 && (
-                            <div className="text-gray-600 dark:text-gray-300 text-center">
-                              +1: {guestEventRsvp.plusOneNames.join(', ')}
-                            </div>
-                          )}
-                          {guestEventRsvp.meals.length > 0 && (
-                            <div className="text-indigo-800 dark:text-indigo-200 bg-indigo-50/70 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded border border-indigo-200 dark:border-indigo-800/60">
-                              {guestEventRsvp.meals
-                                .map((sel) => {
-                                  const tags =
-                                    sel.dietaryTags.length > 0
-                                      ? ` (${sel.dietaryTags.join(', ')})`
-                                      : '';
-                                  return `${sel.attendee}: ${sel.label}${tags}`;
-                                })
-                                .join('; ')}
-                            </div>
-                          )}
-                          {guestEventRsvp.answers.length > 0 && (
-                            <div className="text-sky-800 dark:text-sky-200 bg-sky-50/70 dark:bg-sky-950/40 px-1.5 py-0.5 rounded border border-sky-200 dark:border-sky-800/60">
-                              {guestEventRsvp.answers
-                                .map((ans) => `${ans.prompt}: ${ans.answer}`)
-                                .join('; ')}
-                            </div>
-                          )}
-                          {guestEventRsvp.dietaryNotes && (
-                            <div className="text-amber-800 dark:text-amber-200 bg-amber-50/70 dark:bg-amber-950/40 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800/60">
-                              Dietary: {guestEventRsvp.dietaryNotes}
-                            </div>
-                          )}
-                        </div>
-                      ) : null;
+                        ) : null;
 
-                      if (!evt.isPrivate) {
+                        if (!evt.isPrivate) {
+                          return (
+                            <td key={evt.id} className="p-3 border-l border-gray-200 dark:border-gray-700 text-center bg-gray-50/50 dark:bg-gray-800/50 align-middle">
+                              <span className="inline-flex items-center gap-1 text-xs text-green-700 dark:text-green-400 font-medium">
+                                ✓ Public
+                              </span>
+                              {rsvpDetailsBlock}
+                            </td>
+                          );
+                        }
+
                         return (
-                          <td key={evt.id} className="p-3 border-l border-gray-200 dark:border-gray-700 text-center bg-gray-50/50 dark:bg-gray-800/50 align-middle">
-                            <span className="inline-flex items-center gap-1 text-xs text-green-700 dark:text-green-400 font-medium">
-                              ✓ Public
-                            </span>
+                          <td key={evt.id} className="p-3 border-l border-gray-200 dark:border-gray-700 text-center align-middle">
+                            <label className="inline-flex items-center justify-center p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={isAllowed}
+                                aria-label={`Toggle access for ${evt.title} on ${code.guestName}`}
+                                onChange={(e) => handleToggleCell(code.id, evt.id, e.target.checked)}
+                                className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4 cursor-pointer"
+                              />
+                            </label>
                             {rsvpDetailsBlock}
                           </td>
                         );
-                      }
-
-                      return (
-                        <td key={evt.id} className="p-3 border-l border-gray-200 dark:border-gray-700 text-center align-middle">
-                          <label className="inline-flex items-center justify-center p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={isAllowed}
-                              aria-label={`Toggle access for ${evt.title} on ${code.guestName}`}
-                              onChange={(e) => handleToggleCell(code.id, evt.id, e.target.checked)}
-                              className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4 cursor-pointer"
-                            />
-                          </label>
-                          {rsvpDetailsBlock}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Table>
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Table>
+          </>
         )}
 
         {/* Pagination Footer */}
@@ -1555,7 +1720,7 @@ function SubEventsMatrixPageContent() {
             <Button
               size="sm"
               variant="danger"
-              disabled={selectedTargetSubEventIds.length === 0}
+              disabled={selectedTargetSubEventIds.length === 0 || isPreviewingRevoke}
               onClick={() => handleBatchSelectedRows('revoke', selectedTargetSubEventIds)}
             >
               Revoke Selected Events

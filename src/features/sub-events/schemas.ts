@@ -272,6 +272,7 @@ export const BatchUpdateSubEventAccessSchema = z.object({
   search: z.string().optional(),
   subEventIds: z.array(z.string()).min(1, 'At least one subEventId is required.'),
   action: z.enum(['grant', 'revoke', 'set']),
+  dryRun: z.boolean().optional(),
 });
 
 export type BatchUpdateSubEventAccessDTO = z.infer<typeof BatchUpdateSubEventAccessSchema>;

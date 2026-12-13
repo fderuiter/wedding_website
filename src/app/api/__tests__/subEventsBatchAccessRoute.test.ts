@@ -50,6 +50,52 @@ describe('Admin Sub-Event Batch Access Route', () => {
     });
   });
 
+  it('POST with dryRun: true forwards dryRun flag and returns authoritative submittedRsvpCount', async () => {
+    mockBatchUpdateSubEventAccess.mockResolvedValue({
+      success: true,
+      dryRun: true,
+      count: 0,
+      updatedCount: 0,
+      targetCodeCount: 3,
+      submittedRsvpCount: 2,
+      subEventIds: ['se-rehearsal'],
+      action: 'revoke',
+    });
+
+    const req = new NextRequest('http://localhost:3000/api/admin/sub-events/access/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invitationCodeIds: ['inv-1', 'inv-2', 'inv-3'],
+        subEventIds: ['se-rehearsal'],
+        action: 'revoke',
+        dryRun: true,
+      }),
+    });
+
+    const res = await POST(req, {});
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(json.data).toEqual({
+      success: true,
+      dryRun: true,
+      count: 0,
+      updatedCount: 0,
+      targetCodeCount: 3,
+      submittedRsvpCount: 2,
+      subEventIds: ['se-rehearsal'],
+      action: 'revoke',
+    });
+    expect(mockBatchUpdateSubEventAccess).toHaveBeenCalledWith({
+      invitationCodeIds: ['inv-1', 'inv-2', 'inv-3'],
+      subEventIds: ['se-rehearsal'],
+      action: 'revoke',
+      dryRun: true,
+    });
+  });
+
   it('POST returns 400 for invalid payload (missing subEventIds or action)', async () => {
     const req = new NextRequest('http://localhost:3000/api/admin/sub-events/access/batch', {
       method: 'POST',

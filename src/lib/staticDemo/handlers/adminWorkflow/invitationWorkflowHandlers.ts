@@ -1208,6 +1208,7 @@ export async function handleInvitationWorkflowRoutes(
         : typeof body.subEventId === 'string' && body.subEventId
           ? [body.subEventId]
           : [];
+      const hasExplicitInvIds = Array.isArray(body.invitationCodeIds) || typeof body.invitationCodeId === 'string';
       const invIds = Array.isArray(body.invitationCodeIds)
         ? body.invitationCodeIds.filter(
           (id): id is string => typeof id === 'string',
@@ -1215,12 +1216,104 @@ export async function handleInvitationWorkflowRoutes(
         : typeof body.invitationCodeId === 'string'
           ? [body.invitationCodeId]
           : [];
+      const partyTags = Array.isArray(body.partyTags)
+        ? body.partyTags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
+      const partyGroups = Array.isArray(body.partyGroups)
+        ? body.partyGroups.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+        : [];
+      const householdNames = Array.isArray(body.householdName)
+        ? body.householdName.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+        : typeof body.householdName === 'string' && body.householdName.trim()
+          ? [body.householdName.trim()]
+          : [];
+      const search = typeof body.search === 'string' ? body.search.trim().toLowerCase() : '';
+      const hasAnySelector =
+        invIds.length > 0 ||
+        partyTags.length > 0 ||
+        partyGroups.length > 0 ||
+        householdNames.length > 0 ||
+        search.length > 0;
+
+      const resolveTargetInvIds = (codes: ReturnType<typeof store.getSnapshot>['invitationCode']): string[] => {
+        if (hasAnySelector) {
+          const invIdSet = new Set(invIds);
+          const tagSet = new Set(partyTags);
+          const groupSet = new Set(partyGroups);
+          const householdSet = new Set(householdNames);
+          return Array.from(
+            new Set(
+              codes
+                .filter((inv) => {
+                  if (invIdSet.size > 0 && invIdSet.has(inv.id)) return true;
+                  if (tagSet.size > 0 && Array.isArray(inv.partyTags) && inv.partyTags.some((t) => tagSet.has(t))) {
+                    return true;
+                  }
+                  if (groupSet.size > 0 && inv.partyGroup && groupSet.has(inv.partyGroup)) return true;
+                  if (householdSet.size > 0 && inv.householdName && householdSet.has(inv.householdName)) return true;
+                  if (search.length > 0) {
+                    const nameMatch = inv.guestName?.toLowerCase().includes(search);
+                    const codeMatch = inv.code?.toLowerCase().includes(search);
+                    const householdMatch = inv.householdName?.toLowerCase().includes(search);
+                    if (nameMatch || codeMatch || householdMatch) return true;
+                  }
+                  return false;
+                })
+                .map((inv) => inv.id),
+            ),
+          );
+        }
+        if (hasExplicitInvIds) {
+          return [];
+        }
+        return codes.map((inv) => inv.id);
+      };
+
       const grant = body.grant !== false && body.action !== 'revoke';
+      const action = typeof body.action === 'string' ? body.action : grant ? 'grant' : 'revoke';
+
+      if (body.dryRun === true) {
+        const snapshot = store.getSnapshot();
+        const targetInvIds = resolveTargetInvIds(snapshot.invitationCode);
+        if (targetInvIds.length === 0 || subEventIds.length === 0) {
+          return wrapMiddlewareJson({
+            success: true,
+            dryRun: true,
+            count: 0,
+            updatedCount: 0,
+            targetCodeCount: 0,
+            submittedRsvpCount: 0,
+            subEventIds,
+            action,
+          });
+        }
+        const targetIdSet = new Set(targetInvIds);
+        const subEventIdSet = new Set(subEventIds);
+        const submittedGuestIds = new Set<string>();
+        for (const rsvp of snapshot.subEventRsvp) {
+          if (
+            targetIdSet.has(rsvp.invitationCodeId) &&
+            subEventIdSet.has(rsvp.subEventId) &&
+            (rsvp.status === 'attending' || rsvp.status === 'declined')
+          ) {
+            submittedGuestIds.add(rsvp.invitationCodeId);
+          }
+        }
+        return wrapMiddlewareJson({
+          success: true,
+          dryRun: true,
+          count: 0,
+          updatedCount: 0,
+          targetCodeCount: targetInvIds.length,
+          submittedRsvpCount: submittedGuestIds.size,
+          subEventIds,
+          action,
+        });
+      }
 
       const count = store.mutate((draft) => {
         const nowIso = new Date().toISOString();
-        const targetInvIds =
-          invIds.length > 0 ? invIds : draft.invitationCode.map((inv) => inv.id);
+        const targetInvIds = resolveTargetInvIds(draft.invitationCode);
         let changed = 0;
         for (const subEventId of subEventIds) {
           for (const invId of targetInvIds) {

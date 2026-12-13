@@ -1254,6 +1254,73 @@ describe('SubEventService', () => {
         action: 'grant',
       });
     });
+
+    it('counts distinct target guests with attending or declined RSVPs when dryRun is true without modifying SubEventAccess', async () => {
+      mockPrisma.invitationCode.findMany.mockResolvedValue([
+        { id: 'inv-1' },
+        { id: 'inv-2' },
+        { id: 'inv-3' },
+      ]);
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([
+        { invitationCodeId: 'inv-1' },
+        { invitationCodeId: 'inv-1' },
+        { invitationCodeId: 'inv-3' },
+      ]);
+
+      const result = await service.batchUpdateSubEventAccess({
+        invitationCodeIds: ['inv-1', 'inv-2', 'inv-3'],
+        subEventIds: ['se-rehearsal', 'se-brunch'],
+        action: 'revoke',
+        dryRun: true,
+      });
+
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledWith({
+        where: {
+          invitationCodeId: { in: ['inv-1', 'inv-2', 'inv-3'] },
+          subEventId: { in: ['se-rehearsal', 'se-brunch'] },
+          status: { in: ['attending', 'declined'] },
+        },
+        select: { invitationCodeId: true },
+        distinct: ['invitationCodeId'],
+      });
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+      expect(mockPrisma.subEventAccess.deleteMany).not.toHaveBeenCalled();
+      expect(mockPrisma.subEventAccess.createMany).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: true,
+        dryRun: true,
+        count: 0,
+        updatedCount: 0,
+        targetCodeCount: 3,
+        submittedRsvpCount: 2,
+        subEventIds: ['se-rehearsal', 'se-brunch'],
+        action: 'revoke',
+      });
+    });
+
+    it('returns zero submittedRsvpCount when dryRun is true and no target guests match', async () => {
+      mockPrisma.invitationCode.findMany.mockResolvedValue([]);
+
+      const result = await service.batchUpdateSubEventAccess({
+        invitationCodeIds: ['inv-missing'],
+        subEventIds: ['se-rehearsal'],
+        action: 'revoke',
+        dryRun: true,
+      });
+
+      expect(mockPrisma.subEventRsvp.findMany).not.toHaveBeenCalled();
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: true,
+        dryRun: true,
+        count: 0,
+        updatedCount: 0,
+        targetCodeCount: 0,
+        submittedRsvpCount: 0,
+        subEventIds: ['se-rehearsal'],
+        action: 'revoke',
+      });
+    });
   });
 
   describe('getAccessMatrix', () => {

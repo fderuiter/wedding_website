@@ -383,7 +383,7 @@ describe('Table Component Accessibility & Functionality', () => {
     expect(screen.getByRole('table', { name: 'Explicit Table Label' })).toBeInTheDocument();
   });
 
-  test('applies scrollPaddingLeft to the scrollable region and merges containerProps.style', () => {
+  test('applies scrollPaddingLeft at md and wider viewports via CSS custom property and merges containerProps.style', () => {
     const { rerender } = render(
       <Table scrollPaddingLeft="19.5rem">
         <TableBody>
@@ -395,7 +395,9 @@ describe('Table Component Accessibility & Functionality', () => {
     );
 
     const region = screen.getByRole('region', { name: 'Scrollable table' });
-    expect(region.style.scrollPaddingLeft).toBe('19.5rem');
+    expect(region.style.scrollPaddingLeft).toBe('');
+    expect(region.style.getPropertyValue('--table-scroll-padding-left')).toBe('19.5rem');
+    expect(region).toHaveClass('md:[scroll-padding-left:var(--table-scroll-padding-left)]');
 
     rerender(
       <Table
@@ -411,7 +413,9 @@ describe('Table Component Accessibility & Functionality', () => {
     );
 
     const mergedRegion = screen.getByRole('region', { name: 'Scrollable table' });
-    expect(mergedRegion.style.scrollPaddingLeft).toBe('19.5rem');
+    expect(mergedRegion.style.scrollPaddingLeft).toBe('');
+    expect(mergedRegion.style.getPropertyValue('--table-scroll-padding-left')).toBe('19.5rem');
+    expect(mergedRegion).toHaveClass('md:[scroll-padding-left:var(--table-scroll-padding-left)]');
     expect(mergedRegion.style.maxHeight).toBe('400px');
   });
 });
