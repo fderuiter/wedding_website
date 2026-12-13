@@ -892,4 +892,117 @@ test.describe('Standalone Static Showcase Runtime & WCAG 2.2 AA Audit @a11y-stat
 
     expect(failures, failures.join('\n')).toEqual([]);
   });
+
+  test('verifies WCAG 2.2 SC 2.2.2 Pause, Stop, Hide with zero uncontrolled infinite CSS animations across exported routes', async ({
+    browser,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:4173';
+    const routes = discoverExportedRoutes(outDir);
+    expect(routes.length).toBeGreaterThanOrEqual(31);
+
+    const context = await browser.newContext({
+      colorScheme: 'light',
+      reducedMotion: 'no-preference',
+    });
+    await context.addCookies([{ name: 'theme_mode', value: 'light', url: origin }]);
+    await context.route(buildExternalUrlPattern(origin), (route) => route.abort());
+
+    const createPrimedPage = async () => {
+      const nextPage = await context.newPage();
+      await nextPage.goto(`${origin}/__health`, { waitUntil: 'commit' });
+      return nextPage;
+    };
+
+    let page = await createPrimedPage();
+    const infiniteAnimationFailures: string[] = [];
+
+    try {
+      for (let idx = 0; idx < routes.length; idx += 1) {
+        const routePath = routes[idx];
+        const seed = buildDemoSeedForRoute(routePath);
+        await applyDeterministicThemeAndSeed(page, 'light', seed);
+
+        const targetUrl = `${origin}${basePath}${routePath === '/' ? '/' : `${routePath}/`}`;
+        await navigateAndSettleStaticRoute(page, targetUrl, 'light');
+
+        const violations = await page.evaluate((currentRoute) => {
+          const hasControlMatching = (root: ParentNode, pattern: RegExp) =>
+            Array.from(root.querySelectorAll('button, [role="button"]')).some((btn) => {
+              const label = (
+                btn.getAttribute('aria-label') ||
+                btn.textContent ||
+                ''
+              ).trim();
+              return pattern.test(label);
+            });
+
+          const hasHeartPauseControl =
+            currentRoute === '/heart' &&
+            hasControlMatching(document, /pause animation|resume animation/i);
+          const hasSlideshowPauseControl =
+            currentRoute === '/photos/slideshow' &&
+            hasControlMatching(document, /pause|play/i);
+
+          const issues: string[] = [];
+          for (const animation of document.getAnimations()) {
+            if (animation.playState !== 'running') continue;
+            const timing = animation.effect?.getComputedTiming();
+            if (timing?.iterations !== Infinity) continue;
+
+            const target = (animation.effect as KeyframeEffect | null)?.target;
+            const el = target instanceof Element ? target : null;
+            if (el) {
+              if (!el.isConnected) continue;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden') continue;
+              if (el.closest('[data-wcag-motion-exempt="true"]')) continue;
+              const controlledRegion = el.closest(
+                '[data-testid="countdown-timer"], [data-testid="reception-slideshow"], [data-testid="webgl-fallback-heart"]'
+              );
+              if (
+                controlledRegion &&
+                hasControlMatching(controlledRegion, /pause|stop|hide|resume|play/i)
+              ) {
+                continue;
+              }
+            }
+
+            if (hasHeartPauseControl || hasSlideshowPauseControl) {
+              continue;
+            }
+
+            const cssAnim = animation as CSSAnimation;
+            const animName = cssAnim.animationName || animation.id || 'anonymous';
+            const tag = el ? el.tagName.toLowerCase() : 'unknown';
+            const testId = el?.getAttribute('data-testid');
+            const className =
+              el && typeof el.className === 'string'
+                ? el.className.trim().slice(0, 100)
+                : '';
+            issues.push(
+              `${currentRoute}: uncontrolled infinite CSS animation "${animName}" on <${tag}${testId ? ` data-testid="${testId}"` : ''}${className ? ` class="${className}"` : ''}>`
+            );
+          }
+          return issues;
+        }, routePath);
+
+        infiniteAnimationFailures.push(...violations);
+
+        const hasLivePreviewIframe =
+          (await page.locator('iframe[title="Live Preview"]').count()) > 0;
+        if (
+          idx < routes.length - 1 &&
+          (routePath === '/heart' || hasLivePreviewIframe || (idx + 1) % 8 === 0)
+        ) {
+          await page.close();
+          page = await createPrimedPage();
+        }
+      }
+    } finally {
+      await context.close();
+    }
+
+    expect(infiniteAnimationFailures, infiniteAnimationFailures.join('\n')).toEqual([]);
+  });
 });

@@ -2322,6 +2322,28 @@ describe('FloorplanCanvas component', () => {
         screen.getByText('Table "Kids Table" has reached its maximum capacity of 1.')
       ).toBeInTheDocument();
     });
+
+    it('renders over-capacity badge, search match highlights, and header status dot without infinite CSS animations (WCAG 2.2 SC 2.2.2)', () => {
+      const { container } = render(
+        <FloorplanCanvas {...defaultProps} searchQuery="John" />
+      );
+
+      const overCapacityBadge = screen.getByTestId('table-overcapacity-badge');
+      expect(overCapacityBadge).toBeInTheDocument();
+      expect(overCapacityBadge).not.toHaveClass('animate-bounce');
+
+      const searchMatchBadge = screen.getByTestId('table-search-match-badge');
+      expect(searchMatchBadge).toBeInTheDocument();
+      expect(searchMatchBadge).not.toHaveClass('animate-pulse');
+
+      const matchedSeat = container.querySelector('[data-is-search-match="true"]');
+      expect(matchedSeat).toBeInTheDocument();
+      expect(matchedSeat).not.toHaveClass('animate-pulse');
+
+      expect(container.querySelector('.animate-pulse')).toBeNull();
+      expect(container.querySelector('.animate-bounce')).toBeNull();
+      expect(container.querySelector('.animate-ping')).toBeNull();
+    });
   });
 });
 

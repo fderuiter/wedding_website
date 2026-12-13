@@ -606,7 +606,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
                   : 'scale-125 bg-emerald-100 dark:bg-emerald-950/80 text-emerald-950 dark:text-emerald-100 border-2 border-solid border-emerald-700 dark:border-emerald-400 ring-2 ring-emerald-700 dark:ring-emerald-400 z-30 font-bold shadow-lg'
                 : assignedGuest
                   ? isMatch
-                    ? 'bg-amber-700 text-white border-amber-800 ring-4 ring-amber-300 dark:ring-amber-500/50 shadow-lg scale-125 z-30 animate-pulse font-bold'
+                    ? 'bg-amber-700 text-white border-amber-800 ring-4 ring-amber-300 dark:ring-amber-500/50 shadow-lg scale-125 z-30 font-bold'
                     : isSearching
                       ? 'shadow-sm'
                       : 'shadow-sm hover:scale-110'
@@ -878,7 +878,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
               variant="solid"
               size="xs"
               data-testid="table-overcapacity-badge"
-              className="absolute -top-2 -right-2 font-bold px-1.5 rounded-full shadow-md animate-bounce"
+              className="absolute -top-2 -right-2 font-bold px-1.5 rounded-full shadow-md ring-2 ring-red-300 dark:ring-red-400"
             >
               Over capacity!
             </StatusBadge>
@@ -924,7 +924,7 @@ const FloorplanTableNode = React.memo(function FloorplanTableNode({
           {hasMatchingGuest && (
             <span
               data-testid="table-search-match-badge"
-              className="absolute -top-2 -left-2 bg-amber-700 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shadow-md flex items-center gap-1 animate-pulse z-30"
+              className="absolute -top-2 -left-2 bg-amber-700 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shadow-md ring-2 ring-amber-300 dark:ring-amber-400 flex items-center gap-1 z-30"
             >
               🔍 Match
             </span>
@@ -2511,7 +2511,7 @@ function FloorplanCanvasContent({
             color: 'var(--color-foreground, #374151)',
           }}
         >
-          <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span aria-hidden="true" className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-600 dark:bg-emerald-400"></span>
           {isPlacementMode ? (
             <span>
               Placement mode active: Click any open spot on the floorplan to move the selected table, or press Escape to exit.

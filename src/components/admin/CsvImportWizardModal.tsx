@@ -1213,7 +1213,7 @@ export function CsvImportWizardModal({
                   Updated: {summary.updatedCount}
                 </span>
                 {isValidating && (
-                  <span className="text-[11px] text-muted-text italic animate-pulse">
+                  <span className="text-[11px] font-medium text-muted-text italic">
                     Validating...
                   </span>
                 )}

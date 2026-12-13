@@ -76,6 +76,8 @@ describe('SampleDataBanner', () => {
       name: 'Purge Sample Data',
     });
     expect(idleButton).toBeInTheDocument();
+    expect(container.querySelector('.animate-ping')).toBeNull();
+    expect(container.querySelector('.bg-amber-500[aria-hidden="true"]')).toBeInTheDocument();
     expect(
       await axe(container, {
         rules: { 'label-content-name-mismatch': { enabled: true } },

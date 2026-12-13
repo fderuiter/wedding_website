@@ -514,7 +514,7 @@ export default function MaintenanceHubPage() {
                             <span
                               className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold ${
                                 isCurrent
-                                  ? 'bg-primary text-white animate-pulse'
+                                  ? 'bg-primary text-white ring-2 ring-primary/40'
                                   : 'bg-gray-200 dark:bg-gray-700 text-muted-text'
                               }`}
                             >
