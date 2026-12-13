@@ -1,13 +1,24 @@
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
+import type { ProfilerOnRenderCallback } from 'react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import SubEventsMatrixPage from '../page';
+import SubEventsMatrixClient from '../SubEventsMatrixClient';
 import { useToast } from '@/components/ui/ToastProvider';
+import { formatSubEventSchedule } from '@/utils/dateTime';
 
 expect.extend(toHaveNoViolations);
 
 jest.mock('@/components/ui/ToastProvider', () => ({
   useToast: jest.fn(),
 }));
+
+jest.mock('@/utils/dateTime', () => {
+  const actual = jest.requireActual<typeof import('@/utils/dateTime')>('@/utils/dateTime');
+  return {
+    ...actual,
+    formatSubEventSchedule: jest.fn(actual.formatSubEventSchedule),
+  };
+});
 
 describe('SubEventsMatrixPage', () => {
   const mockAddToast = jest.fn();
@@ -1833,5 +1844,205 @@ describe('SubEventsMatrixPage', () => {
     expect(
       screen.getByRole('button', { name: 'Revoke All private events for Bob Jones' })
     ).toBeInTheDocument();
+  });
+
+  test('memoizes formatSubEventSchedule across typing, row selection, and single-cell toggles', async () => {
+    jest.useFakeTimers();
+    const scheduleMock = formatSubEventSchedule as jest.Mock;
+    scheduleMock.mockClear();
+    try {
+      const scheduledSubEvents = [
+        {
+          id: 'se-rehearsal',
+          title: 'Rehearsal Dinner',
+          isPrivate: true,
+          category: 'Dining',
+          startTime: '2026-09-18T18:00:00.000Z',
+          endTime: '2026-09-18T21:00:00.000Z',
+        },
+        {
+          id: 'se-ceremony',
+          title: 'Main Ceremony',
+          isPrivate: false,
+          category: 'Main',
+          startTime: '2026-09-19T15:00:00.000Z',
+          endTime: '2026-09-19T17:00:00.000Z',
+        },
+      ];
+
+      const baseFetch = global.fetch as jest.Mock;
+      global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+        if (
+          url.startsWith('/api/admin/sub-events/access') &&
+          (!options || !options.method || options.method === 'GET')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  subEvents: scheduledSubEvents,
+                  invitationCodes: mockMatrixData.invitationCodes,
+                  pagination: { total: 2, page: 1, limit: 25, totalPages: 1 },
+                  filterOptions: { partyTags: [], partyGroups: [], householdNames: [] },
+                },
+              }),
+          });
+        }
+        return baseFetch(url, options);
+      }) as any;
+
+      render(<SubEventsMatrixPage />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+      });
+
+      expect(scheduleMock).toHaveBeenCalledTimes(scheduledSubEvents.length);
+      scheduleMock.mockClear();
+
+      // 1. Typing in search input (before 250ms debounce fires)
+      const searchInput = screen.getByPlaceholderText(/Search guest, code, household/i);
+      fireEvent.change(searchInput, { target: { value: 'A' } });
+      fireEvent.change(searchInput, { target: { value: 'Al' } });
+      fireEvent.change(searchInput, { target: { value: 'Ali' } });
+      expect(scheduleMock).toHaveBeenCalledTimes(0);
+
+      // 2. Selecting and deselecting a row
+      const aliceRowCheckbox = screen.getByLabelText('Select row for Alice Smith');
+      fireEvent.click(aliceRowCheckbox);
+      fireEvent.click(aliceRowCheckbox);
+      expect(scheduleMock).toHaveBeenCalledTimes(0);
+
+      // 3. Toggling a single private cell
+      const bobAccessCheckbox = screen.getByLabelText(
+        'Toggle access for Rehearsal Dinner on Bob Jones'
+      );
+      fireEvent.click(bobAccessCheckbox);
+      await waitFor(() => {
+        expect(mockAddToast).toHaveBeenCalledWith('Sub-event access updated.', 'success');
+      });
+      expect(scheduleMock).toHaveBeenCalledTimes(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('isolates header, row, and cell re-renders with React.Profiler on a 100-row matrix', async () => {
+    jest.useFakeTimers();
+    try {
+      const subEvents = [
+        { id: 'se-rehearsal', title: 'Rehearsal Dinner', isPrivate: true, category: 'Dining' },
+        { id: 'se-brunch', title: 'Farewell Brunch', isPrivate: true, category: 'Dining' },
+        { id: 'se-ceremony', title: 'Main Ceremony', isPrivate: false, category: 'Main' },
+      ];
+      const invitationCodes = Array.from({ length: 100 }, (_, i) => ({
+        id: `inv-${i}`,
+        code: `GUEST${String(i).padStart(3, '0')}`,
+        guestName: `Guest ${i}`,
+        householdName: `Household ${i % 10}`,
+        partyGroup: i % 2 === 0 ? 'Family' : 'Friends',
+        partyTags: ['VIP'],
+        allowedSubEventIds: i % 2 === 0 ? ['se-rehearsal'] : [],
+        eventRsvps: {
+          'se-rehearsal': {
+            status: 'attending' as const,
+            plusOneCount: 1,
+            plusOneNames: [`Partner ${i}`],
+            meals: [
+              {
+                attendee: `Guest ${i}`,
+                label: 'Salmon',
+                dietaryTags: ['GF'],
+              },
+            ],
+            answers: [{ prompt: 'Song', answer: 'Dancing Queen' }],
+            dietaryNotes: 'No shellfish',
+          },
+        },
+      }));
+
+      const baseFetch = global.fetch as jest.Mock;
+      global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+        if (
+          url.startsWith('/api/admin/sub-events/access') &&
+          (!options || !options.method || options.method === 'GET')
+        ) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  subEvents,
+                  invitationCodes,
+                  pagination: { total: 100, page: 1, limit: 100, totalPages: 1 },
+                  filterOptions: {
+                    partyTags: ['VIP'],
+                    partyGroups: ['Family', 'Friends'],
+                    householdNames: [],
+                  },
+                },
+              }),
+          });
+        }
+        return baseFetch(url, options);
+      }) as any;
+
+      const renderedIds: string[] = [];
+      const handleProfilerRender: ProfilerOnRenderCallback = (id) => {
+        renderedIds.push(id);
+      };
+
+      render(<SubEventsMatrixClient onProfilerRender={handleProfilerRender} />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Guest 0')).toBeInTheDocument();
+        expect(screen.getByText('Guest 99')).toBeInTheDocument();
+      });
+
+      // Confirm initial mount profiled header, all 100 rows, and all 300 cells
+      expect(renderedIds.filter((id) => id === 'matrix-header').length).toBeGreaterThanOrEqual(1);
+      expect(renderedIds.filter((id) => id.startsWith('matrix-row-')).length).toBeGreaterThanOrEqual(
+        100
+      );
+      expect(renderedIds.filter((id) => id.startsWith('matrix-cell-')).length).toBeGreaterThanOrEqual(
+        300
+      );
+
+      // 1. Typing in search input (no rows selected, debounce pending) -> 0 header, 0 row, 0 cell renders
+      renderedIds.length = 0;
+      const searchInput = screen.getByPlaceholderText(/Search guest, code, household/i);
+      fireEvent.change(searchInput, { target: { value: 'G' } });
+      fireEvent.change(searchInput, { target: { value: 'Gu' } });
+      fireEvent.change(searchInput, { target: { value: 'Gue' } });
+
+      expect(renderedIds).toEqual([]);
+
+      // 2. Selecting a single row -> 0 header renders, only that 1 row renders, 0 cell renders
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByLabelText('Select row for Guest 0'));
+
+      expect(renderedIds.filter((id) => id === 'matrix-header')).toEqual([]);
+      expect(renderedIds.filter((id) => id.startsWith('matrix-row-'))).toEqual(['matrix-row-inv-0']);
+      expect(renderedIds.filter((id) => id.startsWith('matrix-cell-'))).toEqual([]);
+
+      // 3. Toggling a single cell -> 0 header renders, only that 1 row and 1 cell render
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByLabelText('Toggle access for Rehearsal Dinner on Guest 0'));
+
+      await waitFor(() => {
+        expect(mockAddToast).toHaveBeenCalledWith('Sub-event access updated.', 'success');
+      });
+
+      expect(renderedIds.filter((id) => id === 'matrix-header')).toEqual([]);
+      expect(renderedIds.filter((id) => id.startsWith('matrix-row-'))).toEqual(['matrix-row-inv-0']);
+      expect(renderedIds.filter((id) => id.startsWith('matrix-cell-'))).toEqual([
+        'matrix-cell-inv-0-se-rehearsal',
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
