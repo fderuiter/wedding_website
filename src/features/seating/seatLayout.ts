@@ -519,13 +519,14 @@ export function resolveSeatAssignments(
  */
 export function repackTableSeatNumbers(
   guests: InvitationCodeDTO[] | undefined,
-  capacity: number
+  capacity: number,
+  tableId?: string | null
 ): Map<string, number> {
   const repacked = new Map<string, number>();
   if (!guests || guests.length === 0) {
     return repacked;
   }
-  const detailed = resolveDetailedSeatAssignments(guests, capacity);
+  const detailed = resolveDetailedSeatAssignments(guests, capacity, tableId);
   detailed.forEach((entry) => {
     if (!entry.isCompanion && entry.guest.id) {
       repacked.set(entry.guest.id, entry.seatNumber);
