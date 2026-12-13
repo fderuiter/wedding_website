@@ -6,18 +6,21 @@ For detailed Git hook internals, feature scaffolding conventions, and shared uti
 
 ## Quick Setup
 
-Requires **Node.js v22.x LTS** (pinned in [`.nvmrc`](./.nvmrc)), **`npm@10.9.x`** (enforced via [`.npmrc`](./.npmrc)), and **PostgreSQL 15+**.
+Requires **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc)), **`npm@10.9.x`** (enforced via [`.npmrc`](./.npmrc)), and **PostgreSQL 15+**.
 
 ```bash
 git clone https://github.com/fderuiter/wedding_website.git
 cd wedding_website
 nvm use
+corepack enable
 npm ci
-cp .env.example .env
-docker compose up -d db
-npm run migrate:dev
+npm run setup:local
 npm run dev
 ```
+
+For manual setup instead of `npm run setup:local`, copy `.env.example` to `.env`, generate a 64-byte scrypt hash with `node scripts/generate-password-hash.mjs "your_password"` and set `ADMIN_PASSWORD` in `.env`, start PostgreSQL with `docker compose up -d --wait db`, then run `npm run preflight:env`, `npm run migrate:dev`, and `npm run dev`.
+
+To preview the interactive static showcase without Docker or PostgreSQL, run `npm run demo:local` (builds `out/` if missing and serves `http://127.0.0.1:4173/`).
 
 ## Development Workflow
 

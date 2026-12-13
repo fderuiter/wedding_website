@@ -1520,7 +1520,7 @@ export function verifySetupGuides(
       errors.push(`README.md: Must link directly to canonical guide "${requiredLink}"`);
     }
   }
-  if (/DB_PASSWORD=\S+\s+docker\s+compose\s+up\s+-d\s+db/.test(readmeRaw)) {
+  if (/DB_PASSWORD=\S+\s+docker\s+compose\s+up\s+-d(?:\s+--wait)?\s+db/.test(readmeRaw)) {
     errors.push(
       'README.md: Must prescribe bare "docker compose up -d db" without inline DB_PASSWORD prefix'
     );
@@ -1593,7 +1593,7 @@ export function verifySetupGuides(
       errors.push(`docs/developer-setup.md: Missing required environment variable "${requiredVar}"`);
     }
   }
-  if (/DB_PASSWORD=\S+\s+docker\s+compose\s+up\s+-d\s+db/.test(devSetupRaw)) {
+  if (/DB_PASSWORD=\S+\s+docker\s+compose\s+up\s+-d(?:\s+--wait)?\s+db/.test(devSetupRaw)) {
     errors.push(
       'docs/developer-setup.md: Must prescribe bare "docker compose up -d db" without inline DB_PASSWORD prefix'
     );
