@@ -186,7 +186,7 @@ const ProjectInfo = () => {
             <h2 className="text-xl font-bold mb-3 text-gray-900 dark:text-gray-100">Contributing</h2>
             <ul className="list-disc pl-6 text-gray-700 dark:text-gray-300 space-y-2">
               <li>The project is open source and available on GitHub.</li>
-              <li>See <AccessibleExternalLink href="https://github.com/fderuiter/wedding_website/blob/main/.github/CONTRIBUTING.md" className={INLINE_EXTERNAL_LINK_CLASS}>CONTRIBUTING.md</AccessibleExternalLink> for guidelines.</li>
+              <li>See <AccessibleExternalLink href="https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md" className={INLINE_EXTERNAL_LINK_CLASS}>CONTRIBUTING.md</AccessibleExternalLink> for guidelines.</li>
               <li>Report issues or submit improvements through pull requests.</li>
             </ul>
           </div>

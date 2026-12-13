@@ -9,6 +9,7 @@ on:
       - 'README.md'
       - 'CONTRIBUTING.md'
       - 'SECURITY.md'
+      - 'CODE_OF_CONDUCT.md'
       - 'docs/assets/**'
       - 'scripts/check-doc-prose.py'
       - 'scripts/capture-readme-assets.ts'
@@ -20,6 +21,7 @@ on:
       - 'README.md'
       - 'CONTRIBUTING.md'
       - 'SECURITY.md'
+      - 'CODE_OF_CONDUCT.md'
       - 'docs/assets/**'
       - 'scripts/check-doc-prose.py'
       - 'scripts/capture-readme-assets.ts'
@@ -50,7 +52,7 @@ jobs:
 
       - name: Lint Markdown documentation
         timeout-minutes: 3
-        run: npx --yes markdownlint-cli2@0.18.1 README.md CONTRIBUTING.md SECURITY.md
+        run: npx --yes markdownlint-cli2@0.18.1 README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md
 
       - name: Enforce zero em-dash and anti-slop prose rules
         timeout-minutes: 2
@@ -66,7 +68,7 @@ jobs:
         timeout-minutes: 5
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: '--verbose --no-progress --include-fragments --accept 200,204,429 README.md CONTRIBUTING.md SECURITY.md'
+          args: '--verbose --no-progress --include-fragments --accept 200,204,429 README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md'
           fail: true
 
   refresh-visual-assets:

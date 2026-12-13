@@ -2275,9 +2275,12 @@ function verifyShowcaseReturnLinksAndProjectInfo(
       'src/app/project-info/ProjectInfoClient.tsx: Must prescribe "npm ci" rather than "npm install"'
     );
   }
-  if (!projectInfoRaw.includes('.github/CONTRIBUTING.md')) {
+  if (
+    !projectInfoRaw.includes('/blob/main/CONTRIBUTING.md') ||
+    projectInfoRaw.includes('.github/CONTRIBUTING.md')
+  ) {
     errors.push(
-      'src/app/project-info/ProjectInfoClient.tsx: Must link CONTRIBUTING.md to ".github/CONTRIBUTING.md"'
+      'src/app/project-info/ProjectInfoClient.tsx: Must link CONTRIBUTING.md to root "CONTRIBUTING.md"'
     );
   }
 

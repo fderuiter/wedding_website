@@ -7,7 +7,7 @@ Enforces:
 - Zero double hyphens (--) in Markdown prose (ignoring code blocks, inline code,
   HTML comments, Markdown table separators, and CLI flags like --flag)
 - Zero banned AI buzzwords or structural cliches across README.md,
-  CONTRIBUTING.md, SECURITY.md, and docs/assets/*.svg
+  CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md, and docs/assets/*.svg
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ MARKDOWN_TARGETS = [
     REPO_ROOT / "README.md",
     REPO_ROOT / "CONTRIBUTING.md",
     REPO_ROOT / "SECURITY.md",
+    REPO_ROOT / "CODE_OF_CONDUCT.md",
 ]
 
 SVG_GLOB_DIR = REPO_ROOT / "docs" / "assets"

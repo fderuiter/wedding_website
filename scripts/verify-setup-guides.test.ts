@@ -665,7 +665,7 @@ describe('verify-setup-guides contract check', () => {
         .replace('TanStack Query & Zod', 'Fuse.js')
         .replace('Railway &amp; Render', 'Netlify')
         .replace('npm ci', 'npm install')
-        .replace('.github/CONTRIBUTING.md', 'CONTRIBUTING.md')
+        .replace('/blob/main/CONTRIBUTING.md', '/blob/main/.github/CONTRIBUTING.md')
     );
 
     const contributingPath = path.join(tempDir, '.github/CONTRIBUTING.md');
@@ -702,7 +702,7 @@ describe('verify-setup-guides contract check', () => {
         'src/app/project-info/ProjectInfoClient.tsx: Must not claim unsupported "Netlify" hosting absent from DEPLOYMENT.md Support Tier Matrix',
         'src/app/project-info/ProjectInfoClient.tsx: Must list supported hosting target "Railway & Render" from DEPLOYMENT.md Support Tier Matrix',
         'src/app/project-info/ProjectInfoClient.tsx: Must prescribe "npm ci" rather than "npm install"',
-        'src/app/project-info/ProjectInfoClient.tsx: Must link CONTRIBUTING.md to ".github/CONTRIBUTING.md"',
+        'src/app/project-info/ProjectInfoClient.tsx: Must link CONTRIBUTING.md to root "CONTRIBUTING.md"',
         '.github/CONTRIBUTING.md: "Run All Quality Checks" (npm run quality) summary must include "npm run build:export"',
         'docs/developer-setup.md: Missing interactive demo runtime module documentation for "src/lib/staticDemo/runtime.ts"',
         'README.md: Must cross-link to canonical demo setup guide "docs/developer-setup.md" (verified via rewriteMarkdownLinks -> /development/developer-setup)',

@@ -44,7 +44,7 @@ npm run quality
 
 ## Documentation & Visual Assets
 
-- Keep `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `docs/assets/*.svg` free of em dashes, en dashes, double hyphens in prose, and filler buzzwords (`python3 scripts/check-doc-prose.py`).
+- Keep `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, and `docs/assets/*.svg` free of em dashes, en dashes, double hyphens in prose, and filler buzzwords (`python3 scripts/check-doc-prose.py`).
 - Refresh light and dark UI screenshots under `docs/assets/` deterministically with:
 
 ```bash
@@ -61,5 +61,6 @@ npx tsx scripts/capture-readme-assets.ts
 
 ## Security & License
 
+- Follow our community standards in [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
 - Report security vulnerabilities privately following [SECURITY.md](./SECURITY.md).
 - By contributing, you agree that your contributions will be licensed under `AGPL-3.0-or-later` ([LICENSE](./LICENSE)).
