@@ -309,4 +309,19 @@ describe('ThingsToDoCard', () => {
     );
     expect(screen.queryByRole('button', { name: /Show on map/i })).not.toBeInTheDocument();
   });
+
+  it('renders article with tabIndex=-1 and focus-visible ring so View card can focus it programmatically', async () => {
+    const { container } = render(<ThingsToDoCard attraction={mockAttraction} />);
+
+    const article = screen.getByRole('article');
+    expect(article).toHaveAttribute('tabindex', '-1');
+    expect(article).toHaveClass('focus:outline-none', 'focus-visible:ring-2');
+
+    article.focus({ preventScroll: true });
+    expect(article).toHaveFocus();
+
+    expect(
+      await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+    ).toHaveNoViolations();
+  });
 });

@@ -403,6 +403,12 @@ html {
   color: #ffffff;
 }
 
+.leaflet-container .leaflet-popup-content a,
+.leaflet-container .leaflet-popup-content a:visited,
+.leaflet-container .leaflet-popup-content a:hover {
+  color: var(--color-primary-text);
+}
+
 /* Skip to content link */
 .skip-link {
   position: absolute;

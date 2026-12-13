@@ -89,11 +89,12 @@ const ThingsToDoCard: React.FC<ThingsToDoCardProps> = React.memo(({
     <article
       id={attraction.id ? `attraction-card-${attraction.id}` : undefined}
       data-selected={isSelected ? 'true' : undefined}
+      tabIndex={-1}
       className={`group bg-white dark:bg-gray-800 rounded-xl border ${
         isSelected
           ? 'border-primary ring-2 ring-primary/30 dark:border-primary dark:ring-primary/40'
           : 'border-gray-200 dark:border-gray-700'
-      } shadow-[var(--shadow-lg)] overflow-hidden transition-shadow duration-[var(--motion-duration-normal)] hover:shadow-xl flex scroll-mt-24 ${
+      } shadow-[var(--shadow-lg)] overflow-hidden transition-shadow duration-[var(--motion-duration-normal)] hover:shadow-xl flex scroll-mt-24 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,#B91C1C)] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-gray-900 ${
         isHorizontal ? 'flex-col sm:flex-row' : 'flex-col h-full'
       }`}
       style={{ boxShadow: 'var(--shadow-lg)' }}
