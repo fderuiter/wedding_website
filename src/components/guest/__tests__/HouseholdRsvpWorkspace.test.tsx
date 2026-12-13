@@ -2748,4 +2748,119 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       jest.useRealTimers();
     }
   });
+
+  it('uses responsive-right alignment for header ExportScheduleDropdown and syncs post-mount initialSchedule.showAddToCalendar updates', async () => {
+    const initialMembers = [
+      {
+        ...BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers[0],
+        firstName: 'Alex',
+        lastName: 'Rivera',
+        seatNumber: null,
+      },
+      {
+        ...BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers[1],
+        firstName: 'Plus-One',
+        lastName: '#1',
+        seatNumber: null,
+      },
+    ];
+    const baseInitialSchedule = {
+      events: BASE_RELATIONAL_SCHEDULE_RESPONSE.data,
+      plusOneAllocations: 1,
+      savedPlusOneNames: [] as string[],
+      rsvpOpen: true,
+      rsvpDeadlineDate: '2026-10-01',
+      rsvpFormattedDeadline: 'October 1, 2026',
+      timezone: 'UTC',
+      rsvpClosedMessage: null,
+    };
+
+    const { rerender } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="CALSYNC26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          initialMembers={initialMembers}
+          initialSchedule={{
+            ...baseInitialSchedule,
+            showAddToCalendar: true,
+          }}
+        />
+      </ToastProvider>
+    );
+
+    const exportTrigger = await screen.findByTestId('export-schedule-trigger');
+    expect(screen.getByTestId('rsvp-event-calendar-se-welcome')).toBeInTheDocument();
+
+    fireEvent.click(exportTrigger);
+    const menuOverlay = screen.getByRole('menu').parentElement;
+    expect(menuOverlay).toHaveClass(
+      'origin-top-left',
+      'left-0',
+      'sm:origin-top-right',
+      'sm:left-auto',
+      'sm:right-0',
+      'max-w-[calc(100vw-2rem)]'
+    );
+
+    // Post-mount prop update toggling showAddToCalendar to false hides calendar controls
+    rerender(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="CALSYNC26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          initialMembers={initialMembers}
+          initialSchedule={{
+            ...baseInitialSchedule,
+            showAddToCalendar: false,
+          }}
+        />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('export-schedule-trigger')).not.toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('rsvp-event-calendar-se-welcome')).not.toBeInTheDocument();
+
+    // Post-mount prop update omitting showAddToCalendar (undefined) preserves previous false state
+    rerender(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="CALSYNC26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          initialMembers={initialMembers}
+          initialSchedule={{
+            ...baseInitialSchedule,
+            showAddToCalendar: undefined as unknown as boolean,
+          }}
+        />
+      </ToastProvider>
+    );
+
+    expect(screen.queryByTestId('export-schedule-trigger')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('rsvp-event-calendar-se-welcome')).not.toBeInTheDocument();
+
+    // Post-mount prop update toggling showAddToCalendar back to true restores calendar controls
+    rerender(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="CALSYNC26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          initialMembers={initialMembers}
+          initialSchedule={{
+            ...baseInitialSchedule,
+            showAddToCalendar: true,
+          }}
+        />
+      </ToastProvider>
+    );
+
+    expect(await screen.findByTestId('export-schedule-trigger')).toBeInTheDocument();
+    expect(screen.getByTestId('rsvp-event-calendar-se-welcome')).toBeInTheDocument();
+  });
 });

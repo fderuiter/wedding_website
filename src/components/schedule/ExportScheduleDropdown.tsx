@@ -11,7 +11,7 @@ export interface ExportScheduleDropdownProps {
   totalEventCount: number;
   showAttendingOption: boolean;
   className?: string;
-  menuAlign?: 'left' | 'right';
+  menuAlign?: 'left' | 'right' | 'responsive-right';
 }
 
 export default function ExportScheduleDropdown({
@@ -84,6 +84,13 @@ export default function ExportScheduleDropdown({
       ? 'All 1 wedding event'
       : `All ${totalEventCount} wedding events`;
 
+  const menuAlignClasses =
+    menuAlign === 'right'
+      ? 'origin-top-right right-0'
+      : menuAlign === 'responsive-right'
+        ? 'origin-top-left left-0 sm:origin-top-right sm:left-auto sm:right-0'
+        : 'origin-top-left left-0';
+
   return (
     <div
       className={`relative inline-block text-left ${className}`}
@@ -113,9 +120,7 @@ export default function ExportScheduleDropdown({
       {isOpen && (
         <div
           ref={overlayRef}
-          className={`${
-            menuAlign === 'right' ? 'origin-top-right right-0' : 'origin-top-left left-0'
-          } absolute mt-2 w-60 bg-white dark:bg-zinc-900 rounded-xl shadow-lg border border-gray-200 dark:border-zinc-700 py-1.5 z-20 text-left`}
+          className={`${menuAlignClasses} absolute mt-2 w-60 max-w-[calc(100vw-2rem)] bg-white dark:bg-zinc-900 rounded-xl shadow-lg border border-gray-200 dark:border-zinc-700 py-1.5 z-20 text-left`}
         >
           <div
             id={menuId}

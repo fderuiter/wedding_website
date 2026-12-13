@@ -936,6 +936,10 @@ function HouseholdRsvpWorkspaceComponent({
       rsvpFormattedDeadline: initialSchedule.rsvpFormattedDeadline,
       timezone: initialSchedule.timezone,
       rsvpClosedMessage: initialSchedule.rsvpClosedMessage,
+      showAddToCalendar:
+        typeof initialSchedule.showAddToCalendar === 'boolean'
+          ? initialSchedule.showAddToCalendar
+          : undefined,
       members: initialMembersRef.current,
       serverDraft: initialDraftRef.current ?? null,
     });
@@ -1683,7 +1687,7 @@ function HouseholdRsvpWorkspaceComponent({
                   <ExportScheduleDropdown
                     totalEventCount={exportableEvents.length}
                     showAttendingOption={hasAttendingExportableEvent}
-                    menuAlign="right"
+                    menuAlign="responsive-right"
                   />
                 )}
                 {effectiveRsvpOpen && invitedEvents.length > 0 && (
