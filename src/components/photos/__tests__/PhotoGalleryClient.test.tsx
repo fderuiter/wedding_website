@@ -2231,4 +2231,43 @@ describe('PhotoGalleryClient', () => {
       }
     });
   });
+
+  it('wraps 500-character guest captions inside a wider scrollable lightbox overlay without single-line truncation', () => {
+    const longCaption =
+      'What an unforgettable celebration under the garden string lights! '.repeat(7) +
+      'Wishing you both a lifetime of joy, laughter, and adventures together.';
+    expect(longCaption.length).toBeGreaterThanOrEqual(450);
+    expect(longCaption.length).toBeLessThanOrEqual(550);
+
+    render(
+      <PhotoGalleryClient
+        initialPhotos={[
+          {
+            id: 'guest-long-caption-1',
+            url: '/uploads/photos/garden-lights.jpg',
+            caption: longCaption,
+            uploaderName: 'Aunt Clara',
+            isGuestUpload: true,
+          },
+        ]}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
+
+    const captionContainer = screen.getByTestId('lightbox-caption');
+    expect(captionContainer).toHaveClass('max-w-2xl');
+    expect(captionContainer).toHaveClass('max-h-28');
+    expect(captionContainer).toHaveClass('overflow-y-auto');
+    expect(captionContainer).toHaveClass('pointer-events-auto');
+    expect(captionContainer).not.toHaveClass('max-w-md');
+    expect(captionContainer).not.toHaveClass('pointer-events-none');
+
+    const primaryCaptionEl = captionContainer.querySelector('p');
+    expect(primaryCaptionEl).not.toBeNull();
+    expect(primaryCaptionEl).toHaveTextContent(longCaption);
+    expect(primaryCaptionEl).toHaveClass('break-words');
+    expect(primaryCaptionEl).not.toHaveClass('truncate');
+    expect(screen.getByTestId('lightbox-uploader')).toHaveTextContent('Shared by Aunt Clara');
+  });
 });

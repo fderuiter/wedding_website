@@ -1737,10 +1737,10 @@ export function PhotoGalleryClient({
               {lightboxPrimaryCaption && (
                 <div
                   aria-hidden="true"
-                  className="absolute bottom-4 left-1/2 -translate-x-1/2 text-center bg-stone-950/90 border border-white/10 px-4 py-2 rounded-2xl max-w-md pointer-events-none shadow-lg"
+                  className="absolute bottom-4 left-1/2 -translate-x-1/2 text-center bg-stone-950/90 border border-white/10 px-4 py-2 rounded-2xl max-w-2xl max-h-28 overflow-y-auto pointer-events-auto shadow-lg"
                   data-testid="lightbox-caption"
                 >
-                  <p className="text-white text-sm font-medium truncate">
+                  <p className="text-white text-sm font-medium break-words">
                     {lightboxPrimaryCaption}
                   </p>
                   {lightboxUploaderLabel && (

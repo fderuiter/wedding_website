@@ -797,7 +797,7 @@ describe('GuestPhotoDropzone', () => {
     }
   });
 
-  it('handles HTTP 207 partial batch (9 valid + corrupt-10.jpg), renders Retry Failed (1) + aria-invalid/aria-describedby, suppresses multi-alert floods, and retries only failed files with idempotencyKeys', async () => {
+  it('handles HTTP 207 partial batch (9 valid + 1 transient failure), renders Retry Failed (1) + aria-invalid/aria-describedby, suppresses multi-alert floods, and retries only failed files with idempotencyKeys', async () => {
     const postedFormData: FormData[] = [];
     (global.fetch as jest.Mock)
       .mockImplementationOnce(async (_url: string, init?: RequestInit) => {
@@ -822,10 +822,10 @@ describe('GuestPhotoDropzone', () => {
             failed: [
               {
                 index: 9,
-                filename: 'corrupt-10.jpg',
-                code: 'CORRUPT_IMAGE',
-                error: 'corrupt-10.jpg could not be processed because the image file is corrupted or unreadable.',
-                recoveryHint: 'Re-export or choose a different JPEG, PNG, WebP, or HEIC photo under 10 MB and try again.',
+                filename: 'retryable-10.jpg',
+                code: 'UPLOAD_FAILED',
+                error: 'retryable-10.jpg failed to upload due to a temporary storage error.',
+                recoveryHint: 'Retry this photo or choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
               },
             ],
             results: [
@@ -837,11 +837,11 @@ describe('GuestPhotoDropzone', () => {
               })),
               {
                 index: 9,
-                filename: 'corrupt-10.jpg',
+                filename: 'retryable-10.jpg',
                 status: 'failed',
-                code: 'CORRUPT_IMAGE',
-                error: 'corrupt-10.jpg could not be processed because the image file is corrupted or unreadable.',
-                recoveryHint: 'Re-export or choose a different JPEG, PNG, WebP, or HEIC photo under 10 MB and try again.',
+                code: 'UPLOAD_FAILED',
+                error: 'retryable-10.jpg failed to upload due to a temporary storage error.',
+                recoveryHint: 'Retry this photo or choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
               },
             ],
           }),
@@ -877,7 +877,7 @@ describe('GuestPhotoDropzone', () => {
       ...Array.from({ length: 9 }, (_, i) =>
         new File([`ok-${i + 1}`], `valid-${i + 1}.jpg`, { type: 'image/jpeg' })
       ),
-      new File(['bad'], 'corrupt-10.jpg', { type: 'image/jpeg' }),
+      new File(['temp-fail'], 'retryable-10.jpg', { type: 'image/jpeg' }),
     ];
 
     fireEvent.change(fileInput, { target: { files: tenFiles } });
@@ -895,14 +895,14 @@ describe('GuestPhotoDropzone', () => {
 
     // Failed item exposes filename, recoveryHint, single role="alert", and aria-invalid + aria-describedby on caption input
     const singleAlert = screen.getByRole('alert');
-    expect(singleAlert).toHaveTextContent('corrupt-10.jpg');
-    expect(singleAlert).toHaveTextContent('Re-export or choose a different');
-    const failedCaptionInput = screen.getByLabelText('Caption for corrupt-10.jpg');
+    expect(singleAlert).toHaveTextContent('retryable-10.jpg');
+    expect(singleAlert).toHaveTextContent('Retry this photo or choose another');
+    const failedCaptionInput = screen.getByLabelText('Caption for retryable-10.jpg');
     expect(failedCaptionInput).toHaveAttribute('aria-invalid', 'true');
     expect(failedCaptionInput).toHaveAttribute('aria-describedby', singleAlert.getAttribute('id'));
     expect(await axe(container)).toHaveNoViolations();
 
-    // Clicking Retry Failed (1) re-submits only corrupt-10.jpg with its idempotencyKey
+    // Clicking Retry Failed (1) re-submits only retryable-10.jpg with its idempotencyKey
     const initialIdemKeys = postedFormData[0].getAll('idempotencyKeys');
     expect(initialIdemKeys).toHaveLength(10);
 
@@ -913,7 +913,7 @@ describe('GuestPhotoDropzone', () => {
     });
     expect(postedFormData).toHaveLength(2);
     const retriedFiles = postedFormData[1].getAll('files') as File[];
-    expect(retriedFiles.map((f) => f.name)).toEqual(['corrupt-10.jpg']);
+    expect(retriedFiles.map((f) => f.name)).toEqual(['retryable-10.jpg']);
     expect(postedFormData[1].getAll('idempotencyKeys')).toEqual([initialIdemKeys[9]]);
 
     // Also verify multi-error batch (>1 failure) suppresses per-card role="alert" so upload-batch-summary announces politely once
@@ -1061,5 +1061,227 @@ describe('GuestPhotoDropzone', () => {
       ok: true,
       json: async () => ({ success: true, data: [] }),
     });
+  });
+
+  it('marks oversized and unsupported client files as Invalid file without retry or caption controls while keeping valid staged files uploadable', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      status: 201,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'media-valid-1',
+            nodeId: 'node-valid-1',
+            status: 'PENDING',
+            isVisible: false,
+          },
+        ],
+      }),
+    });
+
+    const { container } = render(<GuestPhotoDropzone />);
+    const fileInput = screen.getByTestId('guest-photo-file-input');
+
+    const oversizedPhoto = new File([new ArrayBuffer(12 * 1024 * 1024)], 'oversized.jpg', {
+      type: 'image/jpeg',
+    });
+    const pdfFile = new File(['pdf-bytes'], 'menu.pdf', { type: 'application/pdf' });
+    const validPhoto = new File(['valid-jpeg'], 'ceremony-toast.jpg', { type: 'image/jpeg' });
+
+    fireEvent.change(fileInput, {
+      target: { files: [validPhoto, oversizedPhoto, pdfFile] },
+    });
+
+    const errorBadges = screen.getAllByTestId('upload-error-badge');
+    expect(errorBadges).toHaveLength(2);
+    errorBadges.forEach((badge) => {
+      expect(badge).toHaveTextContent('Invalid file');
+      expect(badge).not.toHaveTextContent('Failed');
+    });
+
+    // No per-item Retry buttons and no batch Retry Failed button for invalid files
+    expect(screen.queryByTestId(/^retry-upload-/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('retry-failed-button')).not.toBeInTheDocument();
+
+    // Caption input only renders for the valid staged photo
+    expect(screen.getAllByTestId('guest-photo-caption-input')).toHaveLength(1);
+    expect(screen.getByLabelText('Caption for ceremony-toast.jpg')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Caption for oversized.jpg')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Caption for menu.pdf')).not.toBeInTheDocument();
+
+    // Remove buttons remain active for invalid files
+    const removeOversizedBtn = screen.getByRole('button', { name: 'Remove oversized.jpg' });
+    expect(removeOversizedBtn).not.toBeDisabled();
+    fireEvent.click(removeOversizedBtn);
+    expect(screen.queryByText('oversized.jpg')).not.toBeInTheDocument();
+
+    // Valid staged photo can still upload normally
+    expect(screen.getByTestId('confirm-upload-btn')).toHaveTextContent('Upload 1 Photo');
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-success-badge')).toHaveTextContent('Uploaded (Pending Review)');
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('marks permanent server validation codes (FILE_TOO_LARGE, UNSUPPORTED_FORMAT, CORRUPT_IMAGE) as non-retryable while keeping transient failures retryable', async () => {
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      status: 207,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: async () => ({
+        success: true,
+        partial: true,
+        uploadedCount: 0,
+        failedCount: 4,
+        data: [],
+        results: [
+          {
+            index: 0,
+            filename: 'too-big.jpg',
+            status: 'FAILED',
+            code: 'FILE_TOO_LARGE',
+            error: 'too-big.jpg exceeds the 10 MB limit.',
+            recoveryHint: 'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+          },
+          {
+            index: 1,
+            filename: 'bad-format.jpg',
+            status: 'FAILED',
+            code: 'UNSUPPORTED_FORMAT',
+            error: 'bad-format.jpg uses an unsupported image format.',
+            recoveryHint: 'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+          },
+          {
+            index: 2,
+            filename: 'corrupt.jpg',
+            status: 'FAILED',
+            code: 'CORRUPT_IMAGE',
+            error: 'corrupt.jpg could not be read because the image file is damaged or invalid.',
+            recoveryHint: 'Choose another JPEG, PNG, WebP, or HEIC photo under 10 MB.',
+          },
+          {
+            index: 3,
+            filename: 'transient.jpg',
+            status: 'FAILED',
+            code: 'UPLOAD_FAILED',
+            error: 'transient.jpg failed due to a temporary storage error.',
+            recoveryHint: 'Retry this photo.',
+          },
+        ],
+      }),
+    });
+
+    render(<GuestPhotoDropzone />);
+    fireEvent.change(screen.getByTestId('guest-photo-file-input'), {
+      target: {
+        files: [
+          new File(['1'], 'too-big.jpg', { type: 'image/jpeg' }),
+          new File(['2'], 'bad-format.jpg', { type: 'image/jpeg' }),
+          new File(['3'], 'corrupt.jpg', { type: 'image/jpeg' }),
+          new File(['4'], 'transient.jpg', { type: 'image/jpeg' }),
+        ],
+      },
+    });
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId('upload-error-badge')).toHaveLength(4);
+    });
+
+    const badges = screen.getAllByTestId('upload-error-badge').map((el) => el.textContent);
+    expect(badges).toEqual(['Invalid file', 'Invalid file', 'Invalid file', 'Failed']);
+
+    // Only the transient failure gets Retry, Retry Failed (1), and a caption input
+    expect(screen.getByTestId('retry-failed-button')).toHaveTextContent('Retry Failed (1)');
+    expect(screen.getAllByTestId(/^retry-upload-/)).toHaveLength(1);
+    expect(screen.getAllByTestId('guest-photo-caption-input')).toHaveLength(1);
+    expect(screen.getByLabelText('Caption for transient.jpg')).toBeInTheDocument();
+  });
+
+  it('keeps Retry, Retry Failed (1), and caption input active on transient network errors without exposing raw err.message', async () => {
+    (global.fetch as jest.Mock).mockRejectedValueOnce(new TypeError('Failed to fetch: ECONNRESET'));
+
+    render(<GuestPhotoDropzone />);
+    const file = new File(['jpeg'], 'first-dance.jpg', { type: 'image/jpeg' });
+    fireEvent.change(screen.getByTestId('guest-photo-file-input'), {
+      target: { files: [file] },
+    });
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-error-badge')).toHaveTextContent('Failed');
+    });
+
+    const errorAlert = screen.getByTestId('upload-error-message');
+    expect(errorAlert).toHaveTextContent('Could not reach the upload service. Your photo was not lost.');
+    expect(errorAlert).not.toHaveTextContent('ECONNRESET');
+    expect(errorAlert).not.toHaveTextContent('Failed to fetch');
+
+    expect(screen.getByTestId('retry-failed-button')).toHaveTextContent('Retry Failed (1)');
+    expect(screen.getByTestId(/^retry-upload-/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Caption for first-dance.jpg')).toBeInTheDocument();
+  });
+
+  it('guards non-JSON HTML 502 and 413 responses with plain-language copy and accurate retryability', async () => {
+    (global.fetch as jest.Mock)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+        json: async () => {
+          throw new SyntaxError("Unexpected token '<', \"<html>502 Bad Gateway</html>\" is not valid JSON");
+        },
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 413,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        json: async () => {
+          throw new SyntaxError("Unexpected token '<', \"<html>413 Payload Too Large</html>\" is not valid JSON");
+        },
+      });
+
+    render(<GuestPhotoDropzone />);
+    const fileInput = screen.getByTestId('guest-photo-file-input');
+
+    // 1. HTML 502 Bad Gateway -> retryable plain-language message, no SyntaxError
+    fireEvent.change(fileInput, {
+      target: { files: [new File(['img1'], 'gateway-error.jpg', { type: 'image/jpeg' })] },
+    });
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-error-badge')).toHaveTextContent('Failed');
+    });
+
+    const error502 = screen.getByTestId('upload-error-message');
+    expect(error502).toHaveTextContent('The upload service is temporarily unavailable. Your photo was not lost.');
+    expect(error502).not.toHaveTextContent(/SyntaxError|Unexpected token/i);
+    expect(screen.getByTestId('retry-failed-button')).toHaveTextContent('Retry Failed (1)');
+    expect(screen.getByTestId(/^retry-upload-/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Caption for gateway-error.jpg')).toBeInTheDocument();
+
+    // Clear and test HTML 413 Payload Too Large -> non-retryable Invalid file, no SyntaxError
+    fireEvent.click(screen.getByTestId('clear-status-button'));
+    fireEvent.change(fileInput, {
+      target: { files: [new File(['img2'], 'proxy-too-large.jpg', { type: 'image/jpeg' })] },
+    });
+    fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('upload-error-badge')).toHaveTextContent('Invalid file');
+    });
+
+    const error413 = screen.getByTestId('upload-error-message');
+    expect(error413).toHaveTextContent(/exceeds the server 10 MB upload limit/i);
+    expect(error413).not.toHaveTextContent(/SyntaxError|Unexpected token/i);
+    expect(screen.queryByTestId('retry-failed-button')).not.toBeInTheDocument();
+    expect(screen.queryByTestId(/^retry-upload-/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Caption for proxy-too-large.jpg')).not.toBeInTheDocument();
   });
 });
