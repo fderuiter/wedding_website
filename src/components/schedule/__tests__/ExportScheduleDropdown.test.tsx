@@ -92,4 +92,65 @@ describe('ExportScheduleDropdown', () => {
 
     expect(await screen.findByText('Calendar exports are disabled.')).toBeInTheDocument();
   });
+
+  it('applies left alignment classes and viewport width cap by default and for menuAlign="left"', () => {
+    const { rerender } = render(
+      <ToastProvider>
+        <ExportScheduleDropdown totalEventCount={2} showAttendingOption={false} />
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('export-schedule-trigger'));
+    const defaultOverlay = screen.getByRole('menu').parentElement;
+    expect(defaultOverlay).toHaveClass('origin-top-left', 'left-0', 'w-60', 'max-w-[calc(100vw-2rem)]');
+    expect(defaultOverlay).not.toHaveClass('right-0', 'sm:right-0');
+
+    rerender(
+      <ToastProvider>
+        <ExportScheduleDropdown totalEventCount={2} showAttendingOption={false} menuAlign="left" />
+      </ToastProvider>
+    );
+
+    const leftOverlay = screen.getByRole('menu').parentElement;
+    expect(leftOverlay).toHaveClass('origin-top-left', 'left-0', 'w-60', 'max-w-[calc(100vw-2rem)]');
+    expect(leftOverlay).not.toHaveClass('right-0', 'sm:right-0');
+  });
+
+  it('applies right alignment classes and viewport width cap for menuAlign="right"', () => {
+    render(
+      <ToastProvider>
+        <ExportScheduleDropdown totalEventCount={2} showAttendingOption={false} menuAlign="right" />
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('export-schedule-trigger'));
+    const rightOverlay = screen.getByRole('menu').parentElement;
+    expect(rightOverlay).toHaveClass('origin-top-right', 'right-0', 'w-60', 'max-w-[calc(100vw-2rem)]');
+    expect(rightOverlay).not.toHaveClass('left-0', 'sm:left-auto');
+  });
+
+  it('applies responsive-right alignment classes and viewport width cap for menuAlign="responsive-right"', () => {
+    render(
+      <ToastProvider>
+        <ExportScheduleDropdown
+          totalEventCount={2}
+          showAttendingOption
+          menuAlign="responsive-right"
+        />
+      </ToastProvider>
+    );
+
+    fireEvent.click(screen.getByTestId('export-schedule-trigger'));
+    const responsiveOverlay = screen.getByRole('menu').parentElement;
+    expect(responsiveOverlay).toHaveClass(
+      'origin-top-left',
+      'left-0',
+      'sm:origin-top-right',
+      'sm:left-auto',
+      'sm:right-0',
+      'w-60',
+      'max-w-[calc(100vw-2rem)]'
+    );
+    expect(responsiveOverlay).not.toHaveClass('right-0', 'origin-top-right');
+  });
 });
