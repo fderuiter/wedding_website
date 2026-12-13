@@ -2189,4 +2189,94 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
       lighting: { ambientIntensity: 0.9, directionalIntensity: 1.4 },
     });
   });
+
+  test('POST /api/admin/sub-events/access/batch supports dryRun revocation preview without mutating subEventAccess', async () => {
+    const storage = new MemoryStorage();
+    const store = createDemoStore({ storage });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    const beforeSnapshot = store.getSnapshot();
+    const privateEvent = beforeSnapshot.subEvent.find((e) => e.isPrivate) ?? beforeSnapshot.subEvent[0];
+    const [invA, invB, invC] = beforeSnapshot.invitationCode;
+    expect(privateEvent).toBeDefined();
+    expect(invA).toBeDefined();
+    expect(invB).toBeDefined();
+    expect(invC).toBeDefined();
+
+    store.mutate((draft) => {
+      const nowIso = new Date().toISOString();
+      draft.subEventRsvp = draft.subEventRsvp.filter(
+        (r) => !(r.subEventId === privateEvent.id && [invA.id, invB.id, invC.id].includes(r.invitationCodeId))
+      );
+      draft.subEventRsvp.push(
+        {
+          id: 'rsvp-dry-1',
+          subEventId: privateEvent.id,
+          invitationCodeId: invA.id,
+          status: 'attending',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'rsvp-dry-2',
+          subEventId: privateEvent.id,
+          invitationCodeId: invB.id,
+          status: 'declined',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'rsvp-dry-3',
+          subEventId: privateEvent.id,
+          invitationCodeId: invC.id,
+          status: 'pending',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }
+      );
+    });
+
+    const accessBeforeDryRun = JSON.stringify(store.getSnapshot().subEventAccess);
+
+    const dryRunRes = await router('http://localhost:3000/api/admin/sub-events/access/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invitationCodeIds: [invA.id, invB.id, invC.id],
+        subEventIds: [privateEvent.id],
+        action: 'revoke',
+        dryRun: true,
+      }),
+    });
+
+    expect(dryRunRes?.status).toBe(200);
+    const dryRunBody = await dryRunRes!.json();
+    const dryRunData = dryRunBody.data ?? dryRunBody;
+    expect(dryRunData).toMatchObject({
+      success: true,
+      dryRun: true,
+      count: 0,
+      updatedCount: 0,
+      targetCodeCount: 3,
+      submittedRsvpCount: 2,
+      subEventIds: [privateEvent.id],
+      action: 'revoke',
+    });
+    expect(JSON.stringify(store.getSnapshot().subEventAccess)).toBe(accessBeforeDryRun);
+  });
 });

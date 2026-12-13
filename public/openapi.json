@@ -20946,6 +20946,9 @@
                       "revoke",
                       "set"
                     ]
+                  },
+                  "dryRun": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -20972,87 +20975,7 @@
                     },
                     "data": {
                       "type": "object",
-                      "properties": {
-                        "success": {
-                          "type": "boolean"
-                        },
-                        "count": {
-                          "nullable": true,
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "additionalProperties": true
-                            },
-                            {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "additionalProperties": true
-                              }
-                            },
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "boolean"
-                            }
-                          ]
-                        },
-                        "updatedCount": {
-                          "nullable": true,
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "additionalProperties": true
-                            },
-                            {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "additionalProperties": true
-                              }
-                            },
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "boolean"
-                            }
-                          ]
-                        },
-                        "targetCodeCount": {
-                          "type": "number"
-                        },
-                        "subEventIds": {
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": true
-                          }
-                        },
-                        "action": {
-                          "type": "string",
-                          "enum": [
-                            "set",
-                            "grant",
-                            "revoke"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "success",
-                        "count",
-                        "updatedCount",
-                        "targetCodeCount",
-                        "subEventIds",
-                        "action"
-                      ]
+                      "additionalProperties": true
                     }
                   },
                   "required": [

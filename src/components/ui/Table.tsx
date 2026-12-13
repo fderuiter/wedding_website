@@ -132,16 +132,19 @@ export function Table({
       {...restContainerProps}
       style={
         scrollPaddingLeft || containerPropsStyle
-          ? {
-            ...(scrollPaddingLeft ? { scrollPaddingLeft } : {}),
+          ? ({
+            ...(scrollPaddingLeft
+              ? { '--table-scroll-padding-left': scrollPaddingLeft }
+              : {}),
             ...containerPropsStyle,
-          }
+          } as React.CSSProperties)
           : undefined
       }
       onKeyDown={handleKeyDown}
       className={cn(
         containerPositionClass,
         'w-full overflow-auto focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--input-focus-ring,var(--color-primary,#B91C1C))] focus-visible:ring-offset-2 rounded-md',
+        scrollPaddingLeft && 'md:[scroll-padding-left:var(--table-scroll-padding-left)]',
         containerClassName,
         containerPropsClassName
       )}

@@ -102,11 +102,12 @@ describe('SubEventsMatrixPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Alice Smith')).toBeInTheDocument();
       expect(screen.getByText('Bob Jones')).toBeInTheDocument();
-      expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
-      expect(screen.getByText('Main Ceremony')).toBeInTheDocument();
     });
 
-    expect(screen.getByRole('table', { name: 'Sub-events access matrix' })).toBeInTheDocument();
+    const table = screen.getByRole('table', { name: 'Sub-events access matrix' });
+    expect(table).toBeInTheDocument();
+    expect(within(table).getByText('Rehearsal Dinner')).toBeInTheDocument();
+    expect(within(table).getByText('Main Ceremony')).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
 
     const accessGetCalls = (global.fetch as jest.Mock).mock.calls.filter(
@@ -264,7 +265,7 @@ describe('SubEventsMatrixPage', () => {
       render(<SubEventsMatrixPage />);
 
       await waitFor(() => {
-        expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
+        expect(screen.getByText('Alice Smith')).toBeInTheDocument();
       });
 
       const searchInput = screen.getByPlaceholderText(/Search guest, code, household/i);
@@ -330,11 +331,12 @@ describe('SubEventsMatrixPage', () => {
 
     fireEvent.click(bobCheckbox);
 
-    expect(global.fetch).toHaveBeenCalledWith('/api/admin/sub-events/access', expect.objectContaining({
-      method: 'PUT',
+    expect(global.fetch).toHaveBeenCalledWith('/api/admin/sub-events/access/batch', expect.objectContaining({
+      method: 'POST',
       body: JSON.stringify({
-        invitationCodeId: 'inv-2',
-        allowedSubEventIds: ['se-rehearsal'],
+        invitationCodeIds: ['inv-2'],
+        subEventIds: ['se-rehearsal'],
+        action: 'grant',
       }),
     }));
 
@@ -347,7 +349,7 @@ describe('SubEventsMatrixPage', () => {
     render(<SubEventsMatrixPage />);
 
     await waitFor(() => {
-      expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
     });
 
     const grantAllBtn = screen.getByTitle(/Grant Rehearsal Dinner access to all 2 matching guests/i);
@@ -451,7 +453,7 @@ describe('SubEventsMatrixPage', () => {
     render(<SubEventsMatrixPage />);
 
     await waitFor(() => {
-      expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Edit sub-event Rehearsal Dinner' }));
@@ -479,7 +481,8 @@ describe('SubEventsMatrixPage', () => {
         })
       );
       expect(mockAddToast).toHaveBeenCalledWith('Sub-event updated successfully.', 'success');
-      expect(screen.getByText('Rehearsal Dinner & Toasts')).toBeInTheDocument();
+      const table = screen.getByRole('table', { name: 'Sub-events access matrix' });
+      expect(within(table).getByText('Rehearsal Dinner & Toasts')).toBeInTheDocument();
       expect(screen.getByTestId('sub-event-schedule-se-rehearsal')).toBeInTheDocument();
     });
   });
@@ -499,8 +502,10 @@ describe('SubEventsMatrixPage', () => {
     render(<SubEventsMatrixPage />);
 
     await waitFor(() => {
-      expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
     });
+
+    const table = screen.getByRole('table', { name: 'Sub-events access matrix' });
 
     // Click Delete in header -> opens confirmation alertdialog
     fireEvent.click(screen.getByRole('button', { name: 'Delete sub-event Rehearsal Dinner' }));
@@ -510,7 +515,7 @@ describe('SubEventsMatrixPage', () => {
     // Cancel keeps column intact
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
-    expect(screen.getByText('Rehearsal Dinner')).toBeInTheDocument();
+    expect(within(table).getByText('Rehearsal Dinner')).toBeInTheDocument();
     expect(global.fetch).not.toHaveBeenCalledWith('/api/admin/sub-events/se-rehearsal', expect.anything());
 
     // Open again and confirm deletion
@@ -523,7 +528,7 @@ describe('SubEventsMatrixPage', () => {
         expect.objectContaining({ method: 'DELETE' })
       );
       expect(mockAddToast).toHaveBeenCalledWith('Sub-event deleted successfully.', 'success');
-      expect(screen.queryByText('Rehearsal Dinner')).not.toBeInTheDocument();
+      expect(within(table).queryByText('Rehearsal Dinner')).not.toBeInTheDocument();
     });
   });
 
@@ -663,16 +668,16 @@ describe('SubEventsMatrixPage', () => {
     expect(bobAccessCheckbox).not.toBeChecked();
     expect(selectAllCheckbox).not.toBeChecked();
     expect(global.fetch).not.toHaveBeenCalledWith(
-      '/api/admin/sub-events/access',
-      expect.objectContaining({ method: 'PUT' })
+      '/api/admin/sub-events/access/batch',
+      expect.objectContaining({ method: 'POST' })
     );
 
     // Nested checkboxes remain operable independently
     fireEvent.click(bobAccessCheckbox);
     expect(bobAccessCheckbox).toBeChecked();
     expect(global.fetch).toHaveBeenCalledWith(
-      '/api/admin/sub-events/access',
-      expect.objectContaining({ method: 'PUT' })
+      '/api/admin/sub-events/access/batch',
+      expect.objectContaining({ method: 'POST' })
     );
   });
 
@@ -1150,7 +1155,7 @@ describe('SubEventsMatrixPage', () => {
 
     // 3. Bulk row toggle (revocation now requires alertdialog confirmation)
     const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
-    fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke All' }));
+    fireEvent.click(within(aliceRow).getByRole('button', { name: /Revoke All private events for Alice Smith/i }));
     const rowRevokeDialog = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
     fireEvent.click(within(rowRevokeDialog).getByRole('button', { name: 'Confirm Revoke' }));
     await waitFor(() => expect(summaryCallCount).toBe(4));
@@ -1185,7 +1190,7 @@ describe('SubEventsMatrixPage', () => {
     await waitFor(() => expect(summaryCallCount).toBe(8));
   });
 
-  test('pins checkbox and Guest / Code Details columns with sticky left offsets and sets scroll-padding-left on table region', async () => {
+  test('pins checkbox and Guest / Code Details columns only at md+ with responsive scroll-padding-left on table region', async () => {
     render(<SubEventsMatrixPage />);
 
     await waitFor(() => {
@@ -1193,23 +1198,29 @@ describe('SubEventsMatrixPage', () => {
     });
 
     const tableRegion = screen.getByRole('region', { name: 'Sub-events access matrix' });
-    expect(tableRegion.style.scrollPaddingLeft).toBe('19.5rem');
+    expect(tableRegion.style.scrollPaddingLeft).toBe('');
+    expect(tableRegion.style.getPropertyValue('--table-scroll-padding-left')).toBe('19.5rem');
+    expect(tableRegion).toHaveClass('md:[scroll-padding-left:var(--table-scroll-padding-left)]');
 
     const selectAllTh = screen.getByLabelText('Select all page guests').closest('th')!;
-    expect(selectAllTh.className).toContain('sticky');
-    expect(selectAllTh.className).toContain('left-0');
+    expect(selectAllTh.className.split(/\s+/)).toContain('md:sticky');
+    expect(selectAllTh.className.split(/\s+/)).toContain('md:left-0');
+    expect(selectAllTh.className.split(/\s+/)).not.toContain('sticky');
 
     const guestDetailsTh = screen.getByText('Guest / Code Details').closest('th')!;
-    expect(guestDetailsTh.className).toContain('sticky');
-    expect(guestDetailsTh.className).toContain('left-12');
+    expect(guestDetailsTh.className.split(/\s+/)).toContain('md:sticky');
+    expect(guestDetailsTh.className.split(/\s+/)).toContain('md:left-12');
+    expect(guestDetailsTh.className.split(/\s+/)).not.toContain('sticky');
 
     const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
     const aliceCheckboxTd = within(aliceRow).getByLabelText('Select row for Alice Smith').closest('td')!;
     const aliceDetailsTd = screen.getByText('Alice Smith').closest('td')!;
-    expect(aliceCheckboxTd.className).toContain('sticky');
-    expect(aliceCheckboxTd.className).toContain('left-0');
-    expect(aliceDetailsTd.className).toContain('sticky');
-    expect(aliceDetailsTd.className).toContain('left-12');
+    expect(aliceCheckboxTd.className.split(/\s+/)).toContain('md:sticky');
+    expect(aliceCheckboxTd.className.split(/\s+/)).toContain('md:left-0');
+    expect(aliceCheckboxTd.className.split(/\s+/)).not.toContain('sticky');
+    expect(aliceDetailsTd.className.split(/\s+/)).toContain('md:sticky');
+    expect(aliceDetailsTd.className.split(/\s+/)).toContain('md:left-12');
+    expect(aliceDetailsTd.className.split(/\s+/)).not.toContain('sticky');
   });
 
   test('gates column, row, and floating-bar bulk revocations behind role=alertdialog with counts and cancels cleanly', async () => {
@@ -1304,7 +1315,7 @@ describe('SubEventsMatrixPage', () => {
 
     // 3. Row bulk revoke: open dialog, cancel -> still 1 POST
     const aliceRow = screen.getByText('Alice Smith').closest('tr')!;
-    fireEvent.click(within(aliceRow).getByRole('button', { name: 'Revoke All' }));
+    fireEvent.click(within(aliceRow).getByRole('button', { name: /Revoke All private events for Alice Smith/i }));
     const rowDialog = screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
     expect(rowDialog).toHaveTextContent(/1 guest/i);
     expect(rowDialog).toHaveTextContent(/2 private events/i);
@@ -1548,5 +1559,279 @@ describe('SubEventsMatrixPage', () => {
     expect(dialogUnavailable).toHaveTextContent(
       /Submitted RSVP count across all matching guests is currently unavailable/i
     );
+  });
+
+  test('cross-page selected-row revocation calls dryRun preview for exact RSVP count and warns when preview fails', async () => {
+    let previewShouldFail = false;
+
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url.startsWith('/api/admin/sub-events/access') && (!options || !options.method || options.method === 'GET')) {
+        const parsed = new URL(url, 'http://localhost:3000');
+        const page = Number(parsed.searchParams.get('page') || '1');
+        const pageCodes =
+          page === 1
+            ? [
+              {
+                id: 'inv-p1',
+                code: 'PAGE01',
+                guestName: 'Alice PageOne',
+                allowedSubEventIds: ['se-rehearsal'],
+                eventRsvps: {
+                  'se-rehearsal': { status: 'attending', plusOneCount: 0, plusOneNames: [], meals: [], answers: [] },
+                },
+              },
+            ]
+            : [
+              {
+                id: 'inv-p2',
+                code: 'PAGE02',
+                guestName: 'Bob PageTwo',
+                allowedSubEventIds: ['se-rehearsal'],
+                eventRsvps: {
+                  'se-rehearsal': { status: 'declined', plusOneCount: 0, plusOneNames: [], meals: [], answers: [] },
+                },
+              },
+            ];
+
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: [
+                  { id: 'se-rehearsal', title: 'Rehearsal Dinner', isPrivate: true, category: 'Dining' },
+                ],
+                invitationCodes: pageCodes,
+                pagination: { total: 2, page, limit: 1, totalPages: 2 },
+                filterOptions: { partyTags: [], partyGroups: [], householdNames: [] },
+              },
+            }),
+        });
+      }
+      if (url === '/api/admin/sub-events/access/batch' && options?.method === 'POST') {
+        const parsedBody = JSON.parse(options.body);
+        if (parsedBody.dryRun) {
+          if (previewShouldFail) {
+            return Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({ error: 'Server error' }) });
+          }
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  success: true,
+                  dryRun: true,
+                  count: 0,
+                  updatedCount: 0,
+                  targetCodeCount: parsedBody.invitationCodeIds.length,
+                  submittedRsvpCount: 2,
+                  subEventIds: parsedBody.subEventIds,
+                  action: parsedBody.action,
+                },
+              }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: { count: 2 } }),
+        });
+      }
+      return Promise.resolve({ ok: false });
+    }) as any;
+
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice PageOne')).toBeInTheDocument();
+    });
+
+    // Select guest on Page 1, navigate to Page 2, select guest on Page 2
+    fireEvent.click(screen.getByLabelText('Select row for Alice PageOne'));
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(screen.getByText('Bob PageTwo')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByLabelText('Select row for Bob PageTwo'));
+
+    // Click Revoke Selected Events -> sends dryRun preview and shows authoritative count (2)
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke Selected Events' }));
+
+    const dialog = await screen.findByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(dialog).toHaveTextContent(/2 selected guests/i);
+    expect(dialog).toHaveTextContent(/2 guests have submitted RSVPs for this event/i);
+
+    const dryRunCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, opts]) =>
+        url === '/api/admin/sub-events/access/batch' &&
+        opts?.method === 'POST' &&
+        JSON.parse(opts.body).dryRun === true
+    );
+    expect(dryRunCalls).toHaveLength(1);
+    expect(JSON.parse(dryRunCalls[0][1].body)).toEqual({
+      invitationCodeIds: ['inv-p1', 'inv-p2'],
+      subEventIds: ['se-rehearsal'],
+      action: 'revoke',
+      dryRun: true,
+    });
+
+    // Cancel and simulate preview failure -> must warn that RSVP count is unavailable instead of showing 0
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    previewShouldFail = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke Selected Events' }));
+
+    const fallbackDialog = await screen.findByRole('alertdialog', { name: 'Confirm Bulk Revocation' });
+    expect(fallbackDialog).toHaveTextContent(
+      /Submitted RSVP count across selected guests is currently unavailable/i
+    );
+    expect(fallbackDialog).not.toHaveTextContent(/0 guests have submitted RSVPs/i);
+  });
+
+  test('concurrent single-cell toggles send atomic batch calls and targeted rollback preserves other concurrent edits', async () => {
+    const deferredResolvers: Array<(value: any) => void> = [];
+    const baseFetch = global.fetch as jest.Mock;
+
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (url.startsWith('/api/admin/sub-events/access') && (!options || !options.method || options.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                subEvents: [
+                  { id: 'se-rehearsal', title: 'Rehearsal Dinner', isPrivate: true, category: 'Dining' },
+                  { id: 'se-brunch', title: 'Farewell Brunch', isPrivate: true, category: 'Dining' },
+                ],
+                invitationCodes: [
+                  {
+                    id: 'inv-1',
+                    code: 'BRIDAL01',
+                    guestName: 'Alice Smith',
+                    allowedSubEventIds: [],
+                  },
+                ],
+                pagination: { total: 1, page: 1, limit: 25, totalPages: 1 },
+                filterOptions: { partyTags: [], partyGroups: [], householdNames: [] },
+              },
+            }),
+        });
+      }
+      if (url === '/api/admin/sub-events/access/batch' && options?.method === 'POST') {
+        return new Promise((resolve) => {
+          deferredResolvers.push(resolve);
+        });
+      }
+      return baseFetch(url, options);
+    }) as any;
+
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    const rehearsalCb = screen.getByLabelText('Toggle access for Rehearsal Dinner on Alice Smith');
+    const brunchCb = screen.getByLabelText('Toggle access for Farewell Brunch on Alice Smith');
+    expect(rehearsalCb).not.toBeChecked();
+    expect(brunchCb).not.toBeChecked();
+
+    // Trigger two concurrent toggles for the same guest
+    fireEvent.click(rehearsalCb);
+    fireEvent.click(brunchCb);
+
+    expect(rehearsalCb).toBeChecked();
+    expect(brunchCb).toBeChecked();
+    expect(deferredResolvers).toHaveLength(2);
+
+    const postCalls = (global.fetch as jest.Mock).mock.calls.filter(
+      ([url, opts]) => url === '/api/admin/sub-events/access/batch' && opts?.method === 'POST'
+    );
+    expect(JSON.parse(postCalls[0][1].body)).toEqual({
+      invitationCodeIds: ['inv-1'],
+      subEventIds: ['se-rehearsal'],
+      action: 'grant',
+    });
+    expect(JSON.parse(postCalls[1][1].body)).toEqual({
+      invitationCodeIds: ['inv-1'],
+      subEventIds: ['se-brunch'],
+      action: 'grant',
+    });
+
+    // First toggle fails -> reverts ONLY Rehearsal Dinner while preserving Farewell Brunch
+    await act(async () => {
+      deferredResolvers[0]({
+        ok: false,
+        json: () => Promise.resolve({ error: 'Network hiccup' }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(rehearsalCb).not.toBeChecked();
+      expect(brunchCb).toBeChecked();
+    });
+
+    // Second toggle succeeds -> Farewell Brunch stays checked
+    await act(async () => {
+      deferredResolvers[1]({
+        ok: true,
+        json: () => Promise.resolve({ success: true, data: { count: 1 } }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(rehearsalCb).not.toBeChecked();
+      expect(brunchCb).toBeChecked();
+    });
+  });
+
+  test('renders mobile-only quick-jump event pills and exposes unique accessible names on all column and row bulk buttons', async () => {
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    // Mobile quick-jump strip is hidden at md+ and scrolls target column header into view
+    const jumpStrip = screen.getByTestId('mobile-event-jump-strip');
+    expect(jumpStrip).toHaveClass('md:hidden');
+
+    const table = screen.getByRole('table', { name: 'Sub-events access matrix' });
+    const rehearsalTh = within(table).getByText('Rehearsal Dinner').closest('th')!;
+    const scrollIntoViewMock = jest.fn();
+    rehearsalTh.scrollIntoView = scrollIntoViewMock;
+
+    const jumpPill = within(jumpStrip).getByRole('button', { name: 'Rehearsal Dinner' });
+    expect(jumpPill).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(jumpPill);
+    expect(jumpPill).toHaveAttribute('aria-pressed', 'true');
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({
+      behavior: 'smooth',
+      block: 'nearest',
+      inline: 'start',
+    });
+
+    // Column bulk buttons expose unique aria-labels containing the event title
+    expect(
+      screen.getByRole('button', { name: 'Grant All for Rehearsal Dinner' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Revoke All for Rehearsal Dinner' })
+    ).toBeInTheDocument();
+
+    // Row bulk buttons expose unique aria-labels containing each guest's name
+    expect(
+      screen.getByRole('button', { name: 'Grant All private events for Alice Smith' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Revoke All private events for Alice Smith' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Grant All private events for Bob Jones' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Revoke All private events for Bob Jones' })
+    ).toBeInTheDocument();
   });
 });

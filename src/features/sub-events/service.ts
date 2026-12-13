@@ -2948,6 +2948,18 @@ export class SubEventService {
     const targetIds = Array.from(new Set(targetCodes.map((c: any) => c.id)));
 
     if (targetIds.length === 0 || dto.subEventIds.length === 0) {
+      if (dto.dryRun) {
+        return {
+          success: true,
+          dryRun: true,
+          count: 0,
+          updatedCount: 0,
+          targetCodeCount: 0,
+          submittedRsvpCount: 0,
+          subEventIds: dto.subEventIds,
+          action: dto.action,
+        };
+      }
       return {
         success: true,
         count: 0,
@@ -2959,6 +2971,31 @@ export class SubEventService {
     }
 
     const { subEventIds, action } = dto;
+
+    if (dto.dryRun) {
+      const submittedRsvps = await this.client.subEventRsvp.findMany({
+        where: {
+          invitationCodeId: { in: targetIds },
+          subEventId: { in: subEventIds },
+          status: { in: ['attending', 'declined'] },
+        },
+        select: { invitationCodeId: true },
+        distinct: ['invitationCodeId'],
+      });
+      const distinctGuestIds = new Set(
+        submittedRsvps.map((r: { invitationCodeId: string }) => r.invitationCodeId)
+      );
+      return {
+        success: true,
+        dryRun: true,
+        count: 0,
+        updatedCount: 0,
+        targetCodeCount: targetIds.length,
+        submittedRsvpCount: distinctGuestIds.size,
+        subEventIds,
+        action,
+      };
+    }
 
     const result = await this.client.$transaction(async (tx: any) => {
       let count = 0;
