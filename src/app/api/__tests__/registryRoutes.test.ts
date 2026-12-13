@@ -388,6 +388,101 @@ describe('Registry API routes', () => {
       const json = await res.json();
       expect(json.error).toBe('db error');
     });
+
+    it('starts isAdminRequest before getAppConfig resolves', async () => {
+      type ResolvedAppConfig = Awaited<ReturnType<typeof getAppConfig>>;
+      let resolveConfig!: (value: ResolvedAppConfig) => void;
+      let resolveIsAdmin!: (value: boolean) => void;
+      let markConfigStarted!: () => void;
+      const configStarted = new Promise<void>((resolve) => {
+        markConfigStarted = resolve;
+      });
+
+      mockGetAppConfig.mockImplementationOnce(() => {
+        markConfigStarted();
+        return new Promise<ResolvedAppConfig>((resolve) => {
+          resolveConfig = resolve;
+        });
+      });
+      mockIsAdminRequest.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveIsAdmin = resolve;
+          })
+      );
+      const paginatedData = {
+        items: [{ id: '1', name: 'Espresso Machine', contributors: [] }],
+        total: 1,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      };
+      mockGetAllItems.mockResolvedValueOnce(paginatedData);
+
+      const req = new Request('http://localhost/api/registry/items') as unknown as NextRequest;
+      const pending = getItems(req);
+
+      await configStarted;
+
+      expect(mockGetAppConfig).toHaveBeenCalledTimes(1);
+      expect(mockIsAdminRequest).toHaveBeenCalledTimes(1);
+      expect(mockIsAdminRequest).toHaveBeenCalledWith(req);
+
+      resolveIsAdmin(true);
+      resolveConfig(APP_DEFAULTS as unknown as ResolvedAppConfig);
+
+      const res = await pending;
+      expect(res.status).toBe(200);
+      expect(mockGetAllItems).toHaveBeenCalledWith(
+        expect.objectContaining({ includeContributors: true })
+      );
+    });
+
+    it('preserves 404-before-400 precedence when registry module is disabled and query params are invalid', async () => {
+      type ResolvedAppConfig = Awaited<ReturnType<typeof getAppConfig>>;
+      let resolveConfig!: (value: ResolvedAppConfig) => void;
+      let resolveIsAdmin!: (value: boolean) => void;
+      let markConfigStarted!: () => void;
+      const configStarted = new Promise<void>((resolve) => {
+        markConfigStarted = resolve;
+      });
+
+      mockGetAppConfig.mockImplementationOnce(() => {
+        markConfigStarted();
+        return new Promise<ResolvedAppConfig>((resolve) => {
+          resolveConfig = resolve;
+        });
+      });
+      mockIsAdminRequest.mockImplementationOnce(
+        () =>
+          new Promise<boolean>((resolve) => {
+            resolveIsAdmin = resolve;
+          })
+      );
+
+      const req = new Request('http://localhost/api/registry/items?limit=501') as unknown as NextRequest;
+      const pending = getItems(req);
+
+      await configStarted;
+
+      expect(mockGetAppConfig).toHaveBeenCalledTimes(1);
+      expect(mockIsAdminRequest).toHaveBeenCalledTimes(1);
+
+      resolveIsAdmin(false);
+      resolveConfig({
+        ...APP_DEFAULTS,
+        modules: {
+          ...DEFAULT_MODULE_CONFIG,
+          registry: false,
+        },
+      } as unknown as ResolvedAppConfig);
+
+      const res = await pending;
+      expect(res.status).toBe(404);
+      const json = await res.json();
+      expect(json.error).toContain("Feature 'registry' is disabled");
+      expect(mockGetAllItems).not.toHaveBeenCalled();
+    });
   });
 
   describe('/api/registry/items/[id]', () => {

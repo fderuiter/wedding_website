@@ -227,17 +227,18 @@ class RegistryRepository implements IRegistryRepository {
       include.contributors = true;
     }
 
-    const rawTotal = typeof this.client.registryItem?.count === 'function'
-      ? await this.client.registryItem.count(queryWhere)
-      : undefined;
-
-    const items = await this.client.registryItem.findMany({
-      ...queryWhere,
-      include,
-      orderBy,
-      skip,
-      take,
-    });
+    const [rawTotal, items] = await Promise.all([
+      typeof this.client.registryItem?.count === 'function'
+        ? this.client.registryItem.count(queryWhere)
+        : Promise.resolve(undefined),
+      this.client.registryItem.findMany({
+        ...queryWhere,
+        include,
+        orderBy,
+        skip,
+        take,
+      }),
+    ]);
 
     const parsedItems = items.map((item: any) => RegistryItemSchema.parse(item));
     const total = typeof rawTotal === 'number' ? rawTotal : parsedItems.length;

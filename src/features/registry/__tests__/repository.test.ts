@@ -208,6 +208,79 @@ describe('RegistryRepository', () => {
         take: 20,
       });
     });
+
+    it('starts findMany before count resolves and preserves pagination metadata', async () => {
+      let resolveCount!: (value: number) => void;
+      let resolveFindMany!: (value: RegistryItem[]) => void;
+
+      (prisma.registryItem.count as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<number>((resolve) => {
+            resolveCount = resolve;
+          })
+      );
+      (prisma.registryItem.findMany as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<RegistryItem[]>((resolve) => {
+            resolveFindMany = resolve;
+          })
+      );
+
+      const pending = registryRepository.getAllItems({ page: 2, limit: 10 });
+
+      expect(prisma.registryItem.count).toHaveBeenCalledTimes(1);
+      expect(prisma.registryItem.findMany).toHaveBeenCalledTimes(1);
+
+      resolveFindMany([mockRegistryItem]);
+      resolveCount(25);
+
+      const res = await pending;
+      expect(res).toEqual({
+        items: [mockRegistryItem],
+        total: 25,
+        page: 2,
+        limit: 10,
+        totalPages: 3,
+      });
+    });
+
+    it('executes count and findMany concurrently so total wait reflects max rather than sum', async () => {
+      const delayMs = 80;
+      (prisma.registryItem.count as jest.Mock).mockImplementationOnce(
+        () => new Promise<number>((resolve) => setTimeout(() => resolve(1), delayMs))
+      );
+      (prisma.registryItem.findMany as jest.Mock).mockImplementationOnce(
+        () =>
+          new Promise<RegistryItem[]>((resolve) =>
+            setTimeout(() => resolve([mockRegistryItem]), delayMs)
+          )
+      );
+
+      const start = Date.now();
+      const res = await registryRepository.getAllItems();
+      const elapsed = Date.now() - start;
+
+      expect(res.total).toBe(1);
+      expect(res.items).toEqual([mockRegistryItem]);
+      expect(elapsed).toBeLessThan(delayMs * 1.75);
+    });
+
+    it('falls back to parsed items length when client.registryItem.count is absent', async () => {
+      const findMany = jest.fn().mockResolvedValue([mockRegistryItem]);
+      const repoWithoutCount = createRegistryRepository({
+        registryItem: { findMany },
+      });
+
+      const res = await repoWithoutCount.getAllItems({ page: 1, limit: 20 });
+      expect(findMany).toHaveBeenCalledTimes(1);
+      expect(res).toEqual({
+        items: [mockRegistryItem],
+        total: 1,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      });
+    });
   });
 
   describe('getItemLookups', () => {

@@ -53,7 +53,10 @@ export function formatRegistryItemsForViewer(
 }
 
 export const GET = withApiMiddleware(async (req?: NextRequest) => {
-  const config = await getAppConfig();
+  const [config, isAdmin] = await Promise.all([
+    getAppConfig(),
+    isAdminRequest(req),
+  ]);
   if (!isFeatureEnabled('registry', config.modules)) {
     throw new ApiError(404, "Feature 'registry' is disabled");
   }
@@ -97,7 +100,6 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   const queryParams: RegistryQueryParams = parseResult.data;
   const { page, limit, category: filterCategory, minPrice, maxPrice, sortBy: parsedSortBy, mode } = queryParams;
 
-  const isAdmin = await isAdminRequest(req);
   const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
 
   if (mode === 'lookup') {
