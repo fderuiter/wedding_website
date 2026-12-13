@@ -1086,6 +1086,16 @@ function findReachableCalleeFiles(
   return reachable;
 }
 
+function isPathInsideDir(filePath: string, dirPath: string): boolean {
+  const rel = path.relative(path.resolve(dirPath), path.resolve(filePath));
+  return (
+    rel !== '' &&
+    rel !== '..' &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+}
+
 function collectActionPins(
   workflowsDir: string = WORKFLOWS_DIR,
   targetFiles?: string[]
@@ -1095,6 +1105,7 @@ function collectActionPins(
   pinnedOccurrences: PinnedActionOccurrence[];
 } {
   const baseDir = path.resolve(workflowsDir, '..', '..');
+  const actionsDir = path.resolve(path.dirname(workflowsDir), 'actions');
   const violations: Violation[] = [];
   const pinnedOccurrences: PinnedActionOccurrence[] = [];
 
@@ -1111,47 +1122,64 @@ function collectActionPins(
         return { workflowFiles, violations, pinnedOccurrences };
       }
 
-      const scopedAbsSet = new Set(resolvedPaths.map((p) => path.resolve(p)));
-      const scopedRecords = resolvedPaths.map((absPath) =>
-        parseWorkflowRecord(absPath, baseDir)
-      );
-      const peerRecords: ParsedWorkflowRecord[] = [];
-      if (fs.existsSync(workflowsDir)) {
-        for (const entry of fs.readdirSync(workflowsDir).sort()) {
-          if (!entry.endsWith('.yml') && !entry.endsWith('.yaml')) {
-            continue;
-          }
-          const peerAbsPath = path.resolve(workflowsDir, entry);
-          if (scopedAbsSet.has(peerAbsPath)) {
-            continue;
-          }
-          try {
-            if (fs.statSync(peerAbsPath).isFile()) {
-              const peer = parseWorkflowRecord(peerAbsPath, baseDir);
-              if (peer.doc.errors.length === 0 && peer.doc.warnings.length === 0) {
-                peerRecords.push(peer);
-              }
-            }
-          } catch {
-            // Ignore unreadable peer workflow files during scoped checks
-          }
+      const compositeActionPaths: string[] = [];
+      const workflowPaths: string[] = [];
+      for (const absPath of resolvedPaths) {
+        if (isPathInsideDir(absPath, actionsDir)) {
+          compositeActionPaths.push(absPath);
+        } else {
+          workflowPaths.push(absPath);
         }
       }
 
-      const allRecords = [...scopedRecords, ...peerRecords];
-      propagateUntrustedTriggersAcrossWorkflows(allRecords);
-
-      for (const record of scopedRecords) {
-        evaluateWorkflowRecord(record, violations, pinnedOccurrences);
+      for (const actionFilePath of compositeActionPaths) {
+        const actionRecord = parseWorkflowRecord(actionFilePath, baseDir);
+        evaluateCompositeActionRecord(actionRecord, violations, pinnedOccurrences);
       }
 
-      const reachableCallees = findReachableCalleeFiles(
-        scopedRecords.map((r) => r.fileName),
-        allRecords
-      );
-      for (const peer of peerRecords) {
-        if (reachableCallees.has(peer.fileName) && peer.propagatedTriggers.size > 0) {
-          evaluateWorkflowRecord(peer, violations, []);
+      if (workflowPaths.length > 0) {
+        const scopedAbsSet = new Set(workflowPaths.map((p) => path.resolve(p)));
+        const scopedRecords = workflowPaths.map((absPath) =>
+          parseWorkflowRecord(absPath, baseDir)
+        );
+        const peerRecords: ParsedWorkflowRecord[] = [];
+        if (fs.existsSync(workflowsDir)) {
+          for (const entry of fs.readdirSync(workflowsDir).sort()) {
+            if (!entry.endsWith('.yml') && !entry.endsWith('.yaml')) {
+              continue;
+            }
+            const peerAbsPath = path.resolve(workflowsDir, entry);
+            if (scopedAbsSet.has(peerAbsPath)) {
+              continue;
+            }
+            try {
+              if (fs.statSync(peerAbsPath).isFile()) {
+                const peer = parseWorkflowRecord(peerAbsPath, baseDir);
+                if (peer.doc.errors.length === 0 && peer.doc.warnings.length === 0) {
+                  peerRecords.push(peer);
+                }
+              }
+            } catch {
+              // Ignore unreadable peer workflow files during scoped checks
+            }
+          }
+        }
+
+        const allRecords = [...scopedRecords, ...peerRecords];
+        propagateUntrustedTriggersAcrossWorkflows(allRecords);
+
+        for (const record of scopedRecords) {
+          evaluateWorkflowRecord(record, violations, pinnedOccurrences);
+        }
+
+        const reachableCallees = findReachableCalleeFiles(
+          scopedRecords.map((r) => r.fileName),
+          allRecords
+        );
+        for (const peer of peerRecords) {
+          if (reachableCallees.has(peer.fileName) && peer.propagatedTriggers.size > 0) {
+            evaluateWorkflowRecord(peer, violations, []);
+          }
         }
       }
 
@@ -1173,7 +1201,6 @@ function collectActionPins(
     evaluateWorkflowRecord(record, violations, pinnedOccurrences);
   }
 
-  const actionsDir = path.join(path.dirname(workflowsDir), 'actions');
   for (const actionFilePath of discoverCompositeActionFiles(actionsDir)) {
     const actionRecord = parseWorkflowRecord(actionFilePath, baseDir);
     evaluateCompositeActionRecord(actionRecord, violations, pinnedOccurrences);

@@ -1139,6 +1139,270 @@ describe('check-action-pins', () => {
     );
   });
 
+  it('dispatches scoped composite actions to composite evaluation, supports mixed arguments, preserves deleted-target fallback, and collects pins for --verify-upstream', async () => {
+    const cleanActionDir = path.join(tempDir, '.github', 'actions', 'clean-action');
+    const brokenActionDir = path.join(tempDir, '.github', 'actions', 'broken-action');
+    const malformedActionDir = path.join(tempDir, '.github', 'actions', 'malformed-action');
+    fs.mkdirSync(cleanActionDir, { recursive: true });
+    fs.mkdirSync(brokenActionDir, { recursive: true });
+    fs.mkdirSync(malformedActionDir, { recursive: true });
+
+    const validCheckoutSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+    const brokenCacheSha = '1111111111111111111111111111111111111111';
+
+    const cleanActionPath = path.join(cleanActionDir, 'action.yml');
+    fs.writeFileSync(
+      cleanActionPath,
+      [
+        'name: Clean Composite Action',
+        'description: Clean test action',
+        'inputs:',
+        '  greeting:',
+        '    required: false',
+        '    default: hello',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: actions/checkout@${validCheckoutSha} # v7.0.1`,
+        '      with:',
+        '        persist-credentials: false',
+        '    - name: Safe echo',
+        '      shell: bash',
+        '      env:',
+        '        GREETING: ${{ inputs.greeting }}',
+        '      run: echo "$GREETING"',
+        '',
+      ].join('\n')
+    );
+
+    const brokenActionPath = path.join(brokenActionDir, 'action.yml');
+    fs.writeFileSync(
+      brokenActionPath,
+      [
+        'name: Broken Composite Action',
+        'description: Violates SHA pin, persist-credentials, and run interpolation rules',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - uses: actions/setup-node@v4',
+        `    - uses: actions/checkout@${validCheckoutSha} # v7.0.1`,
+        '    - name: Unsafe interpolation',
+        '      shell: bash',
+        '      run: echo "${{ inputs.greeting }}"',
+        '',
+      ].join('\n')
+    );
+
+    const malformedActionPath = path.join(malformedActionDir, 'action.yml');
+    fs.writeFileSync(malformedActionPath, 'name: [unterminated\n');
+
+    const cleanWorkflowPath = path.join(workflowsDir, 'clean-workflow.yml');
+    fs.writeFileSync(
+      cleanWorkflowPath,
+      [
+        'name: Clean Workflow',
+        'on:',
+        '  workflow_dispatch:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  verify:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        `      - uses: actions/checkout@${validCheckoutSha} # v7.0.1`,
+        '        with:',
+        '          persist-credentials: false',
+        '',
+      ].join('\n')
+    );
+
+    const brokenWorkflowPath = path.join(workflowsDir, 'broken-workflow.yml');
+    fs.writeFileSync(
+      brokenWorkflowPath,
+      [
+        'name: Broken Workflow',
+        'on: [push]',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  bad:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '',
+      ].join('\n')
+    );
+
+    // 1. Scoped clean composite action passes even while broken workflow & broken action exist
+    const scopedCleanPass = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/actions/clean-action/action.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(scopedCleanPass.status).toBe(0);
+    expect(scopedCleanPass.stdout).toContain('All 1 workflow file(s) parse cleanly');
+
+    // 2. Scoped broken composite action fails and reports SHA, persist-credentials, and run interpolation violations
+    const scopedBrokenFail = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/actions/broken-action/action.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(scopedBrokenFail.status).toBe(1);
+    expect(scopedBrokenFail.stderr).toContain('.github/actions/broken-action/action.yml');
+    expect(scopedBrokenFail.stderr).toContain('actions/setup-node@v4');
+    expect(scopedBrokenFail.stderr).toContain('persist-credentials: false');
+    expect(scopedBrokenFail.stderr).toContain('interpolates "${{ ... }}" directly inside a "run" script');
+
+    // 3. Scoped composite action with YAML syntax error reports parse error via evaluateCompositeActionRecord
+    const scopedMalformedFail = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/actions/malformed-action/action.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(scopedMalformedFail.status).toBe(1);
+    expect(scopedMalformedFail.stderr).toContain('.github/actions/malformed-action/action.yml');
+    expect(scopedMalformedFail.stderr).toContain('YAML 1.2 parse error');
+
+    // 4. Mixed workflow + composite action arguments evaluate both
+    const mixedCleanPass = spawnSync(
+      process.execPath,
+      [
+        TSX_CLI_PATH,
+        CHECK_SCRIPT_PATH,
+        '.github/workflows/clean-workflow.yml',
+        '.github/actions/clean-action/action.yml',
+      ],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(mixedCleanPass.status).toBe(0);
+    expect(mixedCleanPass.stdout).toContain('All 2 workflow file(s) parse cleanly');
+
+    const mixedBrokenCompositeFail = spawnSync(
+      process.execPath,
+      [
+        TSX_CLI_PATH,
+        CHECK_SCRIPT_PATH,
+        '.github/workflows/clean-workflow.yml',
+        '.github/actions/broken-action/action.yml',
+      ],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(mixedBrokenCompositeFail.status).toBe(1);
+    expect(mixedBrokenCompositeFail.stderr).toContain('.github/actions/broken-action/action.yml');
+
+    const mixedBrokenWorkflowFail = spawnSync(
+      process.execPath,
+      [
+        TSX_CLI_PATH,
+        CHECK_SCRIPT_PATH,
+        '.github/workflows/broken-workflow.yml',
+        '.github/actions/clean-action/action.yml',
+      ],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(mixedBrokenWorkflowFail.status).toBe(1);
+    expect(mixedBrokenWorkflowFail.stderr).toContain('.github/workflows/broken-workflow.yml');
+
+    // 5. Deleted composite action triggers full-scan fallback to catch dangling workflow references
+    fs.rmSync(brokenWorkflowPath);
+    fs.rmSync(brokenActionDir, { recursive: true, force: true });
+    fs.rmSync(malformedActionDir, { recursive: true, force: true });
+    const danglingCompositeCallerPath = path.join(workflowsDir, 'dangling-composite-caller.yml');
+    fs.writeFileSync(
+      danglingCompositeCallerPath,
+      [
+        'name: Dangling Composite Caller',
+        'on:',
+        '  workflow_dispatch:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  verify:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/deleted-action',
+        '',
+      ].join('\n')
+    );
+    const deletedCompositeFail = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/actions/deleted-action/action.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(deletedCompositeFail.status).toBe(1);
+    expect(deletedCompositeFail.stderr).toContain('./.github/actions/deleted-action');
+
+    // 6. Scoped --verify-upstream collects and verifies pinned actions from composite actions
+    const upstreamActionDir = path.join(tempDir, '.github', 'actions', 'upstream-action');
+    fs.mkdirSync(upstreamActionDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(upstreamActionDir, 'action.yml'),
+      [
+        'name: Upstream Composite Action',
+        'description: Verifies upstream pins in composite actions',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: actions/checkout@${validCheckoutSha} # v7.0.1`,
+        '      with:',
+        '        persist-credentials: false',
+        `    - uses: actions/cache@${brokenCacheSha} # v4.2.3`,
+        '',
+      ].join('\n')
+    );
+
+    const requestedPaths: string[] = [];
+    const mockApiBase = 'https://mock-github-api.test';
+    mswServer.use(
+      mswHttp.get(`${mockApiBase}/repos/:owner/:repo/commits/:sha`, ({ params }) => {
+        const reqPath = `/repos/${String(params.owner)}/${String(params.repo)}/commits/${String(params.sha)}`;
+        requestedPaths.push(reqPath);
+        if (params.owner === 'actions' && params.repo === 'checkout' && params.sha === validCheckoutSha) {
+          return HttpResponse.json({ sha: validCheckoutSha }, { status: 200 });
+        }
+        return HttpResponse.json({ message: 'No commit found for SHA' }, { status: 422 });
+      }),
+      mswHttp.get(`${mockApiBase}/repos/:owner/:repo/git/ref/tags/:tag`, ({ params }) => {
+        const reqPath = `/repos/${String(params.owner)}/${String(params.repo)}/git/ref/tags/${String(params.tag)}`;
+        requestedPaths.push(reqPath);
+        if (params.owner === 'actions' && params.repo === 'checkout' && params.tag === 'v7.0.1') {
+          return HttpResponse.json(
+            { object: { type: 'commit', sha: validCheckoutSha } },
+            { status: 200 }
+          );
+        }
+        return HttpResponse.json({ message: 'Not Found' }, { status: 404 });
+      })
+    );
+
+    const upstreamRes = await verifyUpstreamActionPins(
+      workflowsDir,
+      {
+        apiBaseUrl: mockApiBase,
+        token: 'ghs_mock_ci_token',
+      },
+      ['.github/actions/upstream-action/action.yml']
+    );
+    expect(upstreamRes.verifiedPins).toBe(2);
+    expect(requestedPaths).toEqual([
+      `/repos/actions/checkout/commits/${validCheckoutSha}`,
+      '/repos/actions/checkout/git/ref/tags/v7.0.1',
+      `/repos/actions/cache/commits/${brokenCacheSha}`,
+    ]);
+    expect(upstreamRes.violations).toHaveLength(1);
+    expect(upstreamRes.violations[0]).toMatchObject({
+      filePath: '.github/actions/upstream-action/action.yml',
+      actionRef: `actions/cache@${brokenCacheSha}`,
+    });
+    expect(upstreamRes.violations[0].reason).toContain(
+      `Upstream commit "${brokenCacheSha}" does not exist in "actions/cache" (HTTP 422)`
+    );
+  });
+
   it('rejects secrets context references inside job-level and step-level if conditionals', () => {
     fs.writeFileSync(
       path.join(workflowsDir, 'invalid-secrets-if.yml'),

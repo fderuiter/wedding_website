@@ -717,7 +717,7 @@ describe('verify-setup-guides contract check', () => {
       fs
         .readFileSync(pkgPath, 'utf8')
         .replace('--cache --cache-location .eslintcache --cache-strategy content --no-warn-ignored ', '')
-        .replace('    ".github/workflows/*.{yml,yaml}": "npm run check:action-pins",\n', '')
+        .replace('    "{.github/workflows/*.{yml,yaml},.github/actions/*/action.{yml,yaml}}": "npm run check:action-pins",\n', '')
         .replace('    "docs:sync": "npx tsx scripts/generate-openapi.ts && npx tsx scripts/generate-docs.ts --skip-openapi",\n', '')
     );
 
