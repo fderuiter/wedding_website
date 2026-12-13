@@ -16,7 +16,7 @@ import {
   type RsvpCutoffConfigInput,
   type RsvpCutoffEvaluation,
 } from '@/utils/rsvpDeadline';
-import { pruneRsvpDraftForMembers } from '@/utils/rsvpPrompts';
+import { OPEN_PLUS_ONE_PLACEHOLDER, pruneRsvpDraftForMembers } from '@/utils/rsvpPrompts';
 import { isPrivateContentNode } from '@/features/content';
 import {
   getAttendanceStatus,
@@ -1372,8 +1372,8 @@ export class SubEventService {
     const pendingPartyMemberDbUpdates: Array<{
       id: string;
       fullName: string;
-      firstName: string;
-      lastName: string;
+      firstName: string | null;
+      lastName: string | null;
       email?: string | null;
       phone?: string | null;
       dietaryNotes: string | null;
@@ -1388,16 +1388,35 @@ export class SubEventService {
         const incoming = updateById.get(member.id);
         if (!incoming) return member;
         const trimmedName = incoming.fullName.trim();
+        const isExplicitOpenSlot =
+          !trimmedName || trimmedName === OPEN_PLUS_ONE_PLACEHOLDER;
+        if (!isExplicitOpenSlot && isPlaceholderPlusOneName(trimmedName)) {
+          throw new ApiError(
+            400,
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".'
+          );
+        }
+        const isUnclaimedOpenPlusOne = member.role === 'PLUS_ONE' && isExplicitOpenSlot;
+        if (!trimmedName && !isUnclaimedOpenPlusOne) {
+          throw new ApiError(
+            400,
+            'Guest name is required and must be under 120 characters.'
+          );
+        }
+        if (trimmedName === OPEN_PLUS_ONE_PLACEHOLDER && member.role !== 'PLUS_ONE') {
+          throw new ApiError(
+            400,
+            'Please enter a real full name instead of a placeholder like "Plus-One #1".'
+          );
+        }
         let nextFullName = member.fullName;
         let nextFirstName = member.firstName;
         let nextLastName = member.lastName;
-        if (trimmedName) {
-          if (isPlaceholderPlusOneName(trimmedName)) {
-            throw new ApiError(
-              400,
-              'Please enter a real full name instead of a placeholder like "Plus-One #1".'
-            );
-          }
+        if (isUnclaimedOpenPlusOne) {
+          nextFullName = OPEN_PLUS_ONE_PLACEHOLDER;
+          nextFirstName = null;
+          nextLastName = null;
+        } else if (trimmedName) {
           const parts = splitFullName(trimmedName);
           nextFullName = trimmedName;
           nextFirstName = parts.firstName;
@@ -1419,13 +1438,17 @@ export class SubEventService {
         if (
           !member.id.includes(':member:') &&
           !member.id.startsWith(`${invite.id}-member-`) &&
-          (trimmedName || incoming.dietaryNotes !== undefined || hasEmailUpdate || hasPhoneUpdate)
+          (trimmedName ||
+            isUnclaimedOpenPlusOne ||
+            incoming.dietaryNotes !== undefined ||
+            hasEmailUpdate ||
+            hasPhoneUpdate)
         ) {
           pendingPartyMemberDbUpdates.push({
             id: member.id,
             fullName: nextFullName,
-            firstName: nextFirstName || nextFullName,
-            lastName: nextLastName || '',
+            firstName: isUnclaimedOpenPlusOne ? null : (nextFirstName || nextFullName),
+            lastName: isUnclaimedOpenPlusOne ? null : (nextLastName || ''),
             ...(hasEmailUpdate ? { email: nextEmail } : {}),
             ...(hasPhoneUpdate ? { phone: nextPhone } : {}),
             dietaryNotes: nextDietary,

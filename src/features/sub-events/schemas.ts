@@ -10,7 +10,7 @@ import {
   MealOptionSchema,
   CustomRsvpQuestionSchema,
   PlusOneNamesSubmissionSchema,
-  RealCompanionFullNameSchema,
+  OPEN_PLUS_ONE_PLACEHOLDER,
   RsvpDraftPatchSchema,
   isPlaceholderPlusOneName,
   normalizeMealOptions,
@@ -219,9 +219,26 @@ export const SubEventRsvpSubmissionItemSchema = z
     }
   });
 
+const DISALLOWED_PARTY_MEMBER_NAME_PATTERN = /[<>]|\p{Cc}/u;
+
 export const SubEventRsvpPartyMemberUpdateSchema = z.object({
   id: z.string().trim().min(1, 'Household member ID is required.'),
-  fullName: RealCompanionFullNameSchema,
+  fullName: z
+    .string({ message: 'Guest name is required.' })
+    .refine((val) => !DISALLOWED_PARTY_MEMBER_NAME_PATTERN.test(val), {
+      message: 'Companion name cannot contain HTML brackets or control characters.',
+    })
+    .trim()
+    .max(120, 'Guest name must be under 120 characters.')
+    .refine(
+      (val) =>
+        val === '' ||
+        val === OPEN_PLUS_ONE_PLACEHOLDER ||
+        !isPlaceholderPlusOneName(val),
+      {
+        message: 'Please enter a real full name instead of a placeholder like "Plus-One #1".',
+      }
+    ),
   email: optionalNullableEmailField,
   phone: optionalMemberPhoneField,
   dietaryNotes: z.string().trim().max(500).nullable().optional(),

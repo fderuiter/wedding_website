@@ -2863,4 +2863,316 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     expect(await screen.findByTestId('export-schedule-trigger')).toBeInTheDocument();
     expect(screen.getByTestId('rsvp-event-calendar-se-welcome')).toBeInTheDocument();
   });
+
+  it('persists unnamed PLUS_ONE standing dietary notes across roster-only, single-event, and batch-RSVP submits without sending email or phone', async () => {
+    const onSaveRoster = jest.fn().mockResolvedValue(true);
+    const rsvpRequests: Array<Record<string, unknown>> = [];
+
+    const singleEventSchedule = {
+      ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+      data: [
+        {
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0],
+          userRsvp: {
+            status: 'attending' as const,
+            plusOneCount: 0,
+            dietaryNotes: '',
+            memberRsvps: [
+              { householdMemberId: 'm-primary', status: 'attending' as const, mealOptionId: null, dietaryNotes: null },
+              { householdMemberId: 'm-plusone', status: 'pending' as const, mealOptionId: null, dietaryNotes: null },
+            ],
+          },
+        },
+      ],
+    };
+
+    mockFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => singleEventSchedule,
+        };
+      }
+      if (url.includes('/api/rsvp') && !url.includes('/draft')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        rsvpRequests.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [],
+            emailReceipt: { status: 'skipped_unconfigured' },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="PLUS1DIET26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          onSaveRoster={onSaveRoster}
+        />
+      </ToastProvider>
+    );
+
+    const plusOneCard = await screen.findByTestId('household-member-card-m-plusone');
+    const dietaryInput = within(plusOneCard).getByLabelText(/Standing Allergies/i);
+
+    // 1. Roster-only save (Save Party Details) with unnamed PLUS_ONE dietary note
+    fireEvent.change(dietaryInput, { target: { value: 'Vegetarian, Nut-Free' } });
+    fireEvent.click(screen.getByTestId('save-party-roster-button'));
+
+    await waitFor(() => {
+      expect(onSaveRoster).toHaveBeenCalledTimes(1);
+    });
+    const rosterPayload = onSaveRoster.mock.calls[0][0] as Array<Record<string, unknown>>;
+    const plusOneRosterEntry = rosterPayload.find((m) => m.id === 'm-plusone');
+    expect(plusOneRosterEntry).toEqual({
+      id: 'm-plusone',
+      fullName: '',
+      dietaryNotes: 'Vegetarian, Nut-Free',
+    });
+    expect(plusOneRosterEntry).not.toHaveProperty('email');
+    expect(plusOneRosterEntry).not.toHaveProperty('phone');
+
+    // 2. Single-event submit (Save Event RSVP) with updated unnamed PLUS_ONE dietary note
+    fireEvent.change(dietaryInput, { target: { value: 'Vegan, Tree nut allergy' } });
+    const welcomeCard = screen.getByTestId('rsvp-card-se-welcome');
+    fireEvent.click(within(welcomeCard).getByRole('button', { name: /Save Event RSVP/i }));
+
+    await waitFor(() => {
+      expect(rsvpRequests).toHaveLength(1);
+    });
+    const singlePartyMembers = rsvpRequests[0].partyMembers as Array<Record<string, unknown>>;
+    expect(singlePartyMembers).toEqual(
+      expect.arrayContaining([
+        {
+          id: 'm-plusone',
+          fullName: '',
+          dietaryNotes: 'Vegan, Tree nut allergy',
+        },
+      ])
+    );
+    const singlePlusOne = singlePartyMembers.find((m) => m.id === 'm-plusone');
+    expect(singlePlusOne).not.toHaveProperty('email');
+    expect(singlePlusOne).not.toHaveProperty('phone');
+
+    // 3. Batch submit (Submit All RSVPs) with another updated unnamed PLUS_ONE dietary note
+    fireEvent.change(dietaryInput, { target: { value: 'Dairy-Free' } });
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+    await waitFor(() => {
+      expect(rsvpRequests).toHaveLength(2);
+    });
+    const batchPartyMembers = rsvpRequests[1].partyMembers as Array<Record<string, unknown>>;
+    expect(batchPartyMembers).toEqual(
+      expect.arrayContaining([
+        {
+          id: 'm-plusone',
+          fullName: '',
+          dietaryNotes: 'Dairy-Free',
+        },
+      ])
+    );
+    const batchPlusOne = batchPartyMembers.find((m) => m.id === 'm-plusone');
+    expect(batchPlusOne).not.toHaveProperty('email');
+    expect(batchPlusOne).not.toHaveProperty('phone');
+  });
+
+  it('bypasses hidden PLUS_ONE email/phone validation and omits PLUS_ONE contact fields across all save paths', async () => {
+    const onSaveRoster = jest.fn().mockResolvedValue(true);
+    const rsvpRequests: Array<Record<string, unknown>> = [];
+
+    const scheduleWithImportedPlusOneContacts = {
+      ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+      householdMembers: BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers.map((m) =>
+        m.id === 'm-plusone'
+          ? {
+            ...m,
+            email: 'not-a-valid-email',
+            phone: 'bad-phone-###',
+          }
+          : m
+      ),
+      data: [
+        {
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE.data[0],
+          userRsvp: {
+            status: 'attending' as const,
+            plusOneCount: 0,
+            dietaryNotes: '',
+            memberRsvps: [
+              { householdMemberId: 'm-primary', status: 'attending' as const, mealOptionId: null, dietaryNotes: null },
+              { householdMemberId: 'm-plusone', status: 'pending' as const, mealOptionId: null, dietaryNotes: null },
+            ],
+          },
+        },
+      ],
+    };
+
+    mockFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => scheduleWithImportedPlusOneContacts,
+        };
+      }
+      if (url.includes('/api/rsvp') && !url.includes('/draft')) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        rsvpRequests.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [],
+            emailReceipt: { status: 'skipped_unconfigured' },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    });
+
+    render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="HIDDENCONTACT26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          onSaveRoster={onSaveRoster}
+        />
+      </ToastProvider>
+    );
+
+    const plusOneCard = await screen.findByTestId('household-member-card-m-plusone');
+    const dietaryInput = within(plusOneCard).getByLabelText(/Standing Allergies/i);
+
+    // 1. Save Party Details succeeds without contact validation deadlock
+    fireEvent.change(dietaryInput, { target: { value: 'Gluten-Free' } });
+    fireEvent.click(screen.getByTestId('save-party-roster-button'));
+
+    await waitFor(() => {
+      expect(onSaveRoster).toHaveBeenCalledTimes(1);
+    });
+    const rosterPlusOne = (onSaveRoster.mock.calls[0][0] as Array<Record<string, unknown>>).find(
+      (m) => m.id === 'm-plusone'
+    );
+    expect(rosterPlusOne).not.toHaveProperty('email');
+    expect(rosterPlusOne).not.toHaveProperty('phone');
+
+    // 2. Save Event RSVP succeeds without contact validation deadlock
+    fireEvent.change(dietaryInput, { target: { value: 'Nut-Free' } });
+    const welcomeCard = screen.getByTestId('rsvp-card-se-welcome');
+    fireEvent.click(within(welcomeCard).getByRole('button', { name: /Save Event RSVP/i }));
+
+    await waitFor(() => {
+      expect(rsvpRequests).toHaveLength(1);
+    });
+    const singlePlusOne = (rsvpRequests[0].partyMembers as Array<Record<string, unknown>>).find(
+      (m) => m.id === 'm-plusone'
+    );
+    expect(singlePlusOne).not.toHaveProperty('email');
+    expect(singlePlusOne).not.toHaveProperty('phone');
+
+    // 3. Submit All RSVPs succeeds without contact validation deadlock
+    fireEvent.change(dietaryInput, { target: { value: 'Shellfish allergy' } });
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+    await waitFor(() => {
+      expect(rsvpRequests).toHaveLength(2);
+    });
+    const batchPlusOne = (rsvpRequests[1].partyMembers as Array<Record<string, unknown>>).find(
+      (m) => m.id === 'm-plusone'
+    );
+    expect(batchPlusOne).not.toHaveProperty('email');
+    expect(batchPlusOne).not.toHaveProperty('phone');
+  });
+
+  it('exposes aria-expanded and aria-controls on party toggles, labels CHILD as Edit Name, and renders PLUS_ONE dietary badges and persistence note', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ...BASE_RELATIONAL_SCHEDULE_RESPONSE,
+        householdMembers: [
+          ...BASE_RELATIONAL_SCHEDULE_RESPONSE.householdMembers,
+          {
+            id: 'm-child',
+            fullName: 'Maya Rivera',
+            role: 'CHILD' as const,
+            email: null,
+            phone: null,
+            dietaryNotes: 'Tree nut allergy',
+            tags: [],
+            displayOrder: 2,
+          },
+        ],
+      }),
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace
+          invitationCode="A11YRAIL26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+        />
+      </ToastProvider>
+    );
+
+    const primaryCard = await screen.findByTestId('household-member-card-m-primary');
+    const childCard = screen.getByTestId('household-member-card-m-child');
+    const plusOneCard = screen.getByTestId('household-member-card-m-plusone');
+
+    // Adult card uses Edit Contact with aria-expanded="false" and aria-controls
+    const adultToggle = within(primaryCard).getByRole('button', { name: /^Edit Contact$/i });
+    expect(adultToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(adultToggle).toHaveAttribute('aria-controls', 'party-member-details-m-primary');
+    expect(document.getElementById('party-member-details-m-primary')).toBeNull();
+
+    fireEvent.click(adultToggle);
+    expect(adultToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(adultToggle).toHaveTextContent('Hide Details');
+    expect(document.getElementById('party-member-details-m-primary')).toBeInTheDocument();
+
+    // Child card uses Edit Name with aria-expanded="false" and aria-controls
+    const childToggle = within(childCard).getByRole('button', { name: /^Edit Name$/i });
+    expect(childToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(childToggle).toHaveAttribute('aria-controls', 'party-member-details-m-child');
+    expect(within(childCard).queryByRole('button', { name: /^Edit Contact$/i })).not.toBeInTheDocument();
+
+    fireEvent.click(childToggle);
+    expect(childToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(childToggle).toHaveTextContent('Hide Details');
+    expect(document.getElementById('party-member-details-m-child')).toBeInTheDocument();
+
+    // PLUS_ONE card renders persistence note and derived dietaryBadges
+    expect(
+      within(plusOneCard).getByText(/Saved even before you add a companion name\./i)
+    ).toBeInTheDocument();
+    fireEvent.change(within(plusOneCard).getByLabelText(/Standing Allergies/i), {
+      target: { value: 'Vegetarian, Nut-Free' },
+    });
+    expect(within(plusOneCard).getByText('Vegetarian')).toBeInTheDocument();
+    expect(within(plusOneCard).getByText('Nut-Free')).toBeInTheDocument();
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });
