@@ -324,7 +324,9 @@ export function runClassifierCli(argv = process.argv.slice(2), env = process.env
   const hasContainerLabel =
     args.hasContainerLabel !== undefined
       ? args.hasContainerLabel
-      : String(env.HAS_CONTAINER_LABEL ?? '') === 'true';
+      : args.mode === 'files'
+        ? false
+        : String(env.HAS_CONTAINER_LABEL ?? '') === 'true';
 
   let classification;
   if (args.mode === 'files') {
@@ -361,7 +363,7 @@ export function runClassifierCli(argv = process.argv.slice(2), env = process.env
   }
 
   const formattedOutputs = formatGitHubOutputs(classification);
-  const githubOutputPath = env.GITHUB_OUTPUT;
+  const githubOutputPath = args.mode === 'ci' ? env.GITHUB_OUTPUT : '';
   if (githubOutputPath) {
     console.log(classification.message);
     fs.appendFileSync(githubOutputPath, formattedOutputs, 'utf8');

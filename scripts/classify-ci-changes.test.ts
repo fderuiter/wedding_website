@@ -169,47 +169,62 @@ describe('classify-ci-changes', () => {
   });
 
   it('supports CLI --files and --classify-each-json modes without npm dependencies', () => {
-    const cliSingle = spawnSync(
-      process.execPath,
-      [CLASSIFIER_SCRIPT_PATH, '--files', 'docker-entrypoint.sh'],
-      { encoding: 'utf8' }
-    );
-    expect(cliSingle.status).toBe(0);
-    expect(cliSingle.stdout).toBe('docs_only=false\napp_or_tests=true\ndocker_or_deps=true\n');
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'classify-ci-changes-cli-'));
+    const ambientGithubOutput = path.join(tempDir, 'ambient-github-output.txt');
+    fs.writeFileSync(ambientGithubOutput, '');
+    const ciLikeEnv = {
+      ...process.env,
+      GITHUB_OUTPUT: ambientGithubOutput,
+      EVENT_NAME: 'push',
+      HAS_CONTAINER_LABEL: 'true',
+    };
+    try {
+      const cliSingle = spawnSync(
+        process.execPath,
+        [CLASSIFIER_SCRIPT_PATH, '--files', 'docker-entrypoint.sh'],
+        { encoding: 'utf8', env: ciLikeEnv }
+      );
+      expect(cliSingle.status).toBe(0);
+      expect(cliSingle.stdout).toBe('docs_only=false\napp_or_tests=true\ndocker_or_deps=true\n');
 
-    const cliDocs = spawnSync(
-      process.execPath,
-      [CLASSIFIER_SCRIPT_PATH, '--files', 'README.md'],
-      { encoding: 'utf8' }
-    );
-    expect(cliDocs.status).toBe(0);
-    expect(cliDocs.stdout).toBe('docs_only=true\napp_or_tests=false\ndocker_or_deps=false\n');
+      const cliDocs = spawnSync(
+        process.execPath,
+        [CLASSIFIER_SCRIPT_PATH, '--files', 'README.md'],
+        { encoding: 'utf8', env: ciLikeEnv }
+      );
+      expect(cliDocs.status).toBe(0);
+      expect(cliDocs.stdout).toBe('docs_only=true\napp_or_tests=false\ndocker_or_deps=false\n');
+      expect(fs.readFileSync(ambientGithubOutput, 'utf8')).toBe('');
 
-    const cliBatch = spawnSync(
-      process.execPath,
-      [CLASSIFIER_SCRIPT_PATH, '--classify-each-json'],
-      {
-        input: JSON.stringify([...ALL_19_CONTAINER_INPUTS, 'README.md']),
-        encoding: 'utf8',
+      const cliBatch = spawnSync(
+        process.execPath,
+        [CLASSIFIER_SCRIPT_PATH, '--classify-each-json'],
+        {
+          input: JSON.stringify([...ALL_19_CONTAINER_INPUTS, 'README.md']),
+          encoding: 'utf8',
+          env: ciLikeEnv,
+        }
+      );
+      expect(cliBatch.status).toBe(0);
+      const parsed = JSON.parse(cliBatch.stdout) as Record<
+        string,
+        { docs_only: boolean; app_or_tests: boolean; docker_or_deps: boolean }
+      >;
+      for (const containerInput of ALL_19_CONTAINER_INPUTS) {
+        expect(parsed[containerInput]).toEqual({
+          docs_only: false,
+          app_or_tests: true,
+          docker_or_deps: true,
+        });
       }
-    );
-    expect(cliBatch.status).toBe(0);
-    const parsed = JSON.parse(cliBatch.stdout) as Record<
-      string,
-      { docs_only: boolean; app_or_tests: boolean; docker_or_deps: boolean }
-    >;
-    for (const containerInput of ALL_19_CONTAINER_INPUTS) {
-      expect(parsed[containerInput]).toEqual({
-        docs_only: false,
-        app_or_tests: true,
-        docker_or_deps: true,
+      expect(parsed['README.md']).toEqual({
+        docs_only: true,
+        app_or_tests: false,
+        docker_or_deps: false,
       });
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
     }
-    expect(parsed['README.md']).toEqual({
-      docs_only: true,
-      app_or_tests: false,
-      docker_or_deps: false,
-    });
   });
 
   it('reads PR git diff and writes GITHUB_OUTPUT with fail-closed fallback on shallow single-commit repos', () => {
