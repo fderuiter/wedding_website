@@ -21,6 +21,11 @@ hero:
     - theme: alt
       text: Interactive API Explorer
       link: /api/
+    - theme: alt
+      text: View on GitHub
+      link: https://github.com/fderuiter/wedding_website
+      target: _blank
+      rel: noopener noreferrer
 
 features:
   - title: Live Demo

@@ -271,6 +271,7 @@ export async function generatePortal(options: GeneratePortalOptions = {}) {
   console.log('\n--- Step 4: Staging OpenAPI schema and docs visual assets into portal assets ---');
   stageOpenApiAsset(rootDir, portalDir, true);
   stageDocsAssets(rootDir, portalDir, true);
+  stageRobotsTxt(portalDir, true);
   console.log('\n✅ Portal generation and staging complete!');
 }
 
@@ -408,6 +409,75 @@ function stageDocsAssets(
     console.log(`✅ Staged docs/assets into ${destAssetsDir} (${copied} updated).`);
   }
   return copied;
+}
+
+const DEFAULT_PORTAL_SITE_ORIGIN = 'https://fderuiter.github.io';
+
+function normalizePortalBasePath(rawBase?: string): string {
+  const normalized = (rawBase ?? '').trim().replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
+  return normalized ? `/${normalized}/` : '/';
+}
+
+function normalizePortalOrigin(rawOrigin?: string): string {
+  const trimmed = (rawOrigin ?? '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    return new URL(withScheme).origin;
+  } catch {
+    return '';
+  }
+}
+
+export function resolvePortalSiteUrl(
+  env: Record<string, string | undefined> = process.env
+): string {
+  let origin =
+    normalizePortalOrigin(env.DOCS_SITE_URL) || normalizePortalOrigin(env.PAGES_ORIGIN);
+
+  if (!origin) {
+    const rawRepo = (env.GITHUB_REPOSITORY ?? env.GH_REPO ?? '').trim();
+    if (rawRepo.includes('/')) {
+      const owner = rawRepo.slice(0, rawRepo.indexOf('/')).trim();
+      if (owner) {
+        origin = `https://${owner.toLowerCase()}.github.io`;
+      }
+    }
+  }
+
+  if (!origin) {
+    origin = DEFAULT_PORTAL_SITE_ORIGIN;
+  }
+
+  const basePath = normalizePortalBasePath(env.VITEPRESS_BASE);
+  return `${origin}${basePath}`;
+}
+
+export function stageRobotsTxt(
+  portalDir: string = PORTAL_DIR,
+  verbose: boolean = false,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  const publicDir = path.join(portalDir, 'public');
+  fs.mkdirSync(publicDir, { recursive: true });
+  const robotsPath = path.join(publicDir, 'robots.txt');
+  const sitemapUrl = `${resolvePortalSiteUrl(env)}sitemap.xml`;
+  const nextContent = `User-agent: *\nAllow: /\n\nSitemap: ${sitemapUrl}\n`;
+
+  if (fs.existsSync(robotsPath) && fs.readFileSync(robotsPath, 'utf8') === nextContent) {
+    if (verbose) {
+      console.log(`✅ Verified robots.txt at ${robotsPath} (${sitemapUrl})`);
+    }
+    return false;
+  }
+
+  fs.writeFileSync(robotsPath, nextContent, 'utf8');
+  if (verbose) {
+    console.log(`✅ Generated robots.txt at ${robotsPath} (${sitemapUrl})`);
+  }
+  return true;
 }
 
 export interface GeneratePortalOptions {
@@ -553,6 +623,7 @@ function stagePortalAssetsOnly(): void {
   console.log(`✅ Successfully staged all ${stagedCount} architectural specifications into VitePress folders.`);
   stageOpenApiAsset(ROOT_DIR, PORTAL_DIR, true);
   stageDocsAssets(ROOT_DIR, PORTAL_DIR, true);
+  stageRobotsTxt(PORTAL_DIR, true);
   console.log('\n✅ Portal staging complete!');
 }
 

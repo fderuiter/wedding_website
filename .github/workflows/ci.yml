@@ -430,9 +430,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.cache/jest
-          key: ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
+          key: ${{ runner.os }}-jest-unit-shard-${{ matrix.shard }}-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
           restore-keys: |
-            ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+            ${{ runner.os }}-jest-unit-shard-${{ matrix.shard }}-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+            ${{ runner.os }}-jest-unit-shard-${{ matrix.shard }}-
       - name: Run unit & component tests (shard ${{ matrix.shard }}/3)
         timeout-minutes: 15
         env:
@@ -489,9 +490,10 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules/.cache/jest
-          key: ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
+          key: ${{ runner.os }}-jest-db-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-${{ hashFiles('src/**', 'scripts/**') }}
           restore-keys: |
-            ${{ runner.os }}-jest-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+            ${{ runner.os }}-jest-db-${{ hashFiles('package-lock.json', 'jest*.js', 'jest*.mjs', 'jest*.cjs', 'jsdom-env.cjs', 'next.config.ts', 'prisma/schema.prisma') }}-
+            ${{ runner.os }}-jest-db-
       - name: Verify Prisma Migration Sync
         timeout-minutes: 3
         env:
@@ -1280,6 +1282,8 @@ jobs:
           touch docs-portal/.vitepress/dist/.nojekyll
           for required_file in \
             docs-portal/.vitepress/dist/index.html \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt \
             docs-portal/.vitepress/dist/demo/index.html \
             docs-portal/.vitepress/dist/storybook/index.html \
             docs-portal/.vitepress/dist/.nojekyll; do
@@ -1288,6 +1292,23 @@ jobs:
               exit 1
             fi
           done
+          for non_empty_file in \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt; do
+            if [ ! -s "$non_empty_file" ]; then
+              echo "Error: Required Pages metadata file is empty: $non_empty_file" >&2
+              exit 1
+            fi
+          done
+          if ! grep -Fq 'property="og:title"' docs-portal/.vitepress/dist/index.html || \
+             ! grep -Fq 'docs/assets/social-preview.png' docs-portal/.vitepress/dist/index.html; then
+            echo "Error: Missing Open Graph metadata in docs-portal/.vitepress/dist/index.html" >&2
+            exit 1
+          fi
+          if ! grep -Fq 'Wedding Platform Storybook' docs-portal/.vitepress/dist/storybook/index.html; then
+            echo "Error: Missing branded Storybook title in docs-portal/.vitepress/dist/storybook/index.html" >&2
+            exit 1
+          fi
       - name: Setup Playwright Chromium
         timeout-minutes: 8
         uses: ./.github/actions/setup-playwright
@@ -1602,8 +1623,10 @@ jobs:
         uses: ./.github/actions/setup-playwright
       - name: Build documentation portal for custom base path
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        timeout-minutes: 5
         env:
           VITEPRESS_BASE: ${{ steps.base-check.outputs.expected_portal_base }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin || steps.pages.outputs.base_url }}
           SKIP_DOC_SYNC: 'true'
         run: npm run docs:build
       - name: Download Static Demo Showcase Artifact
@@ -1682,6 +1705,8 @@ jobs:
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
           for required_file in \
             docs-portal/.vitepress/dist/index.html \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt \
             docs-portal/.vitepress/dist/demo/index.html \
             docs-portal/.vitepress/dist/storybook/index.html \
             docs-portal/.vitepress/dist/.nojekyll; do
@@ -1690,6 +1715,23 @@ jobs:
               exit 1
             fi
           done
+          for non_empty_file in \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt; do
+            if [ ! -s "$non_empty_file" ]; then
+              echo "Error: Required Pages metadata file is empty: $non_empty_file" >&2
+              exit 1
+            fi
+          done
+          if ! grep -Fq 'property="og:title"' docs-portal/.vitepress/dist/index.html || \
+             ! grep -Fq 'docs/assets/social-preview.png' docs-portal/.vitepress/dist/index.html; then
+            echo "Error: Missing Open Graph metadata in docs-portal/.vitepress/dist/index.html" >&2
+            exit 1
+          fi
+          if ! grep -Fq 'Wedding Platform Storybook' docs-portal/.vitepress/dist/storybook/index.html; then
+            echo "Error: Missing branded Storybook title in docs-portal/.vitepress/dist/storybook/index.html" >&2
+            exit 1
+          fi
       - name: Upload Pages artifact
         if: steps.freshness.outputs.is_latest == 'true'
         timeout-minutes: 5

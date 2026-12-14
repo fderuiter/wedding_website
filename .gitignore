@@ -86,5 +86,7 @@ docs-portal/development
 docs-portal/features
 docs-portal/security
 docs-portal/guides
+docs-portal/public/docs/
 docs-portal/public/openapi.json
+docs-portal/public/robots.txt
 

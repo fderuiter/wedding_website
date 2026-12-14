@@ -1,19 +1,118 @@
 import { fileURLToPath } from 'node:url';
-import { defineConfig } from 'vitepress';
+import { defineConfig, type HeadConfig, type TransformContext } from 'vitepress';
 import { withMermaid } from 'vitepress-plugin-mermaid';
+import { ARCHITECTURAL_DOCS } from '../../scripts/check-doc-links';
 
 const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
+
+const SITE_TITLE = 'Wedding Platform Docs';
+const SITE_DESCRIPTION =
+  'Architectural specifications, deployment topologies, security models, and API reference';
+const DEFAULT_SITE_ORIGIN = 'https://fderuiter.github.io';
+const REPO_URL = 'https://github.com/fderuiter/wedding_website';
 
 export function normalizeBasePath(rawBase?: string): string {
   const normalized = (rawBase ?? '').trim().replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
   return normalized ? `/${normalized}/` : '/';
 }
 
+function normalizeSiteOrigin(rawOrigin?: string): string {
+  const trimmed = (rawOrigin ?? '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    return new URL(withScheme).origin;
+  } catch {
+    return '';
+  }
+}
+
+export function resolveSiteOrigin(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const explicitOrigin =
+    normalizeSiteOrigin(env.DOCS_SITE_URL) || normalizeSiteOrigin(env.PAGES_ORIGIN);
+  if (explicitOrigin) {
+    return explicitOrigin;
+  }
+
+  const rawRepo = (env.GITHUB_REPOSITORY ?? env.GH_REPO ?? '').trim();
+  if (rawRepo.includes('/')) {
+    const owner = rawRepo.slice(0, rawRepo.indexOf('/')).trim();
+    if (owner) {
+      return `https://${owner.toLowerCase()}.github.io`;
+    }
+  }
+
+  return DEFAULT_SITE_ORIGIN;
+}
+
+export function resolveSiteBaseUrl(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const origin = resolveSiteOrigin(env);
+  const basePath = normalizeBasePath(env.VITEPRESS_BASE);
+  return `${origin}${basePath}`;
+}
+
+const STAGED_DEST_TO_SRC = new Map<string, string>(
+  ARCHITECTURAL_DOCS.map((doc) => [doc.dest.replace(/\\/g, '/'), doc.src.replace(/\\/g, '/')])
+);
+
+export function resolveEditLinkUrl(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const sourcePath = STAGED_DEST_TO_SRC.get(normalized) ?? `docs-portal/${normalized}`;
+  return `${REPO_URL}/edit/main/${sourcePath}`;
+}
+
+const siteBaseUrl = resolveSiteBaseUrl(process.env);
+const socialPreviewUrl = `${siteBaseUrl}docs/assets/social-preview.png`;
+
 export default withMermaid(
   defineConfig({
-    title: 'Wedding Platform Docs',
-    description: 'Architectural specifications, deployment topologies, security models, and API reference',
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
     base: normalizeBasePath(process.env.VITEPRESS_BASE),
+    sitemap: {
+      hostname: siteBaseUrl
+    },
+    transformPageData(pageData) {
+      const normalized = pageData.filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const sourcePath = STAGED_DEST_TO_SRC.get(normalized) ?? `docs-portal/${normalized}`;
+      pageData.frontmatter.editLinkSourcePath = sourcePath;
+    },
+    transformHead(context: TransformContext): HeadConfig[] {
+      const { pageData } = context;
+      const normalizedRelPath = pageData.relativePath
+        .replace(/\\/g, '/')
+        .replace(/(^|\/)index\.md$/, '$1')
+        .replace(/\.md$/, '.html');
+      const canonicalUrl = `${siteBaseUrl}${normalizedRelPath}`;
+      const isHome = pageData.relativePath === 'index.md';
+      const pageTitle =
+        pageData.title && pageData.title !== SITE_TITLE
+          ? `${pageData.title} | ${SITE_TITLE}`
+          : SITE_TITLE;
+      const pageDescription = pageData.description || context.description || SITE_DESCRIPTION;
+
+      return [
+        ['link', { rel: 'canonical', href: canonicalUrl }],
+        ['meta', { property: 'og:type', content: isHome ? 'website' : 'article' }],
+        ['meta', { property: 'og:site_name', content: SITE_TITLE }],
+        ['meta', { property: 'og:title', content: pageTitle }],
+        ['meta', { property: 'og:description', content: pageDescription }],
+        ['meta', { property: 'og:url', content: canonicalUrl }],
+        ['meta', { property: 'og:image', content: socialPreviewUrl }],
+        ['meta', { property: 'og:image:width', content: '1280' }],
+        ['meta', { property: 'og:image:height', content: '640' }],
+        ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+        ['meta', { name: 'twitter:title', content: pageTitle }],
+        ['meta', { name: 'twitter:description', content: pageDescription }],
+        ['meta', { name: 'twitter:image', content: socialPreviewUrl }]
+      ];
+    },
     ignoreDeadLinks: [/^\/demo(?:\/|$)/, /^\/storybook(?:\/|$)/],
     markdown: {
       languageAlias: {
@@ -120,11 +219,22 @@ export default withMermaid(
           }
         }
       },
+      editLink: {
+        pattern: ({ filePath, frontmatter }) => {
+          const sourcePath =
+            typeof frontmatter?.editLinkSourcePath === 'string' && frontmatter.editLinkSourcePath
+              ? frontmatter.editLinkSourcePath
+              : `docs-portal/${filePath}`;
+          return `https://github.com/fderuiter/wedding_website/edit/main/${sourcePath}`;
+        },
+        text: 'Edit this page on GitHub'
+      },
       socialLinks: [
-        { icon: 'github', link: 'https://github.com/fderuiter/wedding_website' }
+        { icon: 'github', link: REPO_URL }
       ],
       footer: {
-        message: 'Released under the AGPL-3.0 License.',
+        message:
+          `Released under the <a href="${REPO_URL}/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0 License</a>. View source on <a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">GitHub</a>.`,
         copyright: 'Copyright © 2026 Wedding Platform Contributors'
       }
     },
