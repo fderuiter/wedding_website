@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import DragDropContainer from '../components/DragDropContainer';
@@ -80,6 +80,7 @@ const useAdminFeaturesMock = jest.fn(() => ({
   features: mockFeatures,
   loading: false,
   error: null,
+  isSaving: false,
   saveFeatures: mockSaveFeatures,
 }));
 
@@ -87,19 +88,32 @@ jest.mock('@/hooks/admin/useAdminFeatures', () => ({
   useAdminFeatures: () => useAdminFeaturesMock(),
 }));
 
-jest.mock('@/components/ui/ToastProvider', () => ({
-  useToast: () => ({
-    addToast: mockAddToast,
-  }),
-}));
+jest.mock('@/components/ui/ToastProvider', () => {
+  const actual = jest.requireActual('@/components/ui/ToastProvider');
+  return new Proxy(actual, {
+    get(target, prop, receiver) {
+      if (prop === 'useToast') {
+        return () => ({
+          addToast: mockAddToast,
+          removeToast: jest.fn(),
+          confirm: jest.fn().mockResolvedValue(true),
+          toasts: [],
+        });
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+});
 
 describe('SiteManagerPage and DragDropContainer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockSaveFeatures.mockResolvedValue(true);
     useAdminFeaturesMock.mockReturnValue({
       features: mockFeatures,
       loading: false,
       error: null,
+      isSaving: false,
       saveFeatures: mockSaveFeatures,
     });
   });
@@ -180,7 +194,14 @@ describe('SiteManagerPage and DragDropContainer', () => {
     expect(results).toHaveNoViolations();
   });
 
-  it('fires sequence mutation payload immediately when a drop action completes', async () => {
+  it('fires sequence mutation payload immediately when a drop action completes and announces after resolution', async () => {
+    let resolveSave!: (value: unknown) => void;
+    mockSaveFeatures.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSave = resolve;
+      })
+    );
+
     render(<SiteManagerPage />);
 
     // Clicking the drag drop context triggers the mock onDragEnd callback (from index 0 to 1)
@@ -192,6 +213,16 @@ describe('SiteManagerPage and DragDropContainer', () => {
       { id: 'details', type: 'details', title: 'Wedding Day Details', visible: false },
       { id: 'story', type: 'story', title: 'Our Story', visible: true },
     ]);
+
+    // Announcement must not appear before saveFeatures resolves
+    const liveRegion = screen.getByRole('status');
+    expect(liveRegion).toHaveTextContent('');
+
+    resolveSave(true);
+
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('Moved Our Story to position 2 of 2');
+    });
   });
 
   it('disables Move Up on the first item and Move Down on the last item', () => {
@@ -210,7 +241,14 @@ describe('SiteManagerPage and DragDropContainer', () => {
     expect(moveDownDetailsBtn).toBeDisabled();
   });
 
-  it('reorders features and announces position updates via ARIA live region when Move Down is clicked', () => {
+  it('reorders features and announces position updates via ARIA live region after Move Down resolves', async () => {
+    let resolveSave!: (value: unknown) => void;
+    mockSaveFeatures.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSave = resolve;
+      })
+    );
+
     render(<SiteManagerPage />);
 
     const moveDownStoryBtn = screen.getByRole('button', { name: 'Move Our Story down' });
@@ -222,10 +260,23 @@ describe('SiteManagerPage and DragDropContainer', () => {
     ]);
 
     const liveRegion = screen.getByRole('status');
-    expect(liveRegion).toHaveTextContent('Moved Our Story down to position 2 of 2');
+    expect(liveRegion).toHaveTextContent('');
+
+    resolveSave(true);
+
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('Moved Our Story down to position 2 of 2');
+    });
   });
 
-  it('reorders features and announces position updates via ARIA live region when Move Up is clicked', () => {
+  it('reorders features and announces position updates via ARIA live region after Move Up resolves', async () => {
+    let resolveSave!: (value: unknown) => void;
+    mockSaveFeatures.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolveSave = resolve;
+      })
+    );
+
     render(<SiteManagerPage />);
 
     const moveUpDetailsBtn = screen.getByRole('button', { name: 'Move Wedding Day Details up' });
@@ -237,7 +288,13 @@ describe('SiteManagerPage and DragDropContainer', () => {
     ]);
 
     const liveRegion = screen.getByRole('status');
-    expect(liveRegion).toHaveTextContent('Moved Wedding Day Details up to position 1 of 2');
+    expect(liveRegion).toHaveTextContent('');
+
+    resolveSave(true);
+
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('Moved Wedding Day Details up to position 1 of 2');
+    });
   });
 
   it('does not render Delete button for standard built-in sections', () => {
@@ -253,6 +310,7 @@ describe('SiteManagerPage and DragDropContainer', () => {
       ],
       loading: false,
       error: null,
+      isSaving: false,
       saveFeatures: mockSaveFeatures,
     });
 
@@ -277,6 +335,7 @@ describe('SiteManagerPage and DragDropContainer', () => {
       ],
       loading: false,
       error: null,
+      isSaving: false,
       saveFeatures: mockSaveFeatures,
     });
 
@@ -299,6 +358,7 @@ describe('SiteManagerPage and DragDropContainer', () => {
       ],
       loading: false,
       error: null,
+      isSaving: false,
       saveFeatures: mockSaveFeatures,
     });
 
@@ -400,5 +460,218 @@ describe('SiteManagerPage and DragDropContainer', () => {
     expect(fallbackHandle).toHaveAttribute('data-testid', 'drag-handle');
     fallbackHandle.focus();
     expect(fallbackHandle).toHaveFocus();
+  });
+
+  it('suppresses false status announcements when button or drag-and-drop reorders reject', async () => {
+    mockSaveFeatures
+      .mockRejectedValueOnce(new Error('Network error'))
+      .mockRejectedValueOnce(new Error('Network error'));
+
+    render(<SiteManagerPage />);
+
+    const liveRegion = screen.getByRole('status');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move Our Story down' }));
+    await waitFor(() => {
+      expect(mockSaveFeatures).toHaveBeenCalledTimes(1);
+    });
+    expect(liveRegion).toHaveTextContent('');
+    expect(mockAddToast).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('drag-drop-context'));
+    await waitFor(() => {
+      expect(mockSaveFeatures).toHaveBeenCalledTimes(2);
+    });
+    expect(liveRegion).toHaveTextContent('');
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('ignores stale out-of-order reorder responses so newer status announcements are not overwritten', async () => {
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+
+    mockSaveFeatures
+      .mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveFirst = resolve;
+        })
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveSecond = resolve;
+        })
+      );
+
+    render(<SiteManagerPage />);
+
+    const liveRegion = screen.getByRole('status');
+
+    // First request: Move Our Story down
+    fireEvent.click(screen.getByRole('button', { name: 'Move Our Story down' }));
+    // Second request before first settles: Move Wedding Day Details up
+    fireEvent.click(screen.getByRole('button', { name: 'Move Wedding Day Details up' }));
+
+    expect(mockSaveFeatures).toHaveBeenCalledTimes(2);
+    expect(liveRegion).toHaveTextContent('');
+
+    // Second request resolves first
+    resolveSecond(true);
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('Moved Wedding Day Details up to position 1 of 2');
+    });
+
+    // First (stale) request resolves later and must not overwrite the newer status
+    resolveFirst(true);
+    await waitFor(() => {
+      expect(liveRegion).toHaveTextContent('Moved Wedding Day Details up to position 1 of 2');
+    });
+  });
+
+  it('preserves custom section draft and disables Save Section while pending or on save failure', async () => {
+    let rejectSave!: (reason?: unknown) => void;
+    mockSaveFeatures.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => {
+        rejectSave = reject;
+      })
+    );
+
+    render(<SiteManagerPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add Custom Section' }));
+
+    const titleInput = screen.getByPlaceholderText('e.g. Health & Safety');
+    const contentInput = screen.getByPlaceholderText(/Add your content here/i);
+
+    fireEvent.change(titleInput, { target: { value: 'Dress Code' } });
+    fireEvent.change(contentInput, { target: { value: 'Black tie optional.' } });
+
+    const saveBtn = screen.getByRole('button', { name: 'Save Section' });
+    fireEvent.click(saveBtn);
+
+    // Button should be disabled while save is in flight and prevent double submission
+    expect(saveBtn).toBeDisabled();
+    fireEvent.click(saveBtn);
+    expect(mockSaveFeatures).toHaveBeenCalledTimes(1);
+
+    // Reject save -> modal stays open, draft preserved, no success or duplicate error toast
+    rejectSave(new Error('Server error'));
+
+    await waitFor(() => {
+      expect(saveBtn).not.toBeDisabled();
+    });
+    expect(screen.getByRole('heading', { name: 'Add Custom Section' })).toBeInTheDocument();
+    expect(titleInput).toHaveValue('Dress Code');
+    expect(contentInput).toHaveValue('Black tie optional.');
+    expect(mockAddToast).not.toHaveBeenCalled();
+
+    // Retry succeeds -> modal closes, draft clears, and success toast displays
+    mockSaveFeatures.mockResolvedValueOnce(true);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Add Custom Section' })).not.toBeInTheDocument();
+      expect(mockAddToast).toHaveBeenCalledWith('Section added', 'success');
+    });
+
+    // Reopening modal starts with empty draft inputs
+    fireEvent.click(screen.getByRole('button', { name: 'Add Custom Section' }));
+    expect(screen.getByPlaceholderText('e.g. Health & Safety')).toHaveValue('');
+    expect(screen.getByPlaceholderText(/Add your content here/i)).toHaveValue('');
+  });
+
+  it('skips discard confirmation when closing a clean custom section modal and prompts when dirty', async () => {
+    render(<SiteManagerPage />);
+
+    // Open clean modal and click Cancel -> closes immediately without confirmation
+    fireEvent.click(screen.getByRole('button', { name: 'Add Custom Section' }));
+    expect(screen.getByRole('heading', { name: 'Add Custom Section' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Add Custom Section' })).not.toBeInTheDocument();
+
+    // Reopen, enter draft content, click Cancel -> confirmation alertdialog appears
+    fireEvent.click(screen.getByRole('button', { name: 'Add Custom Section' }));
+    const titleInput = screen.getByPlaceholderText('e.g. Health & Safety');
+    fireEvent.change(titleInput, { target: { value: 'Unsaved Draft' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(screen.getByRole('heading', { name: 'Add Custom Section' })).toBeInTheDocument();
+
+    // Dismissing confirmation keeps modal open with draft intact
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('heading', { name: 'Add Custom Section' })).toBeInTheDocument();
+    expect(titleInput).toHaveValue('Unsaved Draft');
+
+    // Confirming discard closes modal and clears draft
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const secondConfirm = await screen.findByRole('alertdialog');
+    fireEvent.click(within(secondConfirm).getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Add Custom Section' })).not.toBeInTheDocument();
+    });
+
+    // Reopening modal confirms draft was cleared
+    fireEvent.click(screen.getByRole('button', { name: 'Add Custom Section' }));
+    expect(screen.getByPlaceholderText('e.g. Health & Safety')).toHaveValue('');
+  });
+
+  it('handles rejected visibility toggles without success or duplicate error toasts', async () => {
+    mockSaveFeatures.mockRejectedValueOnce(new Error('Toggle failed'));
+
+    render(<SiteManagerPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Our Story: Visible' }));
+
+    await waitFor(() => {
+      expect(mockSaveFeatures).toHaveBeenCalledWith([
+        { id: 'story', type: 'story', title: 'Our Story', visible: false },
+        { id: 'details', type: 'details', title: 'Wedding Day Details', visible: false },
+      ]);
+    });
+    expect(mockAddToast).not.toHaveBeenCalled();
+  });
+
+  it('keeps delete confirmation modal open and disables Delete button while pending or on rejection', async () => {
+    let rejectDelete!: (reason?: unknown) => void;
+    mockSaveFeatures.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => {
+        rejectDelete = reject;
+      })
+    );
+
+    useAdminFeaturesMock.mockReturnValue({
+      features: [
+        { id: 'story', type: 'story', title: 'Our Story', visible: true },
+        { id: 'custom-1', type: 'custom', title: 'Health & Safety', visible: true },
+      ],
+      loading: false,
+      error: null,
+      isSaving: false,
+      saveFeatures: mockSaveFeatures,
+    });
+
+    render(<SiteManagerPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Health & Safety' }));
+    const modalDeleteBtn = screen.getByRole('button', { name: 'Delete' });
+
+    fireEvent.click(modalDeleteBtn);
+    expect(modalDeleteBtn).toBeDisabled();
+    fireEvent.click(modalDeleteBtn);
+    expect(mockSaveFeatures).toHaveBeenCalledTimes(1);
+
+    rejectDelete(new Error('Delete failed'));
+
+    await waitFor(() => {
+      expect(modalDeleteBtn).not.toBeDisabled();
+    });
+    expect(screen.getByRole('heading', { name: 'Delete Custom Section' })).toBeInTheDocument();
+    expect(mockAddToast).not.toHaveBeenCalled();
   });
 });

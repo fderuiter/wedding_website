@@ -1,16 +1,42 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 
 import { FormGroup, Label, Input, Textarea } from '@/components/ui/forms';
 import { useToast } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
-import { Dialog } from '@/components/ui/Dialog';
+import { Dialog, useDialogRequestClose } from '@/components/ui/Dialog';
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import { useAdminFeatures } from '@/hooks/admin/useAdminFeatures';
 
 import type { Feature } from './components/DragDropContainer';
+
+function DialogCancelButton({
+  onFallbackClose,
+  disabled,
+}: {
+  onFallbackClose: () => void;
+  disabled: boolean;
+}) {
+  const requestClose = useDialogRequestClose();
+  return (
+    <Button
+      onClick={() => {
+        if (requestClose) {
+          requestClose();
+        } else {
+          onFallbackClose();
+        }
+      }}
+      variant="ghost"
+      className="flex-1"
+      disabled={disabled}
+    >
+      Cancel
+    </Button>
+  );
+}
 
 function DragDropSkeleton() {
   return (
@@ -44,25 +70,61 @@ const DragDropContainer = dynamic(
 
 export default function SiteManagerPage() {
   const { addToast } = useToast();
-  const { features, loading, error, saveFeatures, fetchAll } = useAdminFeatures();
+  const {
+    features,
+    loading,
+    error,
+    isSaving: isMutationPending = false,
+    saveFeatures,
+    fetchAll,
+  } = useAdminFeatures();
 
   const [showCustomModal, setShowCustomModal] = useState(false);
   const [sectionToDelete, setSectionToDelete] = useState<Feature | null>(null);
   const [customTitle, setCustomTitle] = useState('');
   const [customContent, setCustomContent] = useState('');
+  const [isModalSaving, setIsModalSaving] = useState(false);
+  const isModalSavingRef = useRef(false);
 
-  const toggleVisibility = (id: string) => {
+  const isSaving = isMutationPending || isModalSaving;
+  const isCustomDraftDirty = Boolean(customTitle.trim() || customContent.trim());
+
+  const closeCustomModal = useCallback(() => {
+    if (isSaving || isModalSavingRef.current) return;
+    setShowCustomModal(false);
+    setCustomTitle('');
+    setCustomContent('');
+  }, [isSaving]);
+
+  const toggleVisibility = async (id: string) => {
     const updated = features.map(f => f.id === id ? { ...f, visible: !f.visible } : f);
-    saveFeatures(updated).then(() => addToast('Section visibility updated', 'success'));
+    try {
+      await saveFeatures(updated);
+      addToast('Section visibility updated', 'success');
+    } catch {
+      // MutationCache in RootLayoutClient displays a role="alert" error toast.
+    }
   };
 
-  const deleteCustomSection = (id: string) => {
+  const deleteCustomSection = async (id: string) => {
+    if (isSaving || isModalSavingRef.current) return;
     const updated = features.filter(f => f.id !== id);
-    saveFeatures(updated).then(() => addToast('Section deleted', 'success'));
-    setSectionToDelete(null);
+    isModalSavingRef.current = true;
+    setIsModalSaving(true);
+    try {
+      await saveFeatures(updated);
+      setSectionToDelete(null);
+      addToast('Section deleted', 'success');
+    } catch {
+      // MutationCache in RootLayoutClient displays a role="alert" error toast.
+    } finally {
+      isModalSavingRef.current = false;
+      setIsModalSaving(false);
+    }
   };
 
-  const addCustomSection = () => {
+  const addCustomSection = async () => {
+    if (isSaving || isModalSavingRef.current) return;
     if (!customTitle.trim() || !customContent.trim()) {
       addToast('Title and content are required.', 'error');
       return;
@@ -76,10 +138,20 @@ export default function SiteManagerPage() {
       visible: true
     };
     const updated = [...features, newFeature];
-    saveFeatures(updated).then(() => addToast('Section added', 'success'));
-    setShowCustomModal(false);
-    setCustomTitle('');
-    setCustomContent('');
+    isModalSavingRef.current = true;
+    setIsModalSaving(true);
+    try {
+      await saveFeatures(updated);
+      setShowCustomModal(false);
+      setCustomTitle('');
+      setCustomContent('');
+      addToast('Section added', 'success');
+    } catch {
+      // MutationCache in RootLayoutClient displays a role="alert" error toast.
+    } finally {
+      isModalSavingRef.current = false;
+      setIsModalSaving(false);
+    }
   };
 
   return (
@@ -114,7 +186,9 @@ export default function SiteManagerPage() {
 
           <Dialog
             isOpen={!!sectionToDelete}
-            onClose={() => setSectionToDelete(null)}
+            onClose={() => {
+              if (!isSaving) setSectionToDelete(null);
+            }}
             title="Delete Custom Section"
             className="dark:bg-gray-800"
           >
@@ -124,9 +198,14 @@ export default function SiteManagerPage() {
               </p>
               <div className="flex gap-4 mt-6">
                 <Button
-                  onClick={() => sectionToDelete && deleteCustomSection(sectionToDelete.id)}
+                  onClick={() => {
+                    if (sectionToDelete) {
+                      void deleteCustomSection(sectionToDelete.id);
+                    }
+                  }}
                   variant="danger"
                   className="flex-1"
+                  disabled={isSaving}
                 >
                   Delete
                 </Button>
@@ -134,6 +213,7 @@ export default function SiteManagerPage() {
                   onClick={() => setSectionToDelete(null)}
                   variant="ghost"
                   className="flex-1"
+                  disabled={isSaving}
                 >
                   Cancel
                 </Button>
@@ -143,7 +223,8 @@ export default function SiteManagerPage() {
 
           <Dialog
             isOpen={showCustomModal}
-            onClose={() => setShowCustomModal(false)}
+            onClose={closeCustomModal}
+            isDirty={isCustomDraftDirty && !isSaving}
             title="Add Custom Section"
             aria-labelledby="modal-title"
             className="dark:bg-gray-800"
@@ -158,8 +239,14 @@ export default function SiteManagerPage() {
                 <Textarea value={customContent} onChange={e => setCustomContent(e.target.value)} rows={5} placeholder="Add your content here... Use double line breaks for paragraphs." />
               </FormGroup>
               <div className="flex gap-4 mt-6">
-                <Button onClick={addCustomSection} className="flex-1 bg-green-600 hover:bg-green-700">Save Section</Button>
-                <Button onClick={() => setShowCustomModal(false)} variant="ghost" className="flex-1">Cancel</Button>
+                <Button
+                  onClick={() => { void addCustomSection(); }}
+                  className="flex-1 bg-green-600 hover:bg-green-700"
+                  disabled={isSaving}
+                >
+                  Save Section
+                </Button>
+                <DialogCancelButton onFallbackClose={closeCustomModal} disabled={isSaving} />
               </div>
             </div>
           </Dialog>
