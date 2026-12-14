@@ -1,8 +1,29 @@
 import { z } from 'zod';
+import {
+  MAX_GUEST_PHOTO_SIZE,
+  GUEST_PHOTO_ACCEPTED_TYPES,
+  GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  isHeicExtension,
+  getFileExtension,
+} from './guestPhotoValidation';
 import { isAllowedSmtpPort } from './smtpPorts';
 import { sanitizeUrl } from './urlSafety';
 
 export { isAllowedSmtpPort, sanitizeUrl };
+/** @public Backwards-compatible re-exports from `src/utils/guestPhotoValidation.ts`. */
+export {
+  MAX_GUEST_PHOTO_SIZE,
+  GUEST_PHOTO_ACCEPTED_TYPES,
+  GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  HEIC_EXTENSIONS,
+  isHeicExtension,
+  getFileExtension,
+} from './guestPhotoValidation';
+/** @public Backwards-compatible re-exports from `src/utils/contactValidation.ts`. */
+export {
+  validateOptionalContactEmail,
+  validateOptionalContactPhone,
+} from './contactValidation';
 
 export function formatZodError(error: z.ZodError): string {
   return error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
@@ -64,31 +85,6 @@ const MIME_TO_NORMALIZED_EXT: Record<string, string> = {
 };
 
 export const MAX_PASSWORD_LENGTH = 256;
-
-export const MAX_GUEST_PHOTO_SIZE = 10 * 1024 * 1024;
-export const GUEST_PHOTO_ACCEPTED_TYPES = [
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/heic',
-  'image/heif',
-  'image/heic-sequence',
-  'image/heif-sequence',
-];
-export const GUEST_PHOTO_ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
-export const HEIC_EXTENSIONS = ['.heic', '.heif'];
-
-export function isHeicExtension(ext?: string | null): boolean {
-  if (!ext || typeof ext !== 'string') return false;
-  return HEIC_EXTENSIONS.includes(ext.toLowerCase());
-}
-
-export function getFileExtension(filename?: string | null): string {
-  if (!filename || typeof filename !== 'string') return '';
-  const lastDot = filename.lastIndexOf('.');
-  if (lastDot === -1 || lastDot === filename.length - 1) return '';
-  return filename.substring(lastDot).toLowerCase();
-}
 
 export function getNormalizedExtension(mimeType: string, filename?: string | null): string {
   const allowed = MIME_TO_EXTENSIONS[mimeType];
@@ -422,23 +418,5 @@ export const optionalMemberPhoneField = z
   .transform((val) => (val ? val.replace(/[^\d+]/g, '') : val))
   .nullable()
   .optional();
-
-export function validateOptionalContactEmail(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = optionalNullableEmailField.safeParse(trimmed);
-  return parsed.success
-    ? null
-    : parsed.error.issues[0]?.message || 'Invalid email address.';
-}
-
-export function validateOptionalContactPhone(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const parsed = optionalMemberPhoneField.safeParse(trimmed);
-  return parsed.success
-    ? null
-    : parsed.error.issues[0]?.message || 'Invalid phone number format.';
-}
 
 

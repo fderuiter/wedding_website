@@ -1,4 +1,33 @@
 import { z } from 'zod';
+import {
+  MAX_RSVP_PLUS_ONE_COUNT,
+  isPlaceholderPlusOneName,
+  normalizeMealOptions,
+  normalizeCustomQuestions,
+  normalizeMealSelections,
+  normalizeCustomAnswers,
+  normalizePlusOneNames,
+  filterActiveCustomAnswers,
+  type MealOptionDTO,
+  type CustomRsvpQuestionDTO,
+  type RsvpDraftData,
+  type RsvpDraftPatchInput,
+} from './rsvpPromptsRuntime';
+
+export {
+  MAX_RSVP_PLUS_ONE_COUNT,
+  isPlaceholderPlusOneName,
+  normalizeMealOptions,
+  normalizeCustomQuestions,
+  normalizeMealSelections,
+  normalizeCustomAnswers,
+  normalizePlusOneNames,
+  filterActiveCustomAnswers,
+  type MealOptionDTO,
+  type CustomRsvpQuestionDTO,
+  type RsvpDraftData,
+  type RsvpDraftPatchInput,
+};
 
 export const DIETARY_TAG_OPTIONS = [
   'gluten-free',
@@ -11,20 +40,10 @@ export const DIETARY_TAG_OPTIONS = [
   'kids',
 ] as const;
 
-export const MAX_RSVP_PLUS_ONE_COUNT = 20;
 export const OPEN_PLUS_ONE_PLACEHOLDER = 'Open Plus-One Slot';
 const MAX_PLUS_ONE_NAME_LENGTH = 120;
 
-const PLACEHOLDER_PLUS_ONE_NAME_PATTERN =
-  /^(?:open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i;
 const DISALLOWED_COMPANION_TEXT_PATTERN = /[<>]|\p{Cc}/u;
-
-export function isPlaceholderPlusOneName(name: string | null | undefined): boolean {
-  if (!name) return true;
-  const trimmed = name.trim();
-  if (!trimmed) return true;
-  return PLACEHOLDER_PLUS_ONE_NAME_PATTERN.test(trimmed);
-}
 
 export const RealCompanionFullNameSchema = z
   .string({ message: 'Please enter a full name for your plus-one guest.' })
@@ -71,38 +90,6 @@ export const CustomRsvpQuestionSchema = z
     }
   });
 
-export {
-  normalizeMealOptions,
-  normalizeCustomQuestions,
-  type MealOptionDTO,
-  type CustomRsvpQuestionDTO,
-} from './rsvpPromptsRuntime';
-import type { MealOptionDTO, CustomRsvpQuestionDTO } from './rsvpPromptsRuntime';
-
-export function normalizeMealSelections(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((item) => (typeof item === 'string' ? item.trim() : ''));
-}
-
-export function normalizeCustomAnswers(raw: unknown): Record<string, string> {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
-  const out: Record<string, string> = {};
-  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
-    const trimmedKey = key.trim();
-    if (!trimmedKey || typeof val !== 'string') continue;
-    const trimmedVal = val.trim();
-    if (trimmedVal) {
-      out[trimmedKey] = trimmedVal;
-    }
-  }
-  return out;
-}
-
-export function normalizePlusOneNames(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  return raw.map((item) => (typeof item === 'string' ? item.trim() : ''));
-}
-
 export const RsvpDraftMemberItemSchema = z.object({
   householdMemberId: z.string().trim().min(1).max(100),
   status: z.enum(['attending', 'declined', 'pending']),
@@ -144,21 +131,6 @@ export const RsvpDraftPatchSchema = z.object({
   clear: z.boolean().optional(),
   clearWorkspace: z.boolean().optional(),
 });
-
-export type RsvpDraftPatchInput = z.infer<typeof RsvpDraftPatchSchema>;
-
-export interface RsvpDraftData {
-  updatedAt: string;
-  partyMembers?: Array<{
-    id: string;
-    fullName: string;
-    email?: string;
-    phone?: string;
-    dietaryNotes?: string;
-  }>;
-  events?: Record<string, z.infer<typeof RsvpDraftEventItemSchema>>;
-  address?: z.infer<typeof RsvpDraftAddressSchema>;
-}
 
 export function extractRsvpDraft(extraFields: unknown): RsvpDraftData | null {
   if (!extraFields || typeof extraFields !== 'object' || Array.isArray(extraFields)) {
@@ -334,24 +306,6 @@ export function applyRsvpDraftPatch(
   };
   baseExtra.rsvpDraft = nextDraft;
   return { nextExtraFields: baseExtra, draft: nextDraft };
-}
-
-export function filterActiveCustomAnswers(
-  rawAnswers: unknown,
-  activeQuestions?: ReadonlyArray<Pick<CustomRsvpQuestionDTO, 'id'>> | null
-): Record<string, string> {
-  const normalized = normalizeCustomAnswers(rawAnswers);
-  if (!Array.isArray(activeQuestions)) {
-    return normalized;
-  }
-  const activeIds = new Set(activeQuestions.map((q) => q.id.trim()).filter(Boolean));
-  const filtered: Record<string, string> = {};
-  for (const [qId, answer] of Object.entries(normalized)) {
-    if (activeIds.has(qId)) {
-      filtered[qId] = answer;
-    }
-  }
-  return filtered;
 }
 
 export interface PruneSubEventRsvpOptions {

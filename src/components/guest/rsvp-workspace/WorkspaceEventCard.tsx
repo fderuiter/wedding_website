@@ -20,7 +20,7 @@ import { joinEventLocations, resolveDirectionsUrl } from '@/utils/maps';
 import {
   MAX_RSVP_PLUS_ONE_COUNT,
   isPlaceholderPlusOneName,
-} from '@/utils/rsvpPrompts';
+} from '@/utils/rsvpPromptsRuntime';
 import {
   LEGACY_ATTENDANCE_OPTIONS,
   RELATIONAL_ATTENDANCE_OPTIONS,

@@ -11,7 +11,7 @@ import {
   normalizeCustomAnswers,
   normalizePlusOneNames,
   type RsvpDraftData,
-} from '@/utils/rsvpPrompts';
+} from '@/utils/rsvpPromptsRuntime';
 import type {
   MealOptionDTO,
   CustomRsvpQuestionDTO,

@@ -29,7 +29,51 @@ import {
 } from '@/lib/theme/scene3d';
 import { parseRecoveryIdentifier } from '@/utils/guestSignInRecovery';
 import { sanitizeUrl } from '@/utils/urlSafety';
-import { sanitizeUrl as sanitizeUrlFromPrimitives } from '@/utils/validationPrimitives';
+import {
+  GUEST_PHOTO_ACCEPTED_TYPES,
+  GUEST_PHOTO_ALLOWED_EXTENSIONS,
+  HEIC_EXTENSIONS,
+  MAX_GUEST_PHOTO_SIZE,
+  getFileExtension,
+  isHeicExtension,
+} from '@/utils/guestPhotoValidation';
+import {
+  validateOptionalContactEmail,
+  validateOptionalContactPhone,
+} from '@/utils/contactValidation';
+import {
+  GUEST_PHOTO_ACCEPTED_TYPES as GUEST_PHOTO_ACCEPTED_TYPES_FROM_PRIMITIVES,
+  GUEST_PHOTO_ALLOWED_EXTENSIONS as GUEST_PHOTO_ALLOWED_EXTENSIONS_FROM_PRIMITIVES,
+  HEIC_EXTENSIONS as HEIC_EXTENSIONS_FROM_PRIMITIVES,
+  MAX_GUEST_PHOTO_SIZE as MAX_GUEST_PHOTO_SIZE_FROM_PRIMITIVES,
+  getFileExtension as getFileExtensionFromPrimitives,
+  isHeicExtension as isHeicExtensionFromPrimitives,
+  optionalMemberPhoneField,
+  optionalNullableEmailField,
+  sanitizeUrl as sanitizeUrlFromPrimitives,
+  validateOptionalContactEmail as validateOptionalContactEmailFromPrimitives,
+  validateOptionalContactPhone as validateOptionalContactPhoneFromPrimitives,
+} from '@/utils/validationPrimitives';
+import {
+  MAX_RSVP_PLUS_ONE_COUNT,
+  filterActiveCustomAnswers,
+  isPlaceholderPlusOneName,
+  normalizeCustomAnswers,
+  normalizeCustomQuestions,
+  normalizeMealOptions,
+  normalizeMealSelections,
+  normalizePlusOneNames,
+} from '@/utils/rsvpPromptsRuntime';
+import {
+  MAX_RSVP_PLUS_ONE_COUNT as MAX_RSVP_PLUS_ONE_COUNT_FROM_PROMPTS,
+  filterActiveCustomAnswers as filterActiveCustomAnswersFromPrompts,
+  isPlaceholderPlusOneName as isPlaceholderPlusOneNameFromPrompts,
+  normalizeCustomAnswers as normalizeCustomAnswersFromPrompts,
+  normalizeCustomQuestions as normalizeCustomQuestionsFromPrompts,
+  normalizeMealOptions as normalizeMealOptionsFromPrompts,
+  normalizeMealSelections as normalizeMealSelectionsFromPrompts,
+  normalizePlusOneNames as normalizePlusOneNamesFromPrompts,
+} from '@/utils/rsvpPrompts';
 import { deriveBrandMonogram } from '@/features/content/brandMonogram';
 import { deriveBrandMonogram as deriveBrandMonogramFromBarrel } from '@/features/content';
 
@@ -73,12 +117,34 @@ function zodNormalizeScene3dConfig(input: unknown) {
 
 describe('Root-layout pure runtime guards parity with authoritative Zod schemas', () => {
   describe('re-export identity', () => {
-    it('re-exports identical function references from legacy barrels and schema modules', () => {
+    it('re-exports identical function and constant references from legacy barrels and schema modules', () => {
       expect(sanitizeUrlFromPrimitives).toBe(sanitizeUrl);
       expect(deriveBrandMonogramFromBarrel).toBe(deriveBrandMonogram);
       expect(resolveModuleConfigFromModules).toBe(resolveModuleConfig);
       expect(isFeatureEnabledFromModules).toBe(isFeatureEnabled);
       expect(normalizeScene3dConfigFromScene3d).toBe(normalizeScene3dConfig);
+
+      // RSVP runtime helpers and constants re-exported from src/utils/rsvpPrompts.ts
+      expect(MAX_RSVP_PLUS_ONE_COUNT_FROM_PROMPTS).toBe(MAX_RSVP_PLUS_ONE_COUNT);
+      expect(isPlaceholderPlusOneNameFromPrompts).toBe(isPlaceholderPlusOneName);
+      expect(normalizeMealOptionsFromPrompts).toBe(normalizeMealOptions);
+      expect(normalizeCustomQuestionsFromPrompts).toBe(normalizeCustomQuestions);
+      expect(normalizeMealSelectionsFromPrompts).toBe(normalizeMealSelections);
+      expect(normalizeCustomAnswersFromPrompts).toBe(normalizeCustomAnswers);
+      expect(normalizePlusOneNamesFromPrompts).toBe(normalizePlusOneNames);
+      expect(filterActiveCustomAnswersFromPrompts).toBe(filterActiveCustomAnswers);
+
+      // Guest photo constants and helpers re-exported from src/utils/validationPrimitives.ts
+      expect(MAX_GUEST_PHOTO_SIZE_FROM_PRIMITIVES).toBe(MAX_GUEST_PHOTO_SIZE);
+      expect(GUEST_PHOTO_ACCEPTED_TYPES_FROM_PRIMITIVES).toBe(GUEST_PHOTO_ACCEPTED_TYPES);
+      expect(GUEST_PHOTO_ALLOWED_EXTENSIONS_FROM_PRIMITIVES).toBe(GUEST_PHOTO_ALLOWED_EXTENSIONS);
+      expect(HEIC_EXTENSIONS_FROM_PRIMITIVES).toBe(HEIC_EXTENSIONS);
+      expect(isHeicExtensionFromPrimitives).toBe(isHeicExtension);
+      expect(getFileExtensionFromPrimitives).toBe(getFileExtension);
+
+      // Contact validators re-exported from src/utils/validationPrimitives.ts
+      expect(validateOptionalContactEmailFromPrimitives).toBe(validateOptionalContactEmail);
+      expect(validateOptionalContactPhoneFromPrimitives).toBe(validateOptionalContactPhone);
     });
   });
 
@@ -344,6 +410,82 @@ describe('Root-layout pure runtime guards parity with authoritative Zod schemas'
       if (result.ok) {
         expect(result.data).toEqual({ kind: 'email', email: normalized });
       }
+    });
+  });
+
+  describe('validateOptionalContactEmail parity with optionalNullableEmailField', () => {
+    const contactEmailCandidates = [
+      '',
+      '   ',
+      '\t\n',
+      'guest@example.com',
+      '  GUEST.Name+tag@sub.example.co.uk  ',
+      "o'reilly_1@example-domain.org",
+      'a@b.co',
+      'üser@example.com',
+      'user@münchen.de',
+      'invalid-at@',
+      '@example.com',
+      'double..dot@example.com',
+      '.leading@example.com',
+      'trailing.@example.com',
+      'spaces in@example.com',
+      'missing-tld@localhost',
+      'single-char-tld@example.c',
+      'user@-bad-host.com',
+      'user@bad_host.com',
+      `${'a'.repeat(245)}@example.com`, // > 254 chars (z.email() has no length cap)
+      `${'a'.repeat(240)}@example.com`,
+    ];
+
+    it.each(contactEmailCandidates)('matches optionalNullableEmailField for %p', (rawEmail) => {
+      const trimmed = rawEmail.trim();
+      let expected: string | null = null;
+      if (trimmed) {
+        const parsed = optionalNullableEmailField.safeParse(trimmed);
+        expected = parsed.success
+          ? null
+          : parsed.error.issues[0]?.message || 'Invalid email address.';
+      }
+
+      expect(validateOptionalContactEmail(rawEmail)).toBe(expected);
+    });
+  });
+
+  describe('validateOptionalContactPhone parity with optionalMemberPhoneField', () => {
+    const contactPhoneCandidates = [
+      '',
+      '   ',
+      '\t\n',
+      '555-123-4567',
+      '  +1 (555) 123-4567  ',
+      '555.123.4567',
+      '555/123-4567',
+      '+44 20 7946 0958',
+      '1234567',
+      '123456789012345', // 15 digits
+      '1234567890123456', // 16 digits (too many)
+      '123456', // 6 digits (too few)
+      '123----', // 7 chars but only 3 digits
+      'abc-def-ghij',
+      '+1 (555) 123-4567 ext. 89',
+      '1'.repeat(31), // > 30 chars
+      `+${'1'.repeat(30)}`, // 31 chars total (> 30)
+      'a'.repeat(35), // > 30 chars with invalid chars (max length error takes precedence)
+      '   ' + '1'.repeat(30) + '   ', // 30 chars after trim (16+ digits -> format error)
+    ];
+
+    it.each(contactPhoneCandidates)('matches optionalMemberPhoneField for %p', (rawPhone) => {
+      const trimmed = rawPhone.trim();
+      let expected: string | null = null;
+      if (trimmed) {
+        const parsed = optionalMemberPhoneField.safeParse(trimmed);
+        expected = parsed.success
+          ? null
+          : parsed.error.issues[0]?.message || 'Invalid phone number format.';
+      }
+
+      expect(validateOptionalContactPhone(rawPhone)).toBe(expected);
     });
   });
 });

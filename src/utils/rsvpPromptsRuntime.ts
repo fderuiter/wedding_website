@@ -1,9 +1,21 @@
 /**
- * Zod-free RSVP prompt normalizers for public client views.
+ * Zod-free RSVP prompt and draft helpers for public client views.
  *
- * Mirrors `MealOptionSchema` and `CustomRsvpQuestionSchema` in
- * `src/utils/rsvpPrompts.ts` without pulling `zod` into public route bundles.
+ * Mirrors `MealOptionSchema`, `CustomRsvpQuestionSchema`, and RSVP draft types
+ * in `src/utils/rsvpPrompts.ts` without pulling `zod` into public route bundles.
  */
+
+export const MAX_RSVP_PLUS_ONE_COUNT = 20;
+
+const PLACEHOLDER_PLUS_ONE_NAME_PATTERN =
+  /^(?:open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i;
+
+export function isPlaceholderPlusOneName(name: string | null | undefined): boolean {
+  if (!name) return true;
+  const trimmed = name.trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_PLUS_ONE_NAME_PATTERN.test(trimmed);
+}
 
 export type MealOptionDTO = {
   id: string;
@@ -19,6 +31,55 @@ export type CustomRsvpQuestionDTO = {
   required: boolean;
   options: string[];
 };
+
+type RsvpDraftMemberItem = {
+  householdMemberId: string;
+  status: 'attending' | 'declined' | 'pending';
+  mealOptionId?: string | null;
+  dietaryNotes?: string | null;
+};
+
+type RsvpDraftEventItem = {
+  status?: 'attending' | 'declined' | 'pending';
+  plusOneCount?: number;
+  dietaryNotes?: string;
+  mealSelections?: string[];
+  customAnswers?: Record<string, string>;
+  plusOneNames?: string[];
+  memberRsvps?: RsvpDraftMemberItem[];
+};
+
+type RsvpDraftPartyMember = {
+  id: string;
+  fullName: string;
+  email?: string;
+  phone?: string;
+  dietaryNotes?: string;
+};
+
+type RsvpDraftAddress = {
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  state?: string;
+  zipCode?: string;
+  country?: string;
+};
+
+export type RsvpDraftPatchInput = {
+  partyMembers?: RsvpDraftPartyMember[];
+  events?: Record<string, RsvpDraftEventItem>;
+  address?: RsvpDraftAddress | null;
+  clear?: boolean;
+  clearWorkspace?: boolean;
+};
+
+export interface RsvpDraftData {
+  updatedAt: string;
+  partyMembers?: RsvpDraftPartyMember[];
+  events?: Record<string, RsvpDraftEventItem>;
+  address?: RsvpDraftAddress;
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -151,4 +212,46 @@ export function normalizeCustomQuestions(raw: unknown): CustomRsvpQuestionDTO[] 
   }
 
   return parsed;
+}
+
+export function normalizeMealSelections(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => (typeof item === 'string' ? item.trim() : ''));
+}
+
+export function normalizeCustomAnswers(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const trimmedKey = key.trim();
+    if (!trimmedKey || typeof val !== 'string') continue;
+    const trimmedVal = val.trim();
+    if (trimmedVal) {
+      out[trimmedKey] = trimmedVal;
+    }
+  }
+  return out;
+}
+
+export function normalizePlusOneNames(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => (typeof item === 'string' ? item.trim() : ''));
+}
+
+export function filterActiveCustomAnswers(
+  rawAnswers: unknown,
+  activeQuestions?: ReadonlyArray<Pick<CustomRsvpQuestionDTO, 'id'>> | null,
+): Record<string, string> {
+  const normalized = normalizeCustomAnswers(rawAnswers);
+  if (!Array.isArray(activeQuestions)) {
+    return normalized;
+  }
+  const activeIds = new Set(activeQuestions.map((q) => q.id.trim()).filter(Boolean));
+  const filtered: Record<string, string> = {};
+  for (const [qId, answer] of Object.entries(normalized)) {
+    if (activeIds.has(qId)) {
+      filtered[qId] = answer;
+    }
+  }
+  return filtered;
 }

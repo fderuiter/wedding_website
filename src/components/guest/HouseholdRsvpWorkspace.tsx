@@ -40,11 +40,11 @@ import {
   isPlaceholderPlusOneName,
   type RsvpDraftData,
   type RsvpDraftPatchInput,
-} from '@/utils/rsvpPrompts';
+} from '@/utils/rsvpPromptsRuntime';
 import {
   validateOptionalContactEmail,
   validateOptionalContactPhone,
-} from '@/utils/validationPrimitives';
+} from '@/utils/contactValidation';
 import {
   buildPartyMemberDrafts,
   cleanPlusOneNamesList,
