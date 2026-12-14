@@ -85,6 +85,99 @@ interface MemberLiveRsvpSummary {
   mealLabel?: string;
 }
 
+interface SubmittedHouseholdMemberRef {
+  draftId: string;
+  displayOrder: number;
+  fullName: string;
+  role: HouseholdMemberRole;
+}
+
+interface SaveRsvpOverridesContext {
+  guestName: string;
+  plusOneFirstName: string | null;
+  plusOneLastName: string | null;
+  persistedMembers?: HouseholdMemberDTO[];
+  submittedMembers?: SubmittedHouseholdMemberRef[];
+}
+
+function isTemporaryMemberId(id: string): boolean {
+  return id.startsWith('new-member-') || id.startsWith('synthetic-');
+}
+
+function normalizeMemberNameForMatch(fullName: string, role: HouseholdMemberRole): string {
+  const trimmed = fullName.trim();
+  if (role === 'PLUS_ONE' && (!trimmed || isPlaceholderPlusOneName(trimmed))) {
+    return OPEN_PLUS_ONE_PLACEHOLDER.toLowerCase();
+  }
+  return trimmed.replace(/\s+/g, ' ').toLowerCase();
+}
+
+function extractPersistedMembers(saveResult: unknown): HouseholdMemberDTO[] | undefined {
+  if (!saveResult || typeof saveResult !== 'object') {
+    return undefined;
+  }
+  const directMembers = (saveResult as { members?: unknown }).members;
+  if (Array.isArray(directMembers)) {
+    return directMembers as HouseholdMemberDTO[];
+  }
+  const nestedData = (saveResult as { data?: unknown }).data;
+  if (nestedData && typeof nestedData === 'object') {
+    const nestedMembers = (nestedData as { members?: unknown }).members;
+    if (Array.isArray(nestedMembers)) {
+      return nestedMembers as HouseholdMemberDTO[];
+    }
+  }
+  return undefined;
+}
+
+function buildTemporaryMemberIdMap(
+  submittedMembers: SubmittedHouseholdMemberRef[],
+  persistedMembers: HouseholdMemberDTO[]
+): Map<string, string> {
+  const idMap = new Map<string, string>();
+  const validPersisted = persistedMembers.filter(
+    (pm) => typeof pm.id === 'string' && pm.id.length > 0 && !isTemporaryMemberId(pm.id)
+  );
+  if (validPersisted.length === 0) {
+    return idMap;
+  }
+
+  const usedPersistedIds = new Set<string>();
+  const persistedIdSet = new Set(validPersisted.map((pm) => pm.id));
+  for (const sm of submittedMembers) {
+    if (!isTemporaryMemberId(sm.draftId) && persistedIdSet.has(sm.draftId)) {
+      usedPersistedIds.add(sm.draftId);
+    }
+  }
+
+  for (const sm of submittedMembers) {
+    if (!isTemporaryMemberId(sm.draftId)) {
+      continue;
+    }
+
+    let matched = validPersisted.find(
+      (pm) => !usedPersistedIds.has(pm.id) && pm.displayOrder === sm.displayOrder
+    );
+
+    if (!matched) {
+      const targetName = normalizeMemberNameForMatch(sm.fullName, sm.role);
+      matched = validPersisted.find(
+        (pm) =>
+          !usedPersistedIds.has(pm.id) &&
+          pm.role === sm.role &&
+          normalizeMemberNameForMatch(pm.fullName, pm.role) === targetName
+      );
+    }
+
+    if (matched) {
+      idMap.set(sm.draftId, matched.id);
+      usedPersistedIds.add(matched.id);
+    }
+  }
+
+  return idMap;
+}
+
 function getInitialExtraFieldsObject(extraFields: unknown): Record<string, unknown> {
   if (!extraFields) return {};
   if (typeof extraFields === 'string') {
@@ -287,11 +380,7 @@ type GuestEditorFormProps =
     rsvpOverrideSlot?: React.ReactNode;
     rsvpDirty?: boolean;
     onValidateRsvpOverrides?: () => string | null;
-    onSaveRsvpOverrides?: (_profileContext?: {
-      guestName: string;
-      plusOneFirstName: string | null;
-      plusOneLastName: string | null;
-    }) => Promise<void>;
+    onSaveRsvpOverrides?: (_profileContext?: SaveRsvpOverridesContext) => Promise<void>;
     onProfileCompanionChange?: (_firstName: string, _lastName: string) => void;
     onMembersDraftChange?: (_members: AdminHouseholdMemberDraft[]) => void;
   });
@@ -303,6 +392,7 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
   const rsvpDirty = isEditMode ? Boolean(props.rsvpDirty) : false;
   const externalMembers = isEditMode ? props.externalMembers : null;
   const memberLiveRsvpSummaries = isEditMode ? props.memberLiveRsvpSummaries : undefined;
+  const onMembersDraftChange = isEditMode ? props.onMembersDraftChange : undefined;
 
   const initialFormState = useMemo(() => createInitialGuestFormState(guest), [guest]);
   const [formState, setFormState] = useState<GuestFormState>(() => initialFormState);
@@ -316,9 +406,14 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
   const [expandedMemberIds, setExpandedMemberIds] = useState<string[]>([]);
   const nextMemberSeqRef = useRef(1);
   const hasUserEditedRosterRef = useRef(false);
+  const onMembersDraftChangeRef = useRef(onMembersDraftChange);
 
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    onMembersDraftChangeRef.current = onMembersDraftChange;
+  }, [onMembersDraftChange]);
 
   useEffect(() => {
     if (!isEditMode || !Array.isArray(externalMembers) || externalMembers.length === 0) {
@@ -330,8 +425,8 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
     const mapped = externalMembers.map(mapMemberDtoToAdminDraft);
     setBaselineMembers(mapped);
     setMembersDraft(mapped);
-    props.onMembersDraftChange?.(mapped);
-  }, [externalMembers, isEditMode, props]);
+    onMembersDraftChangeRef.current?.(mapped);
+  }, [externalMembers, isEditMode]);
 
   const isProfileDirty = isGuestFormDirty(formState, initialFormState);
   const isRosterDirty = !areAdminMemberDraftListsEqual(membersDraft, baselineMembers);
@@ -734,12 +829,23 @@ function GuestEditorFormInner(props: GuestEditorFormProps) {
     setIsSaving(true);
     try {
       if (props.mode === 'edit') {
-        await props.onSave(props.guest.id, payload);
+        const savedGuest = await props.onSave(props.guest.id, payload);
         if (props.rsvpDirty && props.onSaveRsvpOverrides) {
+          const persistedMembers = extractPersistedMembers(savedGuest);
+          const submittedMembers: SubmittedHouseholdMemberRef[] = effectiveDraft.map(
+            (draftMember, idx) => ({
+              draftId: draftMember.id,
+              displayOrder: idx,
+              fullName: normalizedMembers[idx]?.fullName ?? draftMember.fullName,
+              role: normalizedMembers[idx]?.role ?? draftMember.role,
+            })
+          );
           await props.onSaveRsvpOverrides({
             guestName: trimmedName,
             plusOneFirstName: normalizedPlusOneFirstName,
             plusOneLastName: normalizedPlusOneLastName,
+            persistedMembers,
+            submittedMembers,
           });
         }
       } else {
@@ -1897,11 +2003,7 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
     return firstError;
   };
 
-  const handleSaveRsvpOverrides = async (profileContext?: {
-    guestName: string;
-    plusOneFirstName: string | null;
-    plusOneLastName: string | null;
-  }) => {
+  const handleSaveRsvpOverrides = async (profileContext?: SaveRsvpOverridesContext) => {
     if (!rsvpDirty) return;
 
     const profileSlot0 = profileContext
@@ -1918,6 +2020,68 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
         clearAll: true,
       };
     } else if (subEvents.length > 0) {
+      const hasTemporaryMemberRsvps = subEvents.some((se) => {
+        const draft = eventDrafts[se.id];
+        const baseline = initialEventDrafts[se.id];
+        if (!draft || draft.status === 'unresponded') return false;
+        if (areEventDraftsEqual(draft, baseline)) return false;
+        return (
+          Boolean(draft.useMemberRsvps) &&
+          Array.isArray(draft.memberRsvps) &&
+          draft.memberRsvps.some((mr) => isTemporaryMemberId(mr.householdMemberId))
+        );
+      });
+
+      let resolvedPersistedMembers = profileContext?.persistedMembers;
+      if (
+        hasTemporaryMemberRsvps &&
+        (!Array.isArray(resolvedPersistedMembers) || resolvedPersistedMembers.length === 0) &&
+        typeof fetch === 'function'
+      ) {
+        try {
+          const fallbackRes = await fetch(
+            withBasePath(
+              `/api/admin/invitation-codes/rsvps?invitationCodeId=${encodeURIComponent(guest.id)}`
+            )
+          );
+          if (fallbackRes && fallbackRes.ok) {
+            const fallbackJson = await fallbackRes.json().catch(() => null);
+            const fallbackDetail = (fallbackJson?.data ?? fallbackJson) as
+              | AdminInvitationRsvpsDetail
+              | null;
+            if (Array.isArray(fallbackDetail?.members)) {
+              resolvedPersistedMembers = fallbackDetail.members;
+            }
+          }
+        } catch {
+          // Fall back to dropping unresolved temporary IDs below
+        }
+      }
+
+      const submittedMembers: SubmittedHouseholdMemberRef[] =
+        profileContext?.submittedMembers ??
+        membersDraftSnapshot.map((member, idx) => ({
+          draftId: member.id,
+          displayOrder: idx,
+          fullName: member.fullName,
+          role: member.role,
+        }));
+      const tempMemberIdMap = Array.isArray(resolvedPersistedMembers)
+        ? buildTemporaryMemberIdMap(submittedMembers, resolvedPersistedMembers)
+        : new Map<string, string>();
+      const validExistingMemberIds = new Set(
+        membersDraftSnapshot
+          .filter((m) => !isTemporaryMemberId(m.id))
+          .map((m) => m.id)
+      );
+      if (Array.isArray(resolvedPersistedMembers)) {
+        for (const pm of resolvedPersistedMembers) {
+          if (pm.id && !isTemporaryMemberId(pm.id)) {
+            validExistingMemberIds.add(pm.id);
+          }
+        }
+      }
+
       const rsvpsPayload: AdminSubEventRsvpOverrideItemDTO[] = [];
       for (const se of subEvents) {
         const draft = eventDrafts[se.id];
@@ -1931,16 +2095,22 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
         );
 
         if (draft.useMemberRsvps && Array.isArray(draft.memberRsvps) && draft.memberRsvps.length > 0) {
-          const validMemberIds = new Set(
-            membersDraftSnapshot
-              .filter(
-                (m) => !m.id.startsWith('synthetic-') && !m.id.startsWith('new-member-')
-              )
-              .map((m) => m.id)
-          );
-          const persistedMemberRsvps = draft.memberRsvps.filter((mr) =>
-            validMemberIds.has(mr.householdMemberId)
-          );
+          const persistedMemberRsvps = draft.memberRsvps
+            .map((mr) => {
+              const resolvedId = isTemporaryMemberId(mr.householdMemberId)
+                ? tempMemberIdMap.get(mr.householdMemberId)
+                : validExistingMemberIds.has(mr.householdMemberId)
+                  ? mr.householdMemberId
+                  : undefined;
+              if (!resolvedId || isTemporaryMemberId(resolvedId)) {
+                return null;
+              }
+              return {
+                ...mr,
+                householdMemberId: resolvedId,
+              };
+            })
+            .filter((mr): mr is AdminMemberRsvpDraftItem => mr !== null);
           const attendingRows = draft.memberRsvps.filter((mr) => mr.status === 'attending');
           const allDeclined = draft.memberRsvps.every((mr) => mr.status === 'declined');
           const resolvedStatus: 'attending' | 'declined' | 'pending' =
@@ -2313,18 +2483,31 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                           mealOptionId: '',
                                           dietaryNotes: '',
                                         }));
-                                      const nextList = baseList.map((row) =>
-                                        row.householdMemberId === member.id
-                                          ? {
-                                            ...row,
-                                            status: nextMemberStatus,
-                                            mealOptionId:
-                                              nextMemberStatus === 'attending'
-                                                ? row.mealOptionId
-                                                : '',
-                                          }
-                                          : row
+                                      const hasRow = baseList.some(
+                                        (row) => row.householdMemberId === member.id
                                       );
+                                      const nextList = hasRow
+                                        ? baseList.map((row) =>
+                                          row.householdMemberId === member.id
+                                            ? {
+                                              ...row,
+                                              status: nextMemberStatus,
+                                              mealOptionId:
+                                                nextMemberStatus === 'attending'
+                                                  ? row.mealOptionId
+                                                  : '',
+                                            }
+                                            : row
+                                        )
+                                        : [
+                                          ...baseList,
+                                          {
+                                            householdMemberId: member.id,
+                                            status: nextMemberStatus,
+                                            mealOptionId: '',
+                                            dietaryNotes: '',
+                                          },
+                                        ];
                                       return { ...prev, memberRsvps: nextList };
                                     });
                                   }}
@@ -2362,11 +2545,24 @@ const GuestEditorModalBody: React.FC<GuestEditorModalBodyProps> = ({
                                               mealOptionId: '',
                                               dietaryNotes: '',
                                             }));
-                                          const nextList = baseList.map((row) =>
-                                            row.householdMemberId === member.id
-                                              ? { ...row, mealOptionId: nextMeal }
-                                              : row
+                                          const hasRow = baseList.some(
+                                            (row) => row.householdMemberId === member.id
                                           );
+                                          const nextList = hasRow
+                                            ? baseList.map((row) =>
+                                              row.householdMemberId === member.id
+                                                ? { ...row, mealOptionId: nextMeal }
+                                                : row
+                                            )
+                                            : [
+                                              ...baseList,
+                                              {
+                                                householdMemberId: member.id,
+                                                status: mr.status,
+                                                mealOptionId: nextMeal,
+                                                dietaryNotes: '',
+                                              },
+                                            ];
                                           return { ...prev, memberRsvps: nextList };
                                         });
                                       }}

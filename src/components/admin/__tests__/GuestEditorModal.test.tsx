@@ -614,6 +614,418 @@ describe('GuestEditorModal', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('hydrates database-backed members from GET /api/admin/invitation-codes/rsvps without triggering Maximum update depth exceeded', async () => {
+    const originalFetch = global.fetch;
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const dbMembers = [
+      {
+        id: 'member-db-1',
+        invitationCodeId: 'guest-1',
+        fullName: 'Clara Oswald',
+        firstName: 'Clara',
+        lastName: 'Oswald',
+        role: 'PRIMARY' as const,
+        email: 'clara@example.com',
+        phone: null,
+        dietaryNotes: 'Vegetarian',
+        tags: ['VIP'],
+        displayOrder: 0,
+        seatNumber: 3,
+      },
+      {
+        id: 'member-db-2',
+        invitationCodeId: 'guest-1',
+        fullName: 'Danny Pink',
+        firstName: 'Danny',
+        lastName: 'Pink',
+        role: 'PARTNER' as const,
+        email: null,
+        phone: null,
+        dietaryNotes: null,
+        tags: [],
+        displayOrder: 1,
+        seatNumber: 4,
+      },
+    ];
+
+    global.fetch = jest.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/admin/invitation-codes/rsvps') && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                invitationCode: sampleGuest,
+                members: dbMembers,
+                subEvents: [
+                  {
+                    id: 'se-dinner',
+                    title: 'Reception Dinner',
+                    isPrivate: false,
+                    hasAccess: true,
+                    mealOptions: [{ id: 'meal-veg', label: 'Risotto', dietaryTags: [] }],
+                    customQuestions: [],
+                  },
+                ],
+                rsvps: [],
+              },
+            }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: false } as Response);
+    }) as typeof fetch;
+
+    try {
+      render(
+        <GuestEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          guest={sampleGuest}
+          onSave={jest.fn().mockResolvedValue({})}
+        />
+      );
+
+      expect(await screen.findByLabelText('RSVP status for Reception Dinner')).toBeInTheDocument();
+      expect(screen.getByText('Canonical Party Roster (2 Seats)')).toBeInTheDocument();
+      expect(screen.getByText('Clara Oswald')).toBeInTheDocument();
+      expect(screen.getByText('Danny Pink')).toBeInTheDocument();
+
+      const maxDepthErrors = consoleErrorSpy.mock.calls.filter((args) =>
+        args.some((arg) => String(arg).includes('Maximum update depth exceeded'))
+      );
+      expect(maxDepthErrors).toHaveLength(0);
+    } finally {
+      consoleErrorSpy.mockRestore();
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('remaps newly added member IDs to persisted HouseholdMember IDs returned by onSave when saving per-member RSVPs', async () => {
+    const originalFetch = global.fetch;
+    const putPayloads: Array<{
+      rsvps?: Array<{
+        subEventId: string;
+        memberRsvps?: Array<{
+          householdMemberId: string;
+          status: string;
+          mealOptionId: string | null;
+        }>;
+      }>;
+    }> = [];
+    const onRsvpUpdated = jest.fn();
+
+    const initialDbMembers = [
+      {
+        id: 'member-db-primary',
+        invitationCodeId: 'guest-1',
+        fullName: 'Clara Oswald',
+        firstName: 'Clara',
+        lastName: 'Oswald',
+        role: 'PRIMARY' as const,
+        email: 'clara@example.com',
+        phone: null,
+        dietaryNotes: 'Vegetarian',
+        tags: [],
+        displayOrder: 0,
+        seatNumber: 3,
+      },
+    ];
+
+    const savedGuestWithNewMember: InvitationCodeDTO = {
+      ...sampleGuest,
+      plusOneAllocations: 1,
+      plusOneFirstName: 'Rigsy',
+      plusOneLastName: 'Local',
+      members: [
+        initialDbMembers[0],
+        {
+          id: 'member-db-new-2',
+          invitationCodeId: 'guest-1',
+          fullName: 'Rigsy Local',
+          firstName: 'Rigsy',
+          lastName: 'Local',
+          role: 'PARTNER',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+          tags: [],
+          displayOrder: 1,
+          seatNumber: null,
+        },
+      ],
+    };
+
+    const onSave = jest.fn().mockResolvedValue(savedGuestWithNewMember);
+
+    global.fetch = jest.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/admin/invitation-codes/rsvps') && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                invitationCode: {
+                  ...sampleGuest,
+                  plusOneAllocations: 0,
+                  plusOneFirstName: null,
+                  plusOneLastName: null,
+                },
+                members: initialDbMembers,
+                subEvents: [
+                  {
+                    id: 'se-dinner',
+                    title: 'Reception Dinner',
+                    isPrivate: false,
+                    hasAccess: true,
+                    mealOptions: [
+                      { id: 'meal-veg', label: 'Wild Mushroom Risotto', dietaryTags: [] },
+                      { id: 'meal-fish', label: 'Halibut', dietaryTags: [] },
+                    ],
+                    customQuestions: [],
+                  },
+                ],
+                rsvps: [],
+              },
+            }),
+        } as Response);
+      }
+      if (url === '/api/admin/invitation-codes/rsvps' && init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body)));
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: {} }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: false } as Response);
+    }) as typeof fetch;
+
+    try {
+      render(
+        <GuestEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          guest={{
+            ...sampleGuest,
+            plusOneAllocations: 0,
+            plusOneFirstName: null,
+            plusOneLastName: null,
+          }}
+          onSave={onSave}
+          onRsvpUpdated={onRsvpUpdated}
+        />
+      );
+
+      const statusSelect = await screen.findByLabelText('RSVP status for Reception Dinner');
+
+      // Add a new member to the household roster
+      fireEvent.click(screen.getByRole('button', { name: '+ Add Named Guest' }));
+      fireEvent.change(screen.getByLabelText('Member #2 Full Name'), {
+        target: { value: 'Rigsy Local' },
+      });
+
+      // Enable per-member RSVP overrides and set status + meals for both members
+      fireEvent.change(statusSelect, { target: { value: 'attending' } });
+      fireEvent.click(screen.getByTestId('toggle-member-rsvps-se-dinner'));
+
+      fireEvent.change(screen.getByLabelText('Member status for Clara Oswald (Reception Dinner)'), {
+        target: { value: 'attending' },
+      });
+      fireEvent.change(screen.getByLabelText('Member meal for Clara Oswald (Reception Dinner)'), {
+        target: { value: 'meal-veg' },
+      });
+
+      fireEvent.change(screen.getByLabelText('Member status for Rigsy Local (Reception Dinner)'), {
+        target: { value: 'attending' },
+      });
+      fireEvent.change(screen.getByLabelText('Member meal for Rigsy Local (Reception Dinner)'), {
+        target: { value: 'meal-fish' },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+      await waitFor(() => {
+        expect(onSave).toHaveBeenCalledTimes(1);
+        expect(putPayloads).toHaveLength(1);
+        expect(onRsvpUpdated).toHaveBeenCalledTimes(1);
+      });
+
+      const sentMemberRsvps = putPayloads[0].rsvps?.[0]?.memberRsvps ?? [];
+      expect(sentMemberRsvps).toEqual([
+        expect.objectContaining({
+          householdMemberId: 'member-db-primary',
+          status: 'attending',
+          mealOptionId: 'meal-veg',
+        }),
+        expect.objectContaining({
+          householdMemberId: 'member-db-new-2',
+          status: 'attending',
+          mealOptionId: 'meal-fish',
+        }),
+      ]);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
+
+  it('falls back to GET /api/admin/invitation-codes/rsvps once when onSave omits members and drops only unresolved temporary IDs', async () => {
+    const originalFetch = global.fetch;
+    const putPayloads: Array<{
+      rsvps?: Array<{
+        subEventId: string;
+        memberRsvps?: Array<{
+          householdMemberId: string;
+          status: string;
+        }>;
+      }>;
+    }> = [];
+    let getCount = 0;
+
+    const initialDbMembers = [
+      {
+        id: 'member-db-primary',
+        invitationCodeId: 'guest-1',
+        fullName: 'Clara Oswald',
+        firstName: 'Clara',
+        lastName: 'Oswald',
+        role: 'PRIMARY' as const,
+        email: 'clara@example.com',
+        phone: null,
+        dietaryNotes: null,
+        tags: [],
+        displayOrder: 0,
+        seatNumber: null,
+      },
+    ];
+
+    global.fetch = jest.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/admin/invitation-codes/rsvps') && (!init?.method || init.method === 'GET')) {
+        getCount += 1;
+        const membersForCall =
+          getCount === 1
+            ? initialDbMembers
+            : [
+              ...initialDbMembers,
+              {
+                id: 'member-db-fallback-2',
+                invitationCodeId: 'guest-1',
+                fullName: 'Courtney Woods',
+                firstName: 'Courtney',
+                lastName: 'Woods',
+                role: 'PARTNER' as const,
+                email: null,
+                phone: null,
+                dietaryNotes: null,
+                tags: [],
+                displayOrder: 1,
+                seatNumber: null,
+              },
+            ];
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                invitationCode: {
+                  ...sampleGuest,
+                  plusOneAllocations: 0,
+                  plusOneFirstName: null,
+                  plusOneLastName: null,
+                },
+                members: membersForCall,
+                subEvents: [
+                  {
+                    id: 'se-dinner',
+                    title: 'Reception Dinner',
+                    isPrivate: false,
+                    hasAccess: true,
+                    mealOptions: [],
+                    customQuestions: [],
+                  },
+                ],
+                rsvps: [],
+              },
+            }),
+        } as Response);
+      }
+      if (url === '/api/admin/invitation-codes/rsvps' && init?.method === 'PUT') {
+        putPayloads.push(JSON.parse(String(init.body)));
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: {} }),
+        } as Response);
+      }
+      return Promise.resolve({ ok: false } as Response);
+    }) as typeof fetch;
+
+    try {
+      render(
+        <GuestEditorModal
+          isOpen={true}
+          onClose={jest.fn()}
+          guest={{
+            ...sampleGuest,
+            plusOneAllocations: 0,
+            plusOneFirstName: null,
+            plusOneLastName: null,
+          }}
+          onSave={jest.fn().mockResolvedValue(undefined)}
+        />
+      );
+
+      const statusSelect = await screen.findByLabelText('RSVP status for Reception Dinner');
+
+      // Add two new members; fallback GET only returns persisted row for the first one
+      fireEvent.click(screen.getByRole('button', { name: '+ Add Named Guest' }));
+      fireEvent.change(screen.getByLabelText('Member #2 Full Name'), {
+        target: { value: 'Courtney Woods' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '+ Add Named Guest' }));
+      fireEvent.change(screen.getByLabelText('Member #3 Full Name'), {
+        target: { value: 'Unresolved Guest' },
+      });
+
+      fireEvent.change(statusSelect, { target: { value: 'attending' } });
+      fireEvent.click(screen.getByTestId('toggle-member-rsvps-se-dinner'));
+      fireEvent.change(
+        screen.getByLabelText('Member status for Courtney Woods (Reception Dinner)'),
+        { target: { value: 'attending' } }
+      );
+      fireEvent.change(
+        screen.getByLabelText('Member status for Unresolved Guest (Reception Dinner)'),
+        { target: { value: 'attending' } }
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save Guest Changes' }));
+
+      await waitFor(() => {
+        expect(putPayloads).toHaveLength(1);
+      });
+
+      expect(getCount).toBe(2);
+      const sentMemberRsvps = putPayloads[0].rsvps?.[0]?.memberRsvps ?? [];
+      expect(sentMemberRsvps).toEqual([
+        expect.objectContaining({ householdMemberId: 'member-db-primary' }),
+        expect.objectContaining({
+          householdMemberId: 'member-db-fallback-2',
+          status: 'attending',
+        }),
+      ]);
+      expect(
+        sentMemberRsvps.some(
+          (row) =>
+            row.householdMemberId.startsWith('new-member-') ||
+            row.householdMemberId.startsWith('synthetic-')
+        )
+      ).toBe(false);
+    } finally {
+      global.fetch = originalFetch;
+    }
+  });
 });
 
 describe('GuestEditorForm', () => {
