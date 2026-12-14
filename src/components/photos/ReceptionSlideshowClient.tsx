@@ -38,6 +38,14 @@ interface ReceptionSlideshowClientProps {
 
 const getServerFalse = () => false;
 
+interface PhotoFailureCooldown {
+  retryAt: number;
+  failureCount: number;
+}
+
+const PHOTO_ERROR_BACKOFF_MS = [10_000, 30_000, 60_000] as const;
+const RECOVERY_POLL_BACKOFF_MS = [10_000, 20_000, 30_000] as const;
+
 function normalizePhotos(items?: (SlideshowPhoto | string)[]): SlideshowPhoto[] {
   if (!items || items.length === 0) {
     return [];
@@ -118,13 +126,39 @@ export function ReceptionSlideshowClient({
   const isCompactViewport = useCompactSlideshowViewport();
 
   const [photos, setPhotos] = useState<SlideshowPhoto[]>(() => normalizePhotos(initialPhotos));
-  const [failedUrls, setFailedUrls] = useState<Set<string>>(() => new Set());
-  const failedUrlsRef = useRef<Set<string>>(new Set());
+  const [failedCooldowns, setFailedCooldowns] = useState<Map<string, PhotoFailureCooldown>>(
+    () => new Map()
+  );
+  const failedCooldownsRef = useRef<Map<string, PhotoFailureCooldown>>(new Map());
+  const [cooldownNow, setCooldownNow] = useState<number>(0);
+  const [hasPollingError, setHasPollingError] = useState<boolean>(false);
+  const [retryAttempt, setRetryAttempt] = useState<number>(0);
+  const [recoveryCycle, setRecoveryCycle] = useState<number>(0);
+  const recoveryAttemptRef = useRef<number>(0);
+  const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [currentIndex, setCurrentIndex] = useState(0);
   const currentIndexRef = useRef(0);
   useEffect(() => {
     currentIndexRef.current = currentIndex;
   }, [currentIndex]);
+
+  const playablePhotos = useMemo(() => {
+    if (failedCooldowns.size === 0) {
+      return photos;
+    }
+    return photos.filter((photo) => {
+      const cooldown = failedCooldowns.get(photo.url);
+      return !cooldown || cooldown.retryAt <= cooldownNow;
+    });
+  }, [photos, failedCooldowns, cooldownNow]);
+
+  const playableCount = playablePhotos.length;
+  const isNetworkErrorState =
+    playableCount === 0 && (failedCooldowns.size > 0 || hasPollingError);
+  const isNetworkErrorStateRef = useRef<boolean>(false);
+  useEffect(() => {
+    isNetworkErrorStateRef.current = isNetworkErrorState;
+  }, [isNetworkErrorState]);
 
   const [playbackOverride, setPlaybackOverride] = useState<boolean | null>(null);
   const [prevReducedMotion, setPrevReducedMotion] = useState(prefersReducedMotion);
@@ -293,16 +327,49 @@ export function ReceptionSlideshowClient({
     return false;
   }, []);
 
-  // Handle broken image URLs by skipping immediately and clearing to empty state if all fail
-  const handlePhotoError = useCallback((failedUrl: string) => {
-    failedUrlsRef.current.add(failedUrl);
-    setFailedUrls((prev) => {
-      const next = new Set(prev);
-      next.add(failedUrl);
-      return next;
-    });
+  const clearRecoveryTimer = useCallback(() => {
+    if (recoveryTimerRef.current !== null) {
+      clearTimeout(recoveryTimerRef.current);
+      recoveryTimerRef.current = null;
+    }
+  }, []);
 
-    setPhotos((currentList) => currentList.filter((p) => p.url !== failedUrl));
+  const clearCooldowns = useCallback(() => {
+    if (failedCooldownsRef.current.size > 0) {
+      const empty = new Map<string, PhotoFailureCooldown>();
+      failedCooldownsRef.current = empty;
+      setFailedCooldowns(empty);
+    }
+    setCooldownNow(Date.now());
+  }, []);
+
+  // Record bounded exponential backoff (10s, 30s, capped at 60s) on image error without permanently deleting the photo
+  const handlePhotoError = useCallback((failedUrl: string) => {
+    const now = Date.now();
+    const prevEntry = failedCooldownsRef.current.get(failedUrl);
+    const failureCount = (prevEntry?.failureCount ?? 0) + 1;
+    const backoffMs =
+      PHOTO_ERROR_BACKOFF_MS[Math.min(failureCount - 1, PHOTO_ERROR_BACKOFF_MS.length - 1)]!;
+    const nextMap = new Map(failedCooldownsRef.current);
+    nextMap.set(failedUrl, {
+      retryAt: now + backoffMs,
+      failureCount,
+    });
+    failedCooldownsRef.current = nextMap;
+    setCooldownNow(now);
+    setFailedCooldowns(nextMap);
+  }, []);
+
+  // Clear per-URL cooldown and reset recovery error state when an image loads successfully
+  const handlePhotoLoad = useCallback((loadedUrl: string) => {
+    if (failedCooldownsRef.current.has(loadedUrl)) {
+      const nextMap = new Map(failedCooldownsRef.current);
+      nextMap.delete(loadedUrl);
+      failedCooldownsRef.current = nextMap;
+      setFailedCooldowns(nextMap);
+    }
+    recoveryAttemptRef.current = 0;
+    setHasPollingError(false);
   }, []);
 
   // Activity detection for auto-hiding controls & cursor
@@ -412,27 +479,21 @@ export function ReceptionSlideshowClient({
 
   // Slideshow navigation handlers
   const goToNext = useCallback(() => {
-    setPhotos((currentList) => {
-      if (currentList.length > 0) {
-        setCurrentIndex((prev) => ((prev % currentList.length) + 1) % currentList.length);
-      }
-      return currentList;
-    });
-  }, []);
+    if (playableCount > 0) {
+      setCurrentIndex((prev) => ((prev % playableCount) + 1) % playableCount);
+    }
+  }, [playableCount]);
 
   const goToPrev = useCallback(() => {
-    setPhotos((currentList) => {
-      if (currentList.length > 0) {
-        setCurrentIndex((prev) => ((prev % currentList.length) - 1 + currentList.length) % currentList.length);
-      }
-      return currentList;
-    });
-  }, []);
+    if (playableCount > 0) {
+      setCurrentIndex((prev) => ((prev % playableCount) - 1 + playableCount) % playableCount);
+    }
+  }, [playableCount]);
 
   // Automatic cycling timer based on duration (pauses when controls are focused or hovered)
   const shouldAutoAdvance = isPlaying && !isControlsFocused && !isControlsHovered;
   useEffect(() => {
-    if (!shouldAutoAdvance || photos.length <= 1) return;
+    if (!shouldAutoAdvance || playableCount <= 1) return;
 
     const intervalMs = duration * 1000;
     const intervalTimer = setInterval(() => {
@@ -440,24 +501,50 @@ export function ReceptionSlideshowClient({
     }, intervalMs);
 
     return () => clearInterval(intervalTimer);
-  }, [shouldAutoAdvance, duration, photos.length, goToNext]);
+  }, [shouldAutoAdvance, duration, playableCount, goToNext]);
+
+  // Re-enable URLs whose individual cooldown has expired while other playable photos are cycling
+  useEffect(() => {
+    if (failedCooldowns.size === 0 || isNetworkErrorState) {
+      return;
+    }
+
+    let earliestFutureRetryAt = Infinity;
+    for (const entry of failedCooldowns.values()) {
+      if (entry.retryAt > cooldownNow && entry.retryAt < earliestFutureRetryAt) {
+        earliestFutureRetryAt = entry.retryAt;
+      }
+    }
+
+    if (!Number.isFinite(earliestFutureRetryAt)) {
+      return;
+    }
+
+    const delayMs = Math.max(0, earliestFutureRetryAt - Date.now());
+    const timer = setTimeout(() => {
+      setCooldownNow(Date.now());
+    }, delayMs);
+
+    return () => clearTimeout(timer);
+  }, [failedCooldowns, cooldownNow, isNetworkErrorState]);
 
   const lastEtagRef = useRef<string | null>(null);
   const isPollingRef = useRef<boolean>(false);
 
   // Periodic polling for approved public photos (every 30 seconds while visible, even when visual cycling is paused)
-  const pollPublicPhotos = useCallback(async () => {
+  const pollPublicPhotos = useCallback(async (options?: { forceFullSync?: boolean }) => {
     if (isPollingRef.current) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       return;
     }
 
+    const forceFullSync = Boolean(options?.forceFullSync);
     isPollingRef.current = true;
     try {
-      const cursor = latestTimestampRef.current;
+      const cursor = forceFullSync ? null : latestTimestampRef.current;
       const endpoint = cursor ? `/api/photos?since=${encodeURIComponent(cursor)}` : '/api/photos';
       const targetUrl = withBasePath(endpoint);
-      const etag = cursor ? lastEtagRef.current : null;
+      const etag = !forceFullSync && cursor ? lastEtagRef.current : null;
       const response = etag
         ? await fetch(targetUrl, { headers: { 'If-None-Match': etag } })
         : await fetch(targetUrl);
@@ -466,9 +553,14 @@ export function ReceptionSlideshowClient({
         if (responseEtag) {
           lastEtagRef.current = responseEtag;
         }
+        setHasPollingError(false);
         return;
       }
-      if (!response.ok) return;
+      if (!response.ok) {
+        setHasPollingError(true);
+        return;
+      }
+      setHasPollingError(false);
       if (responseEtag) {
         lastEtagRef.current = responseEtag;
       }
@@ -612,7 +704,7 @@ export function ReceptionSlideshowClient({
           const incomingByUrl = new Map<string, SlideshowPhoto>();
 
           for (const raw of polledPhotos) {
-            if (!raw?.url || failedUrls.has(raw.url) || failedUrlsRef.current.has(raw.url)) {
+            if (!raw?.url) {
               continue;
             }
             if (activeIdSet !== null && raw.id && !activeIdSet.has(raw.id)) {
@@ -653,31 +745,36 @@ export function ReceptionSlideshowClient({
                 p?.url &&
                 (!activeIdSet || !p.id || activeIdSet.has(p.id)) &&
                 (!p.id || !existingIds.has(p.id)) &&
-                !existingUrls.has(p.url) &&
-                !failedUrls.has(p.url) &&
-                !failedUrlsRef.current.has(p.url)
+                !existingUrls.has(p.url)
             )
             .map(mapPolledSlide);
 
           if (didEvict || didUpdateExisting || newPhotos.length > 0) {
+            const now = Date.now();
+            const isPlayableAt = (url: string) => {
+              const cooldown = failedCooldownsRef.current.get(url);
+              return !cooldown || cooldown.retryAt <= now;
+            };
+            const prevPlayable = prev.filter((slide) => isPlayableAt(slide.url));
             const activeSlide =
-              prev.length > 0
-                ? prev[currentIndexRef.current % prev.length] ?? prev[0]
+              prevPlayable.length > 0
+                ? prevPlayable[currentIndexRef.current % prevPlayable.length] ?? prevPlayable[0]
                 : undefined;
             const nextList = sortSlidesByCreatedAtDesc([...refreshedPrev, ...newPhotos]);
+            const nextPlayable = nextList.filter((slide) => isPlayableAt(slide.url));
             setCurrentIndex((prevIdx) => {
-              if (nextList.length === 0) {
+              if (nextPlayable.length === 0) {
                 return 0;
               }
               if (activeSlide) {
                 const anchoredIndex = activeSlide.id
-                  ? nextList.findIndex((slide) => slide.id === activeSlide.id)
-                  : nextList.findIndex((slide) => slide.url === activeSlide.url);
+                  ? nextPlayable.findIndex((slide) => slide.id === activeSlide.id)
+                  : nextPlayable.findIndex((slide) => slide.url === activeSlide.url);
                 if (anchoredIndex >= 0) {
                   return anchoredIndex;
                 }
               }
-              return Math.min(prevIdx, nextList.length - 1);
+              return Math.min(prevIdx, nextPlayable.length - 1);
             });
             return nextList;
           }
@@ -686,6 +783,7 @@ export function ReceptionSlideshowClient({
       }
     } catch (err) {
       // Network disconnection or failure handled gracefully without crashing
+      setHasPollingError(true);
       console.warn('Unable to fetch latest photos from API, continuing with cached photos:', err);
     } finally {
       isPollingRef.current = false;
@@ -693,11 +791,71 @@ export function ReceptionSlideshowClient({
   }, [
     activeUploadUrl,
     configuredUploadUrl,
-    failedUrls,
     propQrSourceKey,
     propTokenVersion,
     uploadUrl,
   ]);
+
+  const triggerRecoverySync = useCallback(
+    async (options?: { resetBackoff?: boolean }) => {
+      clearRecoveryTimer();
+      if (options?.resetBackoff) {
+        recoveryAttemptRef.current = 0;
+      }
+      clearCooldowns();
+      setRetryAttempt((prev) => prev + 1);
+      await pollPublicPhotos({ forceFullSync: true });
+      if (isNetworkErrorStateRef.current) {
+        setRecoveryCycle((prev) => prev + 1);
+      }
+    },
+    [clearCooldowns, clearRecoveryTimer, pollPublicPhotos]
+  );
+
+  const handleManualRetry = useCallback(() => {
+    void triggerRecoverySync({ resetBackoff: true });
+  }, [triggerRecoverySync]);
+
+  // Schedule a single bounded recovery backoff timer (10s, 20s, 30s) when zero playable photos remain
+  useEffect(() => {
+    clearRecoveryTimer();
+    if (!isNetworkErrorState) {
+      return;
+    }
+
+    const delayMs =
+      RECOVERY_POLL_BACKOFF_MS[
+        Math.min(recoveryAttemptRef.current, RECOVERY_POLL_BACKOFF_MS.length - 1)
+      ]!;
+
+    recoveryTimerRef.current = setTimeout(() => {
+      recoveryTimerRef.current = null;
+      recoveryAttemptRef.current += 1;
+      void triggerRecoverySync();
+    }, delayMs);
+
+    return () => {
+      clearRecoveryTimer();
+    };
+  }, [isNetworkErrorState, recoveryCycle, clearRecoveryTimer, triggerRecoverySync]);
+
+  // Recover immediately when browser connectivity returns
+  useEffect(() => {
+    const handleOnline = () => {
+      const needsImageRetry =
+        failedCooldownsRef.current.size > 0 || isNetworkErrorStateRef.current;
+      clearRecoveryTimer();
+      recoveryAttemptRef.current = 0;
+      clearCooldowns();
+      if (needsImageRetry) {
+        setRetryAttempt((prev) => prev + 1);
+      }
+      void pollPublicPhotos({ forceFullSync: true });
+    };
+
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [clearCooldowns, clearRecoveryTimer, pollPublicPhotos]);
 
   useEffect(() => {
     // 30 seconds background polling while visible to conserve server resources
@@ -711,6 +869,9 @@ export function ReceptionSlideshowClient({
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
           return;
         }
+        if (isNetworkErrorStateRef.current) {
+          return;
+        }
         void pollPublicPhotos();
       }, 30000);
     };
@@ -719,7 +880,7 @@ export function ReceptionSlideshowClient({
       if (typeof document === 'undefined' || document.visibilityState !== 'visible') {
         return;
       }
-      void pollPublicPhotos();
+      void pollPublicPhotos({ forceFullSync: isNetworkErrorStateRef.current });
       resetPollInterval();
     };
 
@@ -863,8 +1024,8 @@ export function ReceptionSlideshowClient({
     togglePlayback,
   ]);
 
-  const safeIndex = photos.length > 0 ? currentIndex % photos.length : 0;
-  const activePhoto = photos.length > 0 ? (photos[safeIndex] || photos[0]) : null;
+  const safeIndex = playableCount > 0 ? currentIndex % playableCount : 0;
+  const activePhoto = playableCount > 0 ? (playablePhotos[safeIndex] || playablePhotos[0]) : null;
   const activeHeadline =
     activePhoto?.caption ||
     activePhoto?.title ||
@@ -910,8 +1071,11 @@ export function ReceptionSlideshowClient({
           aria-atomic="true"
           data-testid="slideshow-live-region"
         >
-          Photo {photos.length > 0 ? safeIndex + 1 : 0} of {photos.length}: {activeHeadline || 'Wedding Photo'}
-          {activeAttribution ? ` (${activeAttribution})` : ''}
+          {activePhoto
+            ? `Photo ${safeIndex + 1} of ${playableCount}: ${activeHeadline || 'Wedding Photo'}${activeAttribution ? ` (${activeAttribution})` : ''}`
+            : isNetworkErrorState
+              ? 'Connection interrupted. Photos will resume automatically when the connection returns.'
+              : 'Photo 0 of 0: Wedding Photo'}
         </div>
 
         {/* Top Header Information Overlay */}
@@ -950,9 +1114,9 @@ export function ReceptionSlideshowClient({
           </div>
 
           <div className="shrink-0 flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-xs font-medium text-stone-200 tabular-nums">
-            <span>{photos.length > 0 ? safeIndex + 1 : 0}</span>
+            <span>{playableCount > 0 ? safeIndex + 1 : 0}</span>
             <span className="text-stone-300">/</span>
-            <span>{photos.length}</span>
+            <span>{playableCount}</span>
           </div>
         </div>
 
@@ -964,11 +1128,12 @@ export function ReceptionSlideshowClient({
           {activePhoto ? (
             <div className="relative max-w-full max-h-full min-h-0 flex flex-col items-center justify-center">
               <img
-                key={activePhoto.url}
+                key={`${activePhoto.url}::${retryAttempt}`}
                 src={withBasePath(activePhoto.url)}
                 alt={activePhoto.altText || activePhoto.title || `Reception photo ${safeIndex + 1}`}
                 className="max-h-[calc(100vh-11rem)] md:max-h-[72vh] max-w-[90vw] object-contain rounded-2xl shadow-2xl transition-opacity duration-700 ease-in-out motion-reduce:transition-none"
                 data-testid="slideshow-image"
+                onLoad={() => handlePhotoLoad(activePhoto.url)}
                 onError={() => handlePhotoError(activePhoto.url)}
               />
               {activeHeadline && (
@@ -989,6 +1154,60 @@ export function ReceptionSlideshowClient({
                   )}
                 </div>
               )}
+            </div>
+          ) : isNetworkErrorState ? (
+            <div
+              role="status"
+              data-testid="slideshow-network-error"
+              className="w-full max-w-md rounded-2xl border border-white/15 bg-stone-900/80 backdrop-blur-xl px-6 py-8 sm:px-10 sm:py-10 flex flex-col items-center text-center shadow-2xl"
+            >
+              <div
+                className="w-14 h-14 rounded-full bg-stone-800/80 border border-white/10 flex items-center justify-center mb-5"
+                aria-hidden="true"
+              >
+                <svg
+                  className="w-6 h-6 text-stone-300"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={1.75}
+                    d="M3 3l18 18M8.53 8.53A6 6 0 0112 7.5c1.73 0 3.3.73 4.4 1.9M5.11 5.11A10.94 10.94 0 0112 3c3.04 0 5.79 1.23 7.78 3.22M1.42 9A15.91 15.91 0 015.1 6.1M16.72 11.06c.48.3.93.66 1.33 1.07M8.53 16.11a6 6 0 016.95 0M12 20h.01"
+                  />
+                </svg>
+              </div>
+              <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-white mb-2.5">
+                Connection interrupted
+              </h2>
+              <p className="text-xs sm:text-sm text-stone-300 max-w-xs mb-7">
+                Photos will resume automatically when the connection returns.
+              </p>
+              <button
+                type="button"
+                onClick={handleManualRetry}
+                data-testid="slideshow-retry-btn"
+                className="cursor-pointer inline-flex items-center justify-center gap-2 px-6 py-2.5 rounded-full bg-white text-stone-900 text-sm font-medium hover:bg-stone-200 active:scale-95 transition focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-stone-900 focus:ring-white shadow-md"
+              >
+                <svg
+                  className="w-4 h-4 shrink-0"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                  />
+                </svg>
+                <span>Retry now</span>
+              </button>
             </div>
           ) : (
             <div
