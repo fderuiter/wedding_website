@@ -300,6 +300,7 @@ import {
   BroadcastTargetFilters,
   BroadcastHistoryItem,
   BroadcastHistoryQueryOptions,
+  BroadcastDetailQueryOptions,
   BroadcastRetrySummary,
   DispatchResult,
   BroadcastChannel,
@@ -1919,21 +1920,101 @@ export class BroadcastService {
   }
 
   /**
-   * Retrieves a single broadcast message with its full body and ordered recipient delivery logs.
+   * Retrieves a single broadcast message with its full body and a paginated,
+   * projected slice of ordered recipient delivery logs.
    */
-  static async getBroadcastById(id: string): Promise<BroadcastHistoryItem | null> {
-    return prisma.broadcastMessage.findUnique({
+  static async getBroadcastById(
+    id: string,
+    options: BroadcastDetailQueryOptions = {}
+  ): Promise<BroadcastHistoryItem | null> {
+    const rawLimit = options.limit ?? 50;
+    const take = Math.min(Math.max(1, Math.trunc(rawLimit)), 100);
+    const rawPage = options.page ?? 1;
+    const page = Math.max(1, Math.trunc(rawPage));
+    const skip = (page - 1) * take;
+    const statusFilter = options.status;
+
+    const broadcast = (await prisma.broadcastMessage.findUnique({
       where: { id },
       include: {
         recipients: {
+          ...(statusFilter ? { where: { status: statusFilter } } : {}),
+          select: {
+            id: true,
+            guestName: true,
+            destination: true,
+            status: true,
+            error: true,
+          },
           orderBy: [
             { status: 'asc' },
             { guestName: 'asc' },
             { createdAt: 'asc' },
           ],
+          take,
+          skip,
         },
       },
-    }) as any;
+    })) as unknown as BroadcastHistoryItem | null;
+
+    if (!broadcast) {
+      return null;
+    }
+
+    const recipients = Array.isArray(broadcast.recipients) ? broadcast.recipients : [];
+    let viewedCount = 0;
+    let pendingCount = 0;
+    let totalForPagination = statusFilter
+      ? recipients.length
+      : Math.max(0, broadcast.totalRecipients ?? recipients.length);
+    let hasGroupedCounts = false;
+
+    if (typeof (prisma.broadcastRecipient as { groupBy?: unknown })?.groupBy === 'function') {
+      const grouped = await prisma.broadcastRecipient.groupBy({
+        by: ['status'],
+        where: { broadcastId: id },
+        _count: { _all: true },
+      });
+
+      if (Array.isArray(grouped)) {
+        hasGroupedCounts = true;
+        let allTotal = 0;
+        let filteredTotal = 0;
+        for (const entry of grouped) {
+          const count = entry._count?._all ?? 0;
+          allTotal += count;
+          if (entry.status === 'VIEWED') {
+            viewedCount += count;
+          } else if (entry.status === 'PENDING') {
+            pendingCount += count;
+          }
+          if (statusFilter && entry.status === statusFilter) {
+            filteredTotal += count;
+          }
+        }
+        totalForPagination = statusFilter ? filteredTotal : allTotal;
+      }
+    }
+
+    if (!hasGroupedCounts) {
+      viewedCount = recipients.filter((r) => r.status === 'VIEWED').length;
+      pendingCount = recipients.filter((r) => r.status === 'PENDING').length;
+    }
+
+    const totalPages = totalForPagination > 0 ? Math.ceil(totalForPagination / take) : 0;
+
+    return {
+      ...broadcast,
+      recipients,
+      viewedCount,
+      pendingCount,
+      recipientsPagination: {
+        page,
+        limit: take,
+        total: totalForPagination,
+        totalPages,
+      },
+    };
   }
 
   /**

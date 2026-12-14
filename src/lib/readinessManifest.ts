@@ -107,4 +107,5 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261210000100_add_household_member_table_id_index',
   '20261210000200_add_content_node_public_photos_updated_at_idx',
   '20261212000000_add_invitation_code_extra_fields_index',
+  '20261213000000_add_broadcast_recipient_status_guest_name_created_at_index',
 ] as const;

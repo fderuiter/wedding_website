@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import type { BroadcastHistoryItem } from '@/features/broadcast';
@@ -363,7 +363,7 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
           },
         ]);
       }
-      if (url === '/api/admin/broadcast/bc-lazy-1') {
+      if (url === '/api/admin/broadcast/bc-lazy-1?page=1&limit=50') {
         detailFetchCount += 1;
         if (detailFetchCount === 1) {
           return initialDetailPromise;
@@ -410,12 +410,12 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
       const failedCountBadge = screen.getByText('(1 failed)');
       expect(failedCountBadge).toHaveClass('text-red-700');
       expect(failedCountBadge).toHaveClass('dark:text-red-300');
-      expect(mockGet).not.toHaveBeenCalledWith('/api/admin/broadcast/bc-lazy-1');
+      expect(mockGet).not.toHaveBeenCalledWith('/api/admin/broadcast/bc-lazy-1?page=1&limit=50');
 
       fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 
       expect(screen.getByText('Loading recipient delivery statuses...')).toBeInTheDocument();
-      expect(mockGet).toHaveBeenCalledWith('/api/admin/broadcast/bc-lazy-1');
+      expect(mockGet).toHaveBeenCalledWith('/api/admin/broadcast/bc-lazy-1?page=1&limit=50');
 
       resolveDetail({
         id: 'bc-lazy-1',
@@ -546,7 +546,7 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
     }));
 
     mockGet.mockImplementation((url: string) => {
-      if (url === '/api/admin/broadcast/bc-interrupted') {
+      if (url === '/api/admin/broadcast/bc-interrupted?page=1&limit=50') {
         return Promise.resolve(interruptedBroadcast);
       }
       return Promise.resolve([]);
@@ -682,6 +682,170 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
         cancelScheduledBroadcast: mockCancelScheduledBroadcast,
         cancelling: false,
       }));
+    }
+  });
+
+  it('paginates modal recipients with Previous/Next controls, preserves cross-page counts, and clamps page when totalPages shrinks', async () => {
+    window.history.pushState({}, '', '/admin/dashboard/history?tab=broadcasts');
+
+    const largeBroadcastSummary = {
+      id: 'bc-paged-1',
+      channel: 'EMAIL' as const,
+      subject: 'Shuttle Buses',
+      body: 'Shuttle departs at 4:00 PM',
+      sentCount: 95,
+      viewedCount: 40,
+      totalRecipients: 100,
+      failedCount: 3,
+      status: 'PARTIALLY_SENT' as const,
+      createdAt: '2026-06-05T15:00:00.000Z',
+    };
+
+    mockUseAdminBroadcast.mockImplementation(() => ({
+      history: [largeBroadcastSummary],
+      loadingHistory: false,
+      retryBroadcast: mockRetryBroadcast,
+      retrying: false,
+      cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+      cancelling: false,
+    }));
+
+    let shrinkAfterRetry = false;
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/versions')) {
+        return Promise.resolve([]);
+      }
+      if (url === '/api/admin/broadcast/bc-paged-1?page=1&limit=50') {
+        return Promise.resolve({
+          ...largeBroadcastSummary,
+          viewedCount: 40,
+          pendingCount: 2,
+          failedCount: shrinkAfterRetry ? 0 : 3,
+          recipientsPagination: {
+            page: 1,
+            limit: 50,
+            total: shrinkAfterRetry ? 45 : 100,
+            totalPages: shrinkAfterRetry ? 1 : 2,
+          },
+          recipients: [
+            {
+              id: 'rec-p1',
+              guestName: 'Alice PageOne',
+              destination: 'alice@example.com',
+              status: 'SENT',
+              error: null,
+            },
+          ],
+        });
+      }
+      if (url === '/api/admin/broadcast/bc-paged-1?page=2&limit=50') {
+        if (shrinkAfterRetry) {
+          return Promise.resolve({
+            ...largeBroadcastSummary,
+            viewedCount: 40,
+            pendingCount: 0,
+            failedCount: 0,
+            recipientsPagination: {
+              page: 2,
+              limit: 50,
+              total: 45,
+              totalPages: 1,
+            },
+            recipients: [],
+          });
+        }
+        return Promise.resolve({
+          ...largeBroadcastSummary,
+          viewedCount: 40,
+          pendingCount: 2,
+          failedCount: 3,
+          recipientsPagination: {
+            page: 2,
+            limit: 50,
+            total: 100,
+            totalPages: 2,
+          },
+          recipients: [
+            {
+              id: 'rec-p2',
+              guestName: 'Zoe PageTwo',
+              destination: 'zoe@example.com',
+              status: 'SENT',
+              error: null,
+            },
+          ],
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    try {
+      const { container } = render(<HistoryTimelinePage />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Shuttle Buses')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice PageOne')).toBeInTheDocument();
+      });
+
+      // Cross-page counts use server-supplied viewedCount (40) and failedCount+pendingCount (3+2=5)
+      // even though page 1 only rendered a single SENT row.
+      expect(screen.getByText((_, el) => el?.textContent === 'Viewed Count: 40')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Retry Undelivered (5)' })).toBeInTheDocument();
+
+      const paginationControls = screen.getByTestId('recipient-pagination-controls');
+      expect(paginationControls).toHaveTextContent('Page 1 of 2 (100 recipients)');
+      expect(within(paginationControls).getByRole('button', { name: 'Previous' })).toBeDisabled();
+      const nextButton = within(paginationControls).getByRole('button', { name: 'Next' });
+      expect(nextButton).toBeEnabled();
+
+      fireEvent.click(nextButton);
+
+      await waitFor(() => {
+        expect(screen.getByText('Zoe PageTwo')).toBeInTheDocument();
+      });
+      expect(mockGet).toHaveBeenCalledWith('/api/admin/broadcast/bc-paged-1?page=2&limit=50');
+      expect(screen.getByTestId('recipient-pagination-controls')).toHaveTextContent(
+        'Page 2 of 2 (100 recipients)'
+      );
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Simulate retry shrinking totalPages from 2 -> 1 while viewing page 2
+      shrinkAfterRetry = true;
+      mockRetryBroadcast.mockResolvedValueOnce({
+        ...largeBroadcastSummary,
+        failedCount: 0,
+        status: 'SENT',
+        retrySummary: {
+          attemptedCount: 5,
+          sentCount: 5,
+          failedCount: 0,
+          missingContactCount: 0,
+        },
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Retry Undelivered (5)' }));
+
+      // Modal clamps recipientPage back to page 1 and displays page 1 recipients
+      await waitFor(() => {
+        expect(screen.getByText('Alice PageOne')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('recipient-pagination-controls')).not.toBeInTheDocument();
+    } finally {
+      mockUseAdminBroadcast.mockReset();
+      mockUseAdminBroadcast.mockImplementation(() => ({
+        history: defaultBroadcastHistory,
+        loadingHistory: false,
+        retryBroadcast: mockRetryBroadcast,
+        retrying: false,
+        cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+        cancelling: false,
+      }));
+      window.history.pushState({}, '', '/');
     }
   });
 });

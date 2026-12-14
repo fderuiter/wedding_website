@@ -480,6 +480,7 @@ model BroadcastRecipient {
   @@index([broadcastId])
   @@index([invitationCodeId])
   @@index([broadcastId, status])
+  @@index([broadcastId, status, guestName, createdAt])
 }
 
 model AuthLockout {

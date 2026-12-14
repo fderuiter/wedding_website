@@ -428,15 +428,103 @@ export async function handleBroadcastWorkflowRoutes(
     if (!id) {
       return errorJson(400, 'Broadcast ID is required.');
     }
+
+    let limit = 50;
+    if (searchParams.has('limit')) {
+      const rawLimit = searchParams.get('limit');
+      if (rawLimit === null || rawLimit.trim() === '' || !/^-?\d+$/.test(rawLimit.trim())) {
+        return errorJson(400, 'Invalid limit parameter');
+      }
+      const parsedLimit = parseInt(rawLimit.trim(), 10);
+      if (parsedLimit <= 0) {
+        return errorJson(400, 'Invalid limit parameter');
+      }
+      limit = Math.min(parsedLimit, 100);
+    }
+
+    let page = 1;
+    if (searchParams.has('page')) {
+      const rawPage = searchParams.get('page');
+      if (rawPage === null || rawPage.trim() === '' || !/^-?\d+$/.test(rawPage.trim())) {
+        return errorJson(400, 'Invalid page parameter');
+      }
+      const parsedPage = parseInt(rawPage.trim(), 10);
+      if (parsedPage < 1) {
+        return errorJson(400, 'Invalid page parameter');
+      }
+      page = parsedPage;
+    }
+
+    const validStatuses = new Set(['PENDING', 'SENT', 'FAILED', 'VIEWED']);
+    let statusFilter: string | undefined;
+    if (searchParams.has('status')) {
+      const rawStatus = searchParams.get('status')?.trim();
+      if (!rawStatus || !validStatuses.has(rawStatus)) {
+        return errorJson(400, 'Invalid status parameter');
+      }
+      statusFilter = rawStatus;
+    }
+
     const snapshot = store.getSnapshot();
     const msg = snapshot.broadcastMessage.find((m) => m.id === id);
     if (!msg) {
       return errorJson(404, 'Broadcast message not found.');
     }
-    return wrapMiddlewareJson({
-      ...msg,
-      recipients: snapshot.broadcastRecipient.filter((r) => r.broadcastId === msg.id),
+
+    const allRecipients = snapshot.broadcastRecipient.filter((r) => r.broadcastId === msg.id);
+    const viewedCount = allRecipients.filter((r) => r.status === 'VIEWED').length;
+    const pendingCount = allRecipients.filter((r) => r.status === 'PENDING').length;
+
+    const filteredRecipients = (
+      statusFilter ? allRecipients.filter((r) => r.status === statusFilter) : allRecipients
+    ).slice().sort((a, b) => {
+      const statusCmp = a.status.localeCompare(b.status);
+      if (statusCmp !== 0) return statusCmp;
+      const nameCmp = a.guestName.localeCompare(b.guestName);
+      if (nameCmp !== 0) return nameCmp;
+      return a.createdAt.localeCompare(b.createdAt);
     });
+
+    const total = filteredRecipients.length;
+    const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+    const slicedRecipients = filteredRecipients
+      .slice((page - 1) * limit, page * limit)
+      .map((r) => ({
+        id: r.id,
+        guestName: r.guestName,
+        destination: r.destination,
+        status: r.status,
+        error: r.error,
+      }));
+
+    const headers: Record<string, string> = {
+      'X-Total-Count': String(total),
+      'X-Page': String(page),
+      'X-Limit': String(limit),
+      'X-Total-Pages': String(totalPages),
+      'X-Per-Page': String(limit),
+      'X-Current-Page': String(page),
+      'X-Has-Next-Page': String(page < totalPages),
+      'X-Has-Prev-Page': String(page > 1),
+      'Access-Control-Expose-Headers':
+        'X-Total-Count, X-Page, X-Limit, X-Total-Pages, X-Per-Page, X-Current-Page, X-Has-Next-Page, X-Has-Prev-Page',
+    };
+
+    return wrapMiddlewareJson(
+      {
+        ...msg,
+        viewedCount,
+        pendingCount,
+        recipientsPagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+        },
+        recipients: slicedRecipients,
+      },
+      { headers },
+    );
   }
 
   if (pathname === '/api/cron/broadcasts' && (method === 'GET' || method === 'POST')) {
