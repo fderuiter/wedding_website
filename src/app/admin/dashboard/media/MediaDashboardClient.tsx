@@ -1,5 +1,14 @@
 'use client';
-import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  Fragment,
+  memo,
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useMemo,
+  useRef,
+} from 'react';
 import Link from 'next/link';
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import { PhotoUploadQRModal } from '@/components/admin/PhotoUploadQRModal';
@@ -50,6 +59,11 @@ interface BatchModerationItemResult {
   error?: string;
 }
 
+interface PendingDraft {
+  caption: string;
+  uploaderName: string;
+}
+
 interface PendingSelectionMeta {
   page: number;
   title: string;
@@ -58,7 +72,7 @@ interface PendingSelectionMeta {
 
 function getPendingPhotoTitle(
   photo: PendingPhoto,
-  draft?: { caption: string; uploaderName: string },
+  draft?: PendingDraft,
   hasDraftEdit = false
 ): string {
   const photoData = photo.data || {};
@@ -75,7 +89,7 @@ function getPendingPhotoTitle(
 
 function resolveMediaExportEligibility(
   m: MediaDTO,
-  pendingPhotos: PendingPhoto[]
+  pendingMediaIdSet: ReadonlySet<string>
 ): { exportEligible: boolean; exportBlockReason: ExportBlockReason | null } {
   if (typeof m.exportEligible === 'boolean') {
     return {
@@ -91,8 +105,7 @@ function resolveMediaExportEligibility(
   }
   if (
     !m.publishToGallery &&
-    (m.moderationStatus === 'PENDING' ||
-      pendingPhotos.some((p) => p.mediaId === m.id || p.data?.mediaId === m.id))
+    (m.moderationStatus === 'PENDING' || pendingMediaIdSet.has(m.id))
   ) {
     return { exportEligible: false, exportBlockReason: 'pending' };
   }
@@ -104,6 +117,349 @@ function resolveMediaExportEligibility(
   }
   return { exportEligible: true, exportBlockReason: null };
 }
+
+interface PendingPhotoCardProps {
+  photo: PendingPhoto;
+  draft: PendingDraft | undefined;
+  isSelected: boolean;
+  itemError: string | undefined;
+  onToggleSelect: (id: string) => void;
+  onUpdateDraft: (photo: PendingPhoto, patch: Partial<PendingDraft>) => void;
+  onApprove: (id: string) => void;
+  onReject: (id: string) => void;
+}
+
+const PendingPhotoCard = memo(function PendingPhotoCard({
+  photo,
+  draft,
+  isSelected,
+  itemError,
+  onToggleSelect,
+  onUpdateDraft,
+  onApprove,
+  onReject,
+}: PendingPhotoCardProps) {
+  const photoData = photo.data || {};
+  const imageUrl = photo.url || photoData.url;
+  const hasDraftEdit = Boolean(draft);
+  const draftCaption = draft ? draft.caption : String(photo.caption ?? photoData.caption ?? '');
+  const draftUploaderName = draft
+    ? draft.uploaderName
+    : String(photo.uploaderName ?? photoData.uploaderName ?? '');
+  const uploaderName = draftUploaderName.trim() || undefined;
+  const caption = draftCaption.trim() || undefined;
+  const title =
+    caption ||
+    (!hasDraftEdit ? photo.title || photoData.title || photoData.altText : undefined) ||
+    (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
+  const createdDate = photo.createdAt ? new Date(photo.createdAt).toLocaleString() : 'Recently';
+
+  return (
+    <div
+      data-testid={`pending-photo-card-${photo.id}`}
+      className={`p-4 rounded-xl border bg-white dark:bg-stone-950 shadow-sm flex flex-col justify-between transition-all ${
+        itemError
+          ? 'border-red-400 ring-2 ring-amber-500/70'
+          : isSelected
+            ? 'border-amber-500 ring-2 ring-amber-500/50'
+            : 'border-stone-200 dark:border-stone-800'
+      }`}
+    >
+      <div>
+        <div className="relative h-40 w-full mb-3 overflow-hidden rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
+          <div className="absolute top-2 left-2 z-10 p-1 bg-white/80 dark:bg-stone-900/80 backdrop-blur rounded">
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onChange={() => onToggleSelect(photo.id)}
+              aria-label={`Select photo ${title} for batch action`}
+              data-testid={`pending-checkbox-${photo.id}`}
+              className="w-4 h-4 rounded border-stone-300 text-amber-500 focus:ring-amber-500 cursor-pointer"
+            />
+          </div>
+          <MediaImage
+            media={{ id: photo.id, url: imageUrl, altText: title }}
+            fallbackUrl="/images/placeholder.png"
+            fallbackAlt="Unlabelled media asset"
+            className="object-cover w-full h-full"
+          />
+          {itemError ? (
+            <span
+              data-testid={`pending-error-badge-${photo.id}`}
+              className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-red-700 text-white shadow"
+            >
+              Pending · Save Error
+            </span>
+          ) : (
+            <span className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-500 text-stone-900 shadow">
+              Pending
+            </span>
+          )}
+        </div>
+        <div
+          className="text-sm font-semibold text-stone-800 dark:text-stone-200 line-clamp-2 mb-1"
+          title={title}
+          data-testid={`pending-photo-title-${photo.id}`}
+        >
+          {title}
+        </div>
+        {uploaderName && (
+          <div
+            className="text-xs font-medium text-stone-700 dark:text-stone-300 mb-1 flex items-center gap-1"
+            data-testid={`pending-photo-uploader-${photo.id}`}
+          >
+            <Icon name="Users" className="w-3 h-3 text-stone-500 dark:text-stone-400 shrink-0" />
+            <span className="truncate">Uploaded by {uploaderName}</span>
+          </div>
+        )}
+        <div className="text-xs text-stone-500 dark:text-stone-400 mb-3 flex items-center gap-1">
+          <Icon name="Calendar" className="w-3 h-3 text-muted-text" />
+          <span>Submitted {createdDate}</span>
+        </div>
+
+        <div className="space-y-2 mb-3">
+          <div>
+            <label
+              htmlFor={`pending-caption-${photo.id}`}
+              className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
+            >
+              Caption
+            </label>
+            <Input
+              id={`pending-caption-${photo.id}`}
+              type="text"
+              maxLength={500}
+              placeholder="Optional guest caption"
+              value={draftCaption}
+              onChange={(e) => onUpdateDraft(photo, { caption: e.target.value })}
+              data-testid={`pending-caption-input-${photo.id}`}
+            />
+          </div>
+          <div>
+            <label
+              htmlFor={`pending-uploader-${photo.id}`}
+              className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
+            >
+              Uploader Name
+            </label>
+            <Input
+              id={`pending-uploader-${photo.id}`}
+              type="text"
+              maxLength={100}
+              placeholder="Optional guest name"
+              value={draftUploaderName}
+              onChange={(e) => onUpdateDraft(photo, { uploaderName: e.target.value })}
+              data-testid={`pending-uploader-input-${photo.id}`}
+            />
+          </div>
+        </div>
+
+        {itemError && (
+          <p
+            data-testid={`pending-item-error-${photo.id}`}
+            className="text-xs text-red-700 dark:text-red-300 font-medium flex items-center gap-1 mb-3"
+          >
+            <Icon name="AlertTriangle" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{itemError}</span>
+          </p>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 pt-3 border-t border-stone-100 dark:border-stone-900">
+        <Button
+          variant="success"
+          size="sm"
+          data-testid={`approve-photo-${photo.id}`}
+          onClick={() => onApprove(photo.id)}
+          className="flex-1 flex items-center justify-center gap-1 text-xs py-2"
+          aria-label={`Approve photo ${title}`}
+        >
+          <Icon name="Check" className="w-3.5 h-3.5" />
+          Approve
+        </Button>
+        <Button
+          variant="danger"
+          size="sm"
+          data-testid={`reject-photo-${photo.id}`}
+          onClick={() => onReject(photo.id)}
+          className="flex-1 flex items-center justify-center gap-1 text-xs py-2"
+          aria-label={`Reject photo ${title}`}
+        >
+          <Icon name="X" className="w-3.5 h-3.5" />
+          Reject
+        </Button>
+      </div>
+    </div>
+  );
+});
+
+interface MediaCardProps {
+  media: MediaDTO;
+  exportEligible: boolean;
+  exportBlockReason: ExportBlockReason | null;
+  isPendingReview: boolean;
+  isSelected: boolean;
+  onToggleSelect: (id: string) => void;
+  onEdit: (media: MediaDTO) => void;
+  onDelete: (id: string) => void;
+}
+
+const MediaCard = memo(function MediaCard({
+  media: m,
+  exportEligible,
+  exportBlockReason,
+  isPendingReview,
+  isSelected,
+  onToggleSelect,
+  onEdit,
+  onDelete,
+}: MediaCardProps) {
+  const blockReasonLabel = exportEligible
+    ? undefined
+    : formatExportBlockReasonLabel(exportBlockReason);
+
+  return (
+    <div
+      className={`bg-white dark:bg-gray-800 p-4 rounded-xl shadow border flex flex-col relative ${
+        isSelected ? 'ring-2 ring-primary border-primary' : ''
+      }`}
+    >
+      <div
+        className={`absolute top-2 left-2 z-10 p-1 backdrop-blur rounded ${
+          exportEligible
+            ? 'bg-white/80 dark:bg-gray-900/80'
+            : 'bg-gray-100/90 dark:bg-gray-800/90'
+        }`}
+        title={blockReasonLabel}
+      >
+        <input
+          type="checkbox"
+          checked={isSelected}
+          disabled={!exportEligible}
+          onChange={() => onToggleSelect(m.id)}
+          aria-label={
+            exportEligible
+              ? `Select media item ${m.altText || m.id}`
+              : `${m.altText || m.id}: ${blockReasonLabel}`
+          }
+          data-testid={`media-checkbox-${m.id}`}
+          className={`w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary ${
+            exportEligible
+              ? 'cursor-pointer'
+              : 'cursor-not-allowed opacity-60 bg-gray-200 dark:bg-gray-700'
+          }`}
+        />
+      </div>
+
+      <div className="relative h-32 w-full mb-4">
+        <MediaImage
+          media={m}
+          fallbackUrl="/images/placeholder.png"
+          fallbackAlt="Unlabelled media asset"
+          className="object-cover w-full h-full rounded"
+        />
+        <div className="absolute top-2 right-2 flex flex-col items-end gap-1 z-10 pointer-events-none">
+          {m.publishToGallery && (
+            <StatusBadge
+              tone="success"
+              variant="solid"
+              size="xs"
+              data-testid={`gallery-published-badge-${m.id}`}
+              className="font-bold uppercase shadow"
+            >
+              In Gallery
+            </StatusBadge>
+          )}
+          {isPendingReview && (
+            <StatusBadge
+              tone="warning"
+              variant="solid"
+              size="xs"
+              data-testid={`media-pending-badge-${m.id}`}
+              className="font-bold uppercase shadow"
+            >
+              Pending Review
+            </StatusBadge>
+          )}
+          {!m.publishToGallery && m.moderationStatus === 'APPROVED' && (
+            <StatusBadge
+              tone="neutral"
+              variant="solid"
+              size="xs"
+              data-testid={`media-hidden-badge-${m.id}`}
+              className="font-bold uppercase shadow"
+            >
+              Hidden
+            </StatusBadge>
+          )}
+          {m.isSample && (
+            <StatusBadge
+              tone="info"
+              variant="solid"
+              size="xs"
+              data-testid={`media-sample-badge-${m.id}`}
+              className="font-bold uppercase shadow"
+            >
+              Sample
+            </StatusBadge>
+          )}
+          {!exportEligible && (
+            <StatusBadge
+              tone="neutral"
+              variant="solid"
+              size="xs"
+              data-testid={`media-export-excluded-badge-${m.id}`}
+              title={blockReasonLabel}
+              className="font-bold uppercase shadow"
+            >
+              Excluded from ZIP
+            </StatusBadge>
+          )}
+        </div>
+      </div>
+      <div className="text-sm truncate mb-1" title={m.url}>
+        {m.url}
+      </div>
+      <div className="text-sm text-gray-500 dark:text-gray-400 mb-1">
+        {m.isDecorative ? 'Decorative' : m.altText || 'No Alt Text'}
+      </div>
+      {(m.caption || m.uploaderName) && (
+        <div className="text-xs text-stone-600 dark:text-stone-300 mb-3 space-y-0.5">
+          {m.caption && (
+            <div className="truncate" data-testid={`media-card-caption-${m.id}`}>
+              Caption: {m.caption}
+            </div>
+          )}
+          {m.uploaderName && (
+            <div className="truncate" data-testid={`media-card-uploader-${m.id}`}>
+              By {m.uploaderName}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="mt-auto pt-2 flex justify-between gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-label={m.altText ? `Edit media: ${m.altText}` : 'Edit unnamed item'}
+          onClick={() => onEdit(m)}
+          className="flex-1"
+        >
+          Edit
+        </Button>
+        <Button
+          variant="danger"
+          size="sm"
+          aria-label={m.altText ? `Delete media: ${m.altText}` : 'Delete unnamed item'}
+          onClick={() => onDelete(m.id)}
+          className="flex-1"
+        >
+          Delete
+        </Button>
+      </div>
+    </div>
+  );
+});
 
 function extractActionErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message.trim()) {
@@ -193,9 +549,11 @@ function MediaDashboardContent({
     Record<string, PendingSelectionMeta>
   >({});
   const [offPageRejectDialogIds, setOffPageRejectDialogIds] = useState<string[] | null>(null);
-  const [pendingEdits, setPendingEdits] = useState<
-    Record<string, { caption: string; uploaderName: string }>
-  >({});
+  const [pendingEdits, setPendingEdits] = useState<Record<string, PendingDraft>>({});
+  const pendingEditsRef = useRef<Record<string, PendingDraft>>(pendingEdits);
+  useLayoutEffect(() => {
+    pendingEditsRef.current = pendingEdits;
+  }, [pendingEdits]);
   const [pendingItemErrors, setPendingItemErrors] = useState<Record<string, string>>({});
   const [isExporting, setIsExporting] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -215,6 +573,30 @@ function MediaDashboardContent({
   const visiblePendingIdSet = useMemo(
     () => new Set(pendingPhotos.map((p) => p.id)),
     [pendingPhotos]
+  );
+  const pendingMediaIdSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of pendingPhotos) {
+      if (typeof p.mediaId === 'string' && p.mediaId.trim() !== '') {
+        set.add(p.mediaId);
+      }
+      const nestedMediaId = p.data?.mediaId;
+      if (typeof nestedMediaId === 'string' && nestedMediaId.trim() !== '') {
+        set.add(nestedMediaId);
+      }
+    }
+    return set;
+  }, [pendingPhotos]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedPendingIdSet = useMemo(
+    () => new Set(selectedPendingIds),
+    [selectedPendingIds]
+  );
+  const allPagePendingSelected = useMemo(
+    () =>
+      pendingPhotos.length > 0 &&
+      pendingPhotos.every((p) => selectedPendingIdSet.has(p.id)),
+    [pendingPhotos, selectedPendingIdSet]
   );
   const onPageSelectedPendingIds = useMemo(
     () => selectedPendingIds.filter((id) => visiblePendingIdSet.has(id)),
@@ -281,146 +663,183 @@ function MediaDashboardContent({
     [pendingPhotos, requestFocusHandoff]
   );
 
-  const announcePoliteStatus = (message: string) => {
-    setA11yNotice((prev) => (prev === message ? `${message} ` : message));
-  };
+  const announcePoliteStatus = useCallback(
+    (message: string) => {
+      setA11yNotice((prev) => (prev === message ? `${message} ` : message));
+    },
+    [setA11yNotice]
+  );
 
-  const clearPendingItemError = (id: string) => {
+  const clearPendingItemError = useCallback((id: string) => {
     setPendingItemErrors((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
       delete next[id];
       return next;
     });
-  };
+  }, []);
 
-  const reconcilePendingAfterRemoval = async (removedIds: string[]) => {
-    if (removedIds.length === 0) return;
-    const removedSet = new Set(removedIds);
-    const removedVisibleCount = pendingPhotos.filter((p) => removedSet.has(p.id)).length;
-    if (removedVisibleCount === 0) return;
+  const reconcilePendingAfterRemoval = useCallback(
+    async (removedIds: string[]) => {
+      if (removedIds.length === 0) return;
+      const removedSet = new Set(removedIds);
+      const removedVisibleCount = pendingPhotos.filter((p) => removedSet.has(p.id)).length;
+      if (removedVisibleCount === 0) return;
 
-    const remainingOnPage = pendingPhotos.length - removedVisibleCount;
-    const nextTotal = Math.max(0, effectivePendingTotal - removedVisibleCount);
-    const hadOffPageItems =
-      effectivePendingTotal > pendingPhotos.length || pendingTotalPages > 1 || pendingPage > 1;
+      const remainingOnPage = pendingPhotos.length - removedVisibleCount;
+      const nextTotal = Math.max(0, effectivePendingTotal - removedVisibleCount);
+      const hadOffPageItems =
+        effectivePendingTotal > pendingPhotos.length || pendingTotalPages > 1 || pendingPage > 1;
 
-    setPendingPhotos((prev) => prev.filter((p) => !removedSet.has(p.id)));
-    setPendingTotal(nextTotal);
+      setPendingPhotos((prev) => prev.filter((p) => !removedSet.has(p.id)));
+      setPendingTotal(nextTotal);
 
-    if (hadOffPageItems && nextTotal > 0) {
-      const targetModerationPage =
-        remainingOnPage === 0 && pendingPage > 1 ? pendingPage - 1 : pendingPage;
-      await fetchPendingPhotos(targetModerationPage);
-    }
-  };
+      if (hadOffPageItems && nextTotal > 0) {
+        const targetModerationPage =
+          remainingOnPage === 0 && pendingPage > 1 ? pendingPage - 1 : pendingPage;
+        await fetchPendingPhotos(targetModerationPage);
+      }
+    },
+    [
+      effectivePendingTotal,
+      fetchPendingPhotos,
+      pendingPage,
+      pendingPhotos,
+      pendingTotalPages,
+      setPendingPhotos,
+      setPendingTotal,
+    ]
+  );
 
   const handleOpenQrModal = () => {
     setQrModalOpen(true);
     void onEnsureQrLoaded();
   };
 
-  const getPendingDraft = (photo: PendingPhoto) => {
-    const existing = pendingEdits[photo.id];
-    if (existing) {
-      return existing;
-    }
-    const photoData = photo.data || {};
-    return {
-      caption: String(photo.caption ?? photoData.caption ?? ''),
-      uploaderName: String(photo.uploaderName ?? photoData.uploaderName ?? ''),
-    };
-  };
-
-  const updatePendingDraft = (
-    photo: PendingPhoto,
-    patch: Partial<{ caption: string; uploaderName: string }>
-  ) => {
-    setPendingEdits((prev) => {
-      const base = prev[photo.id] ?? {
+  const updatePendingDraft = useCallback(
+    (photo: PendingPhoto, patch: Partial<PendingDraft>) => {
+      const prevSnapshot = pendingEditsRef.current;
+      const prevBase = prevSnapshot[photo.id] ?? {
         caption: String(photo.caption ?? photo.data?.caption ?? ''),
         uploaderName: String(photo.uploaderName ?? photo.data?.uploaderName ?? ''),
       };
-      return {
-        ...prev,
+      pendingEditsRef.current = {
+        ...prevSnapshot,
         [photo.id]: {
-          ...base,
+          ...prevBase,
           ...patch,
         },
       };
-    });
-  };
-
-  const handleApprove = async (id: string) => {
-    try {
-      const draftOverride = pendingEdits[id];
-      const payload = draftOverride
-        ? {
-          id,
-          action: 'approve',
-          caption: draftOverride.caption,
-          uploaderName: draftOverride.uploaderName,
-        }
-        : { id, action: 'approve' };
-      await apiClient.patch('/api/admin/photos/moderation', payload);
-      setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
       setPendingEdits((prev) => {
-        if (!(id in prev)) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
+        const base = prev[photo.id] ?? {
+          caption: String(photo.caption ?? photo.data?.caption ?? ''),
+          uploaderName: String(photo.uploaderName ?? photo.data?.uploaderName ?? ''),
+        };
+        return {
+          ...prev,
+          [photo.id]: {
+            ...base,
+            ...patch,
+          },
+        };
       });
-      clearPendingItemError(id);
-      scheduleModerationFocusHandoff([id]);
-      await reconcilePendingAfterRemoval([id]);
-      announcePoliteStatus('Photo approved.');
-      fetchMedia(page, { background: true });
-    } catch (e) {
-      console.error(e);
-      const detail = extractActionErrorMessage(e, 'Unable to approve photo.');
-      setPendingItemErrors((prev) => ({
-        ...prev,
-        [id]: 'Approval failed — retry below',
-      }));
-      addToast(`Failed to approve photo: ${detail}`, 'error');
-      announcePoliteStatus(
-        `Photo approval failed (${detail}). Item remains in the moderation queue for retry.`
-      );
-    }
-  };
+    },
+    []
+  );
 
-  const handleReject = async (id: string) => {
-    const confirmed = await confirm(
-      'Reject this photo? Rejecting permanently deletes the uploaded photo and cannot be undone.'
-    );
-    if (!confirmed) return;
-    try {
-      await apiClient.patch('/api/admin/photos/moderation', { id, action: 'reject' });
-      setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
-      setPendingEdits((prev) => {
-        if (!(id in prev)) return prev;
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-      clearPendingItemError(id);
-      scheduleModerationFocusHandoff([id]);
-      await reconcilePendingAfterRemoval([id]);
-      announcePoliteStatus('Photo rejected.');
-      fetchMedia(page, { background: true });
-    } catch (e) {
-      console.error(e);
-      const detail = extractActionErrorMessage(e, 'Unable to reject photo.');
-      setPendingItemErrors((prev) => ({
-        ...prev,
-        [id]: 'Rejection failed — retry below',
-      }));
-      addToast(`Failed to reject photo: ${detail}`, 'error');
-      announcePoliteStatus(
-        `Photo rejection failed (${detail}). Item remains in the moderation queue for retry.`
+  const handleApprove = useCallback(
+    async (id: string) => {
+      try {
+        const draftOverride = pendingEditsRef.current[id];
+        const payload = draftOverride
+          ? {
+            id,
+            action: 'approve',
+            caption: draftOverride.caption,
+            uploaderName: draftOverride.uploaderName,
+          }
+          : { id, action: 'approve' };
+        await apiClient.patch('/api/admin/photos/moderation', payload);
+        setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
+        setPendingEdits((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        clearPendingItemError(id);
+        scheduleModerationFocusHandoff([id]);
+        await reconcilePendingAfterRemoval([id]);
+        announcePoliteStatus('Photo approved.');
+        fetchMedia(page, { background: true });
+      } catch (e) {
+        console.error(e);
+        const detail = extractActionErrorMessage(e, 'Unable to approve photo.');
+        setPendingItemErrors((prev) => ({
+          ...prev,
+          [id]: 'Approval failed — retry below',
+        }));
+        addToast(`Failed to approve photo: ${detail}`, 'error');
+        announcePoliteStatus(
+          `Photo approval failed (${detail}). Item remains in the moderation queue for retry.`
+        );
+      }
+    },
+    [
+      addToast,
+      announcePoliteStatus,
+      clearPendingItemError,
+      fetchMedia,
+      page,
+      reconcilePendingAfterRemoval,
+      scheduleModerationFocusHandoff,
+    ]
+  );
+
+  const handleReject = useCallback(
+    async (id: string) => {
+      const confirmed = await confirm(
+        'Reject this photo? Rejecting permanently deletes the uploaded photo and cannot be undone.'
       );
-    }
-  };
+      if (!confirmed) return;
+      try {
+        await apiClient.patch('/api/admin/photos/moderation', { id, action: 'reject' });
+        setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
+        setPendingEdits((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        clearPendingItemError(id);
+        scheduleModerationFocusHandoff([id]);
+        await reconcilePendingAfterRemoval([id]);
+        announcePoliteStatus('Photo rejected.');
+        fetchMedia(page, { background: true });
+      } catch (e) {
+        console.error(e);
+        const detail = extractActionErrorMessage(e, 'Unable to reject photo.');
+        setPendingItemErrors((prev) => ({
+          ...prev,
+          [id]: 'Rejection failed — retry below',
+        }));
+        addToast(`Failed to reject photo: ${detail}`, 'error');
+        announcePoliteStatus(
+          `Photo rejection failed (${detail}). Item remains in the moderation queue for retry.`
+        );
+      }
+    },
+    [
+      addToast,
+      announcePoliteStatus,
+      clearPendingItemError,
+      confirm,
+      fetchMedia,
+      page,
+      reconcilePendingAfterRemoval,
+      scheduleModerationFocusHandoff,
+    ]
+  );
 
   const parseBatchModerationOutcome = (
     rawRes: unknown,
@@ -660,27 +1079,29 @@ function MediaDashboardContent({
     await executeBatchReject(idsToReject);
   };
 
-  const toggleSelectPendingPhoto = (id: string) => {
-    const target = pendingPhotos.find((p) => p.id === id);
-    if (target) {
-      recordPendingPhotosMeta([target]);
-    }
-    setSelectedPendingIds((prev) =>
-      prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
-    );
-  };
+  const toggleSelectPendingPhoto = useCallback(
+    (id: string) => {
+      const target = pendingPhotos.find((p) => p.id === id);
+      if (target) {
+        recordPendingPhotosMeta([target]);
+      }
+      setSelectedPendingIds((prev) =>
+        prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]
+      );
+    },
+    [pendingPhotos, recordPendingPhotosMeta]
+  );
 
-  const toggleSelectAllPendingPhotos = () => {
+  const toggleSelectAllPendingPhotos = useCallback(() => {
     if (pendingPhotos.length === 0) return;
-    const allPageSelected = pendingPhotos.every((p) => selectedPendingIds.includes(p.id));
-    if (allPageSelected) {
+    if (allPagePendingSelected) {
       setSelectedPendingIds((prev) => prev.filter((id) => !visiblePendingIdSet.has(id)));
     } else {
       recordPendingPhotosMeta(pendingPhotos);
       const pageIds = pendingPhotos.map((p) => p.id);
       setSelectedPendingIds((prev) => Array.from(new Set([...prev, ...pageIds])));
     }
-  };
+  }, [allPagePendingSelected, pendingPhotos, recordPendingPhotosMeta, visiblePendingIdSet]);
 
   const handleClearOffPagePending = () => {
     setSelectedPendingIds((prev) => prev.filter((id) => visiblePendingIdSet.has(id)));
@@ -722,8 +1143,9 @@ function MediaDashboardContent({
           )
           .map((p) => p.id);
         if (approvedPendingIds.length > 0) {
+          const approvedPendingIdSet = new Set(approvedPendingIds);
           setSelectedPendingIds((prev) =>
-            prev.filter((pid) => !approvedPendingIds.includes(pid))
+            prev.filter((pid) => !approvedPendingIdSet.has(pid))
           );
           await reconcilePendingAfterRemoval(approvedPendingIds);
         }
@@ -738,72 +1160,98 @@ function MediaDashboardContent({
     }
   };
 
-  const handleDelete = async (id: string) => {
-    const confirmed = await confirm('Delete this media? It may break references.');
-    if (!confirmed) return;
-    try {
-      await apiClient.delete(`/api/media/${id}`);
-      setSelectedIds((prev) => prev.filter((i) => i !== id));
+  const handleEditMedia = useCallback((m: MediaDTO) => {
+    setCurrentMedia({
+      ...m,
+      caption: m.caption ?? '',
+      uploaderName: m.uploaderName ?? '',
+    });
+    setIsEditing(true);
+  }, []);
 
-      const matchingPendingIds = pendingPhotos
-        .filter((p) => p.id === id || p.mediaId === id || p.data?.mediaId === id)
-        .map((p) => p.id);
-      const pruneSet = new Set([id, ...matchingPendingIds]);
+  const handleDelete = useCallback(
+    async (id: string) => {
+      const confirmed = await confirm('Delete this media? It may break references.');
+      if (!confirmed) return;
+      try {
+        await apiClient.delete(`/api/media/${id}`);
+        setSelectedIds((prev) => prev.filter((i) => i !== id));
 
-      setSelectedPendingIds((prev) => prev.filter((pid) => !pruneSet.has(pid)));
-      setPendingEdits((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const pid of pruneSet) {
-          if (pid in next) {
-            delete next[pid];
-            changed = true;
+        const matchingPendingIds = pendingPhotos
+          .filter((p) => p.id === id || p.mediaId === id || p.data?.mediaId === id)
+          .map((p) => p.id);
+        const pruneSet = new Set([id, ...matchingPendingIds]);
+
+        setSelectedPendingIds((prev) => prev.filter((pid) => !pruneSet.has(pid)));
+        setPendingEdits((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const pid of pruneSet) {
+            if (pid in next) {
+              delete next[pid];
+              changed = true;
+            }
           }
-        }
-        return changed ? next : prev;
-      });
-      setPendingItemErrors((prev) => {
-        let changed = false;
-        const next = { ...prev };
-        for (const pid of pruneSet) {
-          if (pid in next) {
-            delete next[pid];
-            changed = true;
+          return changed ? next : prev;
+        });
+        setPendingItemErrors((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const pid of pruneSet) {
+            if (pid in next) {
+              delete next[pid];
+              changed = true;
+            }
           }
+          return changed ? next : prev;
+        });
+
+        if (matchingPendingIds.length > 0) {
+          await reconcilePendingAfterRemoval(matchingPendingIds);
+        } else {
+          setPendingPhotos((prev) => prev.filter((p) => !pruneSet.has(p.id)));
         }
-        return changed ? next : prev;
-      });
 
-      if (matchingPendingIds.length > 0) {
-        await reconcilePendingAfterRemoval(matchingPendingIds);
-      } else {
-        setPendingPhotos((prev) => prev.filter((p) => !pruneSet.has(p.id)));
+        announcePoliteStatus('Media asset deleted.');
+
+        if (media.length === 1 && page > 1) {
+          setPage((p) => p - 1);
+        } else {
+          fetchMedia(page, { background: true });
+        }
+      } catch (e) {
+        console.error(e);
+        const detail = extractActionErrorMessage(e, 'Unable to delete media asset.');
+        addToast(detail, 'error');
+        announcePoliteStatus(
+          `Media deletion blocked (${detail}). The item remains in the media library.`
+        );
       }
-
-      announcePoliteStatus('Media asset deleted.');
-
-      if (media.length === 1 && page > 1) {
-        setPage((p) => p - 1);
-      } else {
-        fetchMedia(page, { background: true });
-      }
-    } catch (e) {
-      console.error(e);
-      const detail = extractActionErrorMessage(e, 'Unable to delete media asset.');
-      addToast(detail, 'error');
-      announcePoliteStatus(
-        `Media deletion blocked (${detail}). The item remains in the media library.`
-      );
-    }
-  };
+    },
+    [
+      addToast,
+      announcePoliteStatus,
+      confirm,
+      fetchMedia,
+      media.length,
+      page,
+      pendingPhotos,
+      reconcilePendingAfterRemoval,
+      setPage,
+      setPendingPhotos,
+    ]
+  );
 
   const pageMediaEligibility = useMemo(
     () =>
       media.map((m) => ({
         media: m,
-        ...resolveMediaExportEligibility(m, pendingPhotos),
+        ...resolveMediaExportEligibility(m, pendingMediaIdSet),
+        isPendingReview:
+          !m.publishToGallery &&
+          (m.moderationStatus === 'PENDING' || pendingMediaIdSet.has(m.id)),
       })),
-    [media, pendingPhotos]
+    [media, pendingMediaIdSet]
   );
 
   const eligiblePageMedia = useMemo(
@@ -811,28 +1259,42 @@ function MediaDashboardContent({
     [pageMediaEligibility]
   );
 
+  const eligiblePageIdSet = useMemo(
+    () => new Set(eligiblePageMedia.map((m) => m.id)),
+    [eligiblePageMedia]
+  );
+
+  const allEligiblePageSelected = useMemo(
+    () =>
+      eligiblePageMedia.length > 0 &&
+      eligiblePageMedia.every((m) => selectedIdSet.has(m.id)),
+    [eligiblePageMedia, selectedIdSet]
+  );
+
   const excludedPageCount = pageMediaEligibility.length - eligiblePageMedia.length;
 
-  const toggleSelectMedia = (id: string) => {
-    const entry = pageMediaEligibility.find((item) => item.media.id === id);
-    if (entry && !entry.exportEligible) {
-      return;
-    }
-    setSelectedIds(prev =>
-      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
-    );
-  };
+  const toggleSelectMedia = useCallback(
+    (id: string) => {
+      if (!eligiblePageIdSet.has(id)) {
+        return;
+      }
+      setSelectedIds((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      );
+    },
+    [eligiblePageIdSet]
+  );
 
-  const toggleSelectAllPage = () => {
+  const toggleSelectAllPage = useCallback(() => {
     if (eligiblePageMedia.length === 0) return;
-    const eligiblePageIds = new Set(eligiblePageMedia.map((m) => m.id));
-    const allEligiblePageSelected = eligiblePageMedia.every((m) => selectedIds.includes(m.id));
     if (allEligiblePageSelected) {
-      setSelectedIds((prev) => prev.filter((id) => !eligiblePageIds.has(id)));
+      setSelectedIds((prev) => prev.filter((id) => !eligiblePageIdSet.has(id)));
     } else {
-      setSelectedIds((prev) => Array.from(new Set([...prev, ...eligiblePageMedia.map((m) => m.id)])));
+      setSelectedIds((prev) =>
+        Array.from(new Set([...prev, ...eligiblePageMedia.map((m) => m.id)]))
+      );
     }
-  };
+  }, [allEligiblePageSelected, eligiblePageIdSet, eligiblePageMedia]);
 
   const handleExportZip = async (targetIds?: string[]) => {
     setIsExporting(true);
@@ -1021,7 +1483,7 @@ function MediaDashboardContent({
                   onClick={toggleSelectAllPendingPhotos}
                   data-testid="select-all-pending-btn"
                 >
-                  {pendingPhotos.length > 0 && pendingPhotos.every((p) => selectedPendingIds.includes(p.id))
+                  {allPagePendingSelected
                     ? 'Deselect Page Pending'
                     : 'Select Page Pending'}
                 </Button>
@@ -1074,164 +1536,19 @@ function MediaDashboardContent({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="pending-photos-list">
-                {pendingPhotos.map((photo) => {
-                  const photoData = photo.data || {};
-                  const imageUrl = photo.url || photoData.url;
-                  const draft = getPendingDraft(photo);
-                  const uploaderName = draft.uploaderName.trim() || undefined;
-                  const caption = draft.caption.trim() || undefined;
-                  const hasDraftEdit = Boolean(pendingEdits[photo.id]);
-                  const title =
-                    caption ||
-                    (!hasDraftEdit ? photo.title || photoData.title || photoData.altText : undefined) ||
-                    (uploaderName ? `Photo by ${uploaderName}` : 'Guest Photo');
-                  const createdDate = photo.createdAt ? new Date(photo.createdAt).toLocaleString() : 'Recently';
-                  const isSelected = selectedPendingIds.includes(photo.id);
-                  const itemError = pendingItemErrors[photo.id];
-
-                  return (
-                    <div
-                      key={photo.id}
-                      data-testid={`pending-photo-card-${photo.id}`}
-                      className={`p-4 rounded-xl border bg-white dark:bg-stone-950 shadow-sm flex flex-col justify-between transition-all ${
-                        itemError
-                          ? 'border-red-400 ring-2 ring-amber-500/70'
-                          : isSelected
-                            ? 'border-amber-500 ring-2 ring-amber-500/50'
-                            : 'border-stone-200 dark:border-stone-800'
-                      }`}
-                    >
-                      <div>
-                        <div className="relative h-40 w-full mb-3 overflow-hidden rounded-lg bg-stone-100 dark:bg-stone-900 border border-stone-200 dark:border-stone-800">
-                          <div className="absolute top-2 left-2 z-10 p-1 bg-white/80 dark:bg-stone-900/80 backdrop-blur rounded">
-                            <input
-                              type="checkbox"
-                              checked={isSelected}
-                              onChange={() => toggleSelectPendingPhoto(photo.id)}
-                              aria-label={`Select photo ${title} for batch action`}
-                              data-testid={`pending-checkbox-${photo.id}`}
-                              className="w-4 h-4 rounded border-stone-300 text-amber-500 focus:ring-amber-500 cursor-pointer"
-                            />
-                          </div>
-                          <MediaImage
-                            media={{ id: photo.id, url: imageUrl, altText: title }}
-                            fallbackUrl="/images/placeholder.png"
-                            fallbackAlt="Unlabelled media asset"
-                            className="object-cover w-full h-full"
-                          />
-                          {itemError ? (
-                            <span
-                              data-testid={`pending-error-badge-${photo.id}`}
-                              className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-red-700 text-white shadow"
-                            >
-                              Pending · Save Error
-                            </span>
-                          ) : (
-                            <span className="absolute top-2 right-2 px-2 py-0.5 text-[10px] font-bold uppercase rounded bg-amber-500 text-stone-900 shadow">
-                              Pending
-                            </span>
-                          )}
-                        </div>
-                        <div
-                          className="text-sm font-semibold text-stone-800 dark:text-stone-200 line-clamp-2 mb-1"
-                          title={title}
-                          data-testid={`pending-photo-title-${photo.id}`}
-                        >
-                          {title}
-                        </div>
-                        {uploaderName && (
-                          <div
-                            className="text-xs font-medium text-stone-700 dark:text-stone-300 mb-1 flex items-center gap-1"
-                            data-testid={`pending-photo-uploader-${photo.id}`}
-                          >
-                            <Icon name="Users" className="w-3 h-3 text-stone-500 dark:text-stone-400 shrink-0" />
-                            <span className="truncate">Uploaded by {uploaderName}</span>
-                          </div>
-                        )}
-                        <div className="text-xs text-stone-500 dark:text-stone-400 mb-3 flex items-center gap-1">
-                          <Icon name="Calendar" className="w-3 h-3 text-muted-text" />
-                          <span>Submitted {createdDate}</span>
-                        </div>
-
-                        <div className="space-y-2 mb-3">
-                          <div>
-                            <label
-                              htmlFor={`pending-caption-${photo.id}`}
-                              className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                            >
-                              Caption
-                            </label>
-                            <Input
-                              id={`pending-caption-${photo.id}`}
-                              type="text"
-                              maxLength={500}
-                              placeholder="Optional guest caption"
-                              value={draft.caption}
-                              onChange={(e) =>
-                                updatePendingDraft(photo, { caption: e.target.value })
-                              }
-                              data-testid={`pending-caption-input-${photo.id}`}
-                            />
-                          </div>
-                          <div>
-                            <label
-                              htmlFor={`pending-uploader-${photo.id}`}
-                              className="block text-xs font-medium text-stone-700 dark:text-stone-300 mb-1"
-                            >
-                              Uploader Name
-                            </label>
-                            <Input
-                              id={`pending-uploader-${photo.id}`}
-                              type="text"
-                              maxLength={100}
-                              placeholder="Optional guest name"
-                              value={draft.uploaderName}
-                              onChange={(e) =>
-                                updatePendingDraft(photo, { uploaderName: e.target.value })
-                              }
-                              data-testid={`pending-uploader-input-${photo.id}`}
-                            />
-                          </div>
-                        </div>
-
-                        {itemError && (
-                          <p
-                            data-testid={`pending-item-error-${photo.id}`}
-                            className="text-xs text-red-700 dark:text-red-300 font-medium flex items-center gap-1 mb-3"
-                          >
-                            <Icon name="AlertTriangle" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                            <span>{itemError}</span>
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 pt-3 border-t border-stone-100 dark:border-stone-900">
-                        <Button
-                          variant="success"
-                          size="sm"
-                          data-testid={`approve-photo-${photo.id}`}
-                          onClick={() => handleApprove(photo.id)}
-                          className="flex-1 flex items-center justify-center gap-1 text-xs py-2"
-                          aria-label={`Approve photo ${title}`}
-                        >
-                          <Icon name="Check" className="w-3.5 h-3.5" />
-                          Approve
-                        </Button>
-                        <Button
-                          variant="danger"
-                          size="sm"
-                          data-testid={`reject-photo-${photo.id}`}
-                          onClick={() => handleReject(photo.id)}
-                          className="flex-1 flex items-center justify-center gap-1 text-xs py-2"
-                          aria-label={`Reject photo ${title}`}
-                        >
-                          <Icon name="X" className="w-3.5 h-3.5" />
-                          Reject
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                })}
+                {pendingPhotos.map((photo) => (
+                  <PendingPhotoCard
+                    key={photo.id}
+                    photo={photo}
+                    draft={pendingEdits[photo.id]}
+                    isSelected={selectedPendingIdSet.has(photo.id)}
+                    itemError={pendingItemErrors[photo.id]}
+                    onToggleSelect={toggleSelectPendingPhoto}
+                    onUpdateDraft={updatePendingDraft}
+                    onApprove={handleApprove}
+                    onReject={handleReject}
+                  />
+                ))}
               </div>
 
               {(pendingTotalPages > 1 || effectivePendingTotal > pendingLimit) && (
@@ -1390,8 +1707,7 @@ function MediaDashboardContent({
               onClick={toggleSelectAllPage}
               data-testid="select-all-media-btn"
             >
-              {eligiblePageMedia.length > 0 &&
-              eligiblePageMedia.every((m) => selectedIds.includes(m.id))
+              {allEligiblePageSelected
                 ? 'Deselect Eligible Page Items'
                 : 'Select Eligible Page Items'}
             </Button>
@@ -1409,158 +1725,21 @@ function MediaDashboardContent({
           </div>
 
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            {pageMediaEligibility.map(({ media: m, exportEligible, exportBlockReason }) => {
-              const isSelected = exportEligible && selectedIds.includes(m.id);
-              const blockReasonLabel = exportEligible
-                ? undefined
-                : formatExportBlockReasonLabel(exportBlockReason);
-              return (
-                <div
+            {pageMediaEligibility.map(
+              ({ media: m, exportEligible, exportBlockReason, isPendingReview }) => (
+                <MediaCard
                   key={m.id}
-                  className={`bg-white dark:bg-gray-800 p-4 rounded-xl shadow border flex flex-col relative ${
-                    isSelected ? 'ring-2 ring-primary border-primary' : ''
-                  }`}
-                >
-                  <div
-                    className={`absolute top-2 left-2 z-10 p-1 backdrop-blur rounded ${
-                      exportEligible
-                        ? 'bg-white/80 dark:bg-gray-900/80'
-                        : 'bg-gray-100/90 dark:bg-gray-800/90'
-                    }`}
-                    title={blockReasonLabel}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      disabled={!exportEligible}
-                      onChange={() => toggleSelectMedia(m.id)}
-                      aria-label={
-                        exportEligible
-                          ? `Select media item ${m.altText || m.id}`
-                          : `${m.altText || m.id}: ${blockReasonLabel}`
-                      }
-                      data-testid={`media-checkbox-${m.id}`}
-                      className={`w-4 h-4 rounded border-gray-300 text-primary focus:ring-primary ${
-                        exportEligible
-                          ? 'cursor-pointer'
-                          : 'cursor-not-allowed opacity-60 bg-gray-200 dark:bg-gray-700'
-                      }`}
-                    />
-                  </div>
-
-                  <div className="relative h-32 w-full mb-4">
-                    <MediaImage media={m} fallbackUrl="/images/placeholder.png" fallbackAlt="Unlabelled media asset" className="object-cover w-full h-full rounded" />
-                    <div className="absolute top-2 right-2 flex flex-col items-end gap-1 z-10 pointer-events-none">
-                      {m.publishToGallery && (
-                        <StatusBadge
-                          tone="success"
-                          variant="solid"
-                          size="xs"
-                          data-testid={`gallery-published-badge-${m.id}`}
-                          className="font-bold uppercase shadow"
-                        >
-                          In Gallery
-                        </StatusBadge>
-                      )}
-                      {!m.publishToGallery &&
-                        (m.moderationStatus === 'PENDING' ||
-                          pendingPhotos.some(
-                            (p) => p.mediaId === m.id || p.data?.mediaId === m.id
-                          )) && (
-                        <StatusBadge
-                          tone="warning"
-                          variant="solid"
-                          size="xs"
-                          data-testid={`media-pending-badge-${m.id}`}
-                          className="font-bold uppercase shadow"
-                        >
-                          Pending Review
-                        </StatusBadge>
-                      )}
-                      {!m.publishToGallery && m.moderationStatus === 'APPROVED' && (
-                        <StatusBadge
-                          tone="neutral"
-                          variant="solid"
-                          size="xs"
-                          data-testid={`media-hidden-badge-${m.id}`}
-                          className="font-bold uppercase shadow"
-                        >
-                          Hidden
-                        </StatusBadge>
-                      )}
-                      {m.isSample && (
-                        <StatusBadge
-                          tone="info"
-                          variant="solid"
-                          size="xs"
-                          data-testid={`media-sample-badge-${m.id}`}
-                          className="font-bold uppercase shadow"
-                        >
-                          Sample
-                        </StatusBadge>
-                      )}
-                      {!exportEligible && (
-                        <StatusBadge
-                          tone="neutral"
-                          variant="solid"
-                          size="xs"
-                          data-testid={`media-export-excluded-badge-${m.id}`}
-                          title={blockReasonLabel}
-                          className="font-bold uppercase shadow"
-                        >
-                          Excluded from ZIP
-                        </StatusBadge>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-sm truncate mb-1" title={m.url}>{m.url}</div>
-                  <div className="text-sm text-gray-500 dark:text-gray-400 mb-1">
-                    {m.isDecorative ? 'Decorative' : m.altText || 'No Alt Text'}
-                  </div>
-                  {(m.caption || m.uploaderName) && (
-                    <div className="text-xs text-stone-600 dark:text-stone-300 mb-3 space-y-0.5">
-                      {m.caption && (
-                        <div className="truncate" data-testid={`media-card-caption-${m.id}`}>
-                          Caption: {m.caption}
-                        </div>
-                      )}
-                      {m.uploaderName && (
-                        <div className="truncate" data-testid={`media-card-uploader-${m.id}`}>
-                          By {m.uploaderName}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  <div className="mt-auto pt-2 flex justify-between gap-2">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      aria-label={m.altText ? `Edit media: ${m.altText}` : 'Edit unnamed item'}
-                      onClick={() => {
-                        setCurrentMedia({
-                          ...m,
-                          caption: m.caption ?? '',
-                          uploaderName: m.uploaderName ?? '',
-                        });
-                        setIsEditing(true);
-                      }}
-                      className="flex-1"
-                    >
-                      Edit
-                    </Button>
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      aria-label={m.altText ? `Delete media: ${m.altText}` : 'Delete unnamed item'}
-                      onClick={() => handleDelete(m.id)}
-                      className="flex-1"
-                    >
-                      Delete
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
+                  media={m}
+                  exportEligible={exportEligible}
+                  exportBlockReason={exportBlockReason}
+                  isPendingReview={isPendingReview}
+                  isSelected={exportEligible && selectedIdSet.has(m.id)}
+                  onToggleSelect={toggleSelectMedia}
+                  onEdit={handleEditMedia}
+                  onDelete={handleDelete}
+                />
+              )
+            )}
           </div>
         </>
       )}
@@ -2048,25 +2227,33 @@ export default function MediaDashboardPage() {
     [pendingPage, pendingLimit, applyPendingSnapshot]
   );
 
-  const fetchMedia = async (targetPage = page, options?: { background?: boolean }) => {
-    if (!options?.background) {
-      setLoading(true);
-      setError(null);
-    }
-    try {
-      const snapshot = await requestMediaSnapshot(targetPage, limit);
-      applyMediaSnapshot(snapshot, {
-        currentPage: page, setMedia, setTotal, setTotalPages, setPage, setError,
-      });
-    } catch (e: unknown) {
-      console.error(e);
-      setError(formatMediaError(e));
-    } finally {
+  const fetchMedia = useCallback(
+    async (targetPage = page, options?: { background?: boolean }) => {
       if (!options?.background) {
-        setLoading(false);
+        setLoading(true);
+        setError(null);
       }
-    }
-  };
+      try {
+        const snapshot = await requestMediaSnapshot(targetPage, limit);
+        applyMediaSnapshot(snapshot, {
+          currentPage: page,
+          setMedia,
+          setTotal,
+          setTotalPages,
+          setPage,
+          setError,
+        });
+      } catch (e: unknown) {
+        console.error(e);
+        setError(formatMediaError(e));
+      } finally {
+        if (!options?.background) {
+          setLoading(false);
+        }
+      }
+    },
+    [page, limit]
+  );
 
   const handleSetPage: React.Dispatch<React.SetStateAction<number>> = useCallback((nextPage) => {
     setLoading(true);

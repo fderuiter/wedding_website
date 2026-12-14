@@ -23,6 +23,26 @@ jest.mock('@/lib/apiClient', () => ({
   },
 }));
 
+const mediaImageRenderCounts = new Map<string, number>();
+
+jest.mock('@/components/MediaImage', () => {
+  const actual = jest.requireActual<typeof import('@/components/MediaImage')>(
+    '@/components/MediaImage'
+  );
+  const ActualMediaImage = actual.MediaImage;
+  const TrackedMediaImage = (props: React.ComponentProps<typeof ActualMediaImage>) => {
+    const id = props.media?.id;
+    if (id) {
+      mediaImageRenderCounts.set(id, (mediaImageRenderCounts.get(id) ?? 0) + 1);
+    }
+    return <ActualMediaImage {...props} />;
+  };
+  return {
+    ...actual,
+    MediaImage: TrackedMediaImage,
+  };
+});
+
 describe('MediaDashboardPage', () => {
   const mockGet = apiClient.get as jest.MockedFunction<typeof apiClient.get>;
   const mockPost = apiClient.post as jest.MockedFunction<typeof apiClient.post>;
@@ -32,6 +52,7 @@ describe('MediaDashboardPage', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mediaImageRenderCounts.clear();
   });
 
   it('renders EmptyState component with action button when media list is empty', async () => {
@@ -1680,5 +1701,385 @@ describe('MediaDashboardPage', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
+  });
+
+  it('resolves export eligibility and Pending Review badges from pendingMediaIdSet independently of server exportEligible and ignores empty mediaIds', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return {
+          pendingCount: 4,
+          photos: [
+            {
+              id: 'p-top',
+              mediaId: 'm-top-pending',
+              url: '/uploads/top.jpg',
+              createdAt: '2026-06-20T20:00:00.000Z',
+            },
+            {
+              id: 'p-nested',
+              url: '/uploads/nested.jpg',
+              createdAt: '2026-06-20T20:01:00.000Z',
+              data: { mediaId: 'm-nested-pending', url: '/uploads/nested.jpg' },
+            },
+            {
+              id: 'p-server-eligible',
+              mediaId: 'm-server-eligible',
+              url: '/uploads/server-eligible.jpg',
+              createdAt: '2026-06-20T20:02:00.000Z',
+            },
+            {
+              id: 'p-empty-id',
+              mediaId: '   ',
+              url: '/uploads/empty.jpg',
+              createdAt: '2026-06-20T20:03:00.000Z',
+              data: { mediaId: '', url: '/uploads/empty.jpg' },
+            },
+          ],
+          pagination: { page: 1, limit: 50, total: 4, totalPages: 1 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return {
+        data: [
+          {
+            id: 'm-top-pending',
+            url: '/uploads/top.jpg',
+            altText: 'Top Pending',
+            isDecorative: false,
+            publishToGallery: false,
+          },
+          {
+            id: 'm-nested-pending',
+            url: '/uploads/nested.jpg',
+            altText: 'Nested Pending',
+            isDecorative: false,
+            publishToGallery: false,
+          },
+          {
+            id: 'm-server-eligible',
+            url: '/uploads/server-eligible.jpg',
+            altText: 'Server Eligible Pending',
+            isDecorative: false,
+            publishToGallery: false,
+            exportEligible: true,
+            exportBlockReason: null,
+          },
+          {
+            id: 'm-unrelated',
+            url: '/uploads/unrelated.jpg',
+            altText: 'Unrelated Eligible',
+            isDecorative: false,
+            publishToGallery: true,
+            moderationStatus: 'APPROVED',
+          },
+        ],
+        total: 4,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      };
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('media-checkbox-m-unrelated')).toBeInTheDocument();
+      expect(screen.getByTestId('media-pending-badge-m-top-pending')).toBeInTheDocument();
+    });
+
+    // Matched via top-level mediaId and nested data.mediaId -> excluded from ZIP & Pending Review badge
+    expect(screen.getByTestId('media-checkbox-m-top-pending')).toBeDisabled();
+    expect(screen.getByTestId('media-export-excluded-badge-m-top-pending')).toBeInTheDocument();
+    expect(screen.getByTestId('media-pending-badge-m-top-pending')).toHaveTextContent(
+      'Pending Review'
+    );
+
+    expect(screen.getByTestId('media-checkbox-m-nested-pending')).toBeDisabled();
+    expect(screen.getByTestId('media-export-excluded-badge-m-nested-pending')).toBeInTheDocument();
+    expect(screen.getByTestId('media-pending-badge-m-nested-pending')).toHaveTextContent(
+      'Pending Review'
+    );
+
+    // Server-supplied exportEligible=true returns early in resolveMediaExportEligibility,
+    // but Pending Review badge remains independent of m.exportEligible
+    expect(screen.getByTestId('media-checkbox-m-server-eligible')).not.toBeDisabled();
+    expect(
+      screen.queryByTestId('media-export-excluded-badge-m-server-eligible')
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('media-pending-badge-m-server-eligible')).toHaveTextContent(
+      'Pending Review'
+    );
+
+    // Empty/whitespace mediaId in pendingPhotos does not mark unrelated items as pending
+    expect(screen.getByTestId('media-checkbox-m-unrelated')).not.toBeDisabled();
+    expect(screen.queryByTestId('media-pending-badge-m-unrelated')).not.toBeInTheDocument();
+    expect(screen.getByTestId('media-export-eligibility-summary')).toHaveTextContent(
+      '2 eligible items · 2 excluded from ZIP'
+    );
+  });
+
+  it('toggles media and pending select-all buttons cleanly and preserves cross-page pending selections', async () => {
+    const allPending = [
+      {
+        id: 'pending-p1-1',
+        url: '/uploads/p1-1.jpg',
+        caption: 'Page 1 Pending 1',
+        createdAt: '2026-06-20T20:00:00.000Z',
+      },
+      {
+        id: 'pending-p1-2',
+        url: '/uploads/p1-2.jpg',
+        caption: 'Page 1 Pending 2',
+        createdAt: '2026-06-20T20:01:00.000Z',
+      },
+      {
+        id: 'pending-p2-1',
+        url: '/uploads/p2-1.jpg',
+        caption: 'Page 2 Pending 1',
+        createdAt: '2026-06-20T20:02:00.000Z',
+      },
+    ];
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        const parsed = new URL(url, 'http://localhost');
+        const reqPage = Number(parsed.searchParams.get('page') || '1');
+        return {
+          photos: reqPage === 1 ? allPending.slice(0, 2) : allPending.slice(2),
+          pendingCount: 3,
+          pagination: { page: reqPage, limit: 2, total: 3, totalPages: 2 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return {
+        data: [
+          { id: 'm-p1-a', url: '/uploads/a.jpg', altText: 'Page 1 A', isDecorative: false, publishToGallery: true },
+          { id: 'm-p1-b', url: '/uploads/b.jpg', altText: 'Page 1 B', isDecorative: false, isSample: true },
+          { id: 'm-p1-c', url: '/uploads/c.jpg', altText: 'Page 1 C', isDecorative: false, publishToGallery: true },
+        ],
+        total: 3,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      };
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('media-checkbox-m-p1-a')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('3');
+    });
+
+    // Media select-all selects only eligible items and updates button label
+    const selectAllMediaBtn = screen.getByTestId('select-all-media-btn');
+    expect(selectAllMediaBtn).toHaveTextContent('Select Eligible Page Items');
+
+    fireEvent.click(selectAllMediaBtn);
+    expect(selectAllMediaBtn).toHaveTextContent('Deselect Eligible Page Items');
+    expect(screen.getByTestId('media-checkbox-m-p1-a')).toBeChecked();
+    expect(screen.getByTestId('media-checkbox-m-p1-b')).not.toBeChecked();
+    expect(screen.getByTestId('media-checkbox-m-p1-c')).toBeChecked();
+    expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+      'Export Eligible (2) (.zip)'
+    );
+
+    // Unchecking one eligible item flips label back to Select Eligible Page Items
+    fireEvent.click(screen.getByTestId('media-checkbox-m-p1-a'));
+    expect(selectAllMediaBtn).toHaveTextContent('Select Eligible Page Items');
+    expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+      'Export Eligible (1) (.zip)'
+    );
+
+    // Clicking select-all again selects remaining eligible item, then deselects all eligible items
+    fireEvent.click(selectAllMediaBtn);
+    expect(selectAllMediaBtn).toHaveTextContent('Deselect Eligible Page Items');
+    fireEvent.click(selectAllMediaBtn);
+    expect(selectAllMediaBtn).toHaveTextContent('Select Eligible Page Items');
+    expect(screen.queryByTestId('export-selected-admin-btn')).not.toBeInTheDocument();
+
+    // Pending moderation drawer select-all preserves cross-page selections
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    const selectAllPendingBtn = screen.getByTestId('select-all-pending-btn');
+    expect(selectAllPendingBtn).toHaveTextContent('Select Page Pending');
+
+    fireEvent.click(selectAllPendingBtn);
+    expect(selectAllPendingBtn).toHaveTextContent('Deselect Page Pending');
+    expect(screen.getByTestId('batch-approve-btn')).toHaveTextContent('Approve Selected (2)');
+
+    // Paginate to page 2 -> page 1 selections remain off-page, page 2 select-all starts unselected
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-checkbox-pending-p2-1')).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('select-all-pending-btn')).toHaveTextContent('Select Page Pending');
+    expect(screen.getByTestId('pending-selection-summary')).toHaveTextContent(
+      '0 on Page 2 · 2 off-page'
+    );
+
+    // Select page 2 -> total becomes 3 (1 on page 2 + 2 off-page)
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+    expect(screen.getByTestId('select-all-pending-btn')).toHaveTextContent(
+      'Deselect Page Pending'
+    );
+    expect(screen.getByTestId('batch-approve-btn')).toHaveTextContent('Approve Selected (3)');
+    expect(screen.getByTestId('pending-selection-summary')).toHaveTextContent(
+      '1 on Page 2 · 2 off-page'
+    );
+
+    // Deselect page 2 -> keeps the 2 off-page selections intact
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+    expect(screen.getByTestId('select-all-pending-btn')).toHaveTextContent('Select Page Pending');
+    expect(screen.getByTestId('batch-approve-btn')).toHaveTextContent('Approve Selected (2)');
+    expect(screen.getByTestId('pending-selection-summary')).toHaveTextContent(
+      '0 on Page 2 · 2 off-page'
+    );
+  });
+
+  it('does not re-render untouched media or pending cards while typing in caption/edit inputs and approves latest draft via pendingEditsRef', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return {
+          pendingCount: 3,
+          photos: [
+            {
+              id: 'pending-1',
+              mediaId: 'media-2',
+              url: '/uploads/p1.jpg',
+              caption: 'Initial 1',
+              uploaderName: 'Alice',
+              createdAt: '2026-06-20T20:00:00.000Z',
+              data: { mediaId: 'media-2', url: '/uploads/p1.jpg', status: 'PENDING' },
+            },
+            {
+              id: 'pending-2',
+              url: '/uploads/p2.jpg',
+              caption: 'Initial 2',
+              uploaderName: 'Bob',
+              createdAt: '2026-06-20T20:01:00.000Z',
+              data: { url: '/uploads/p2.jpg', status: 'PENDING' },
+            },
+            {
+              id: 'pending-3',
+              url: '/uploads/p3.jpg',
+              caption: 'Initial 3',
+              uploaderName: 'Cara',
+              createdAt: '2026-06-20T20:02:00.000Z',
+              data: { url: '/uploads/p3.jpg', status: 'PENDING' },
+            },
+          ],
+          pagination: { page: 1, limit: 50, total: 3, totalPages: 1 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return {
+        data: [
+          { id: 'media-1', url: '/uploads/m1.jpg', altText: 'Media One', isDecorative: false, publishToGallery: true },
+          { id: 'media-2', url: '/uploads/m2.jpg', altText: 'Media Two', isDecorative: false, publishToGallery: false },
+          { id: 'media-3', url: '/uploads/m3.jpg', altText: 'Media Three', isDecorative: false, publishToGallery: true },
+        ],
+        total: 3,
+        page: 1,
+        limit: 20,
+        totalPages: 1,
+      };
+    });
+    mockPatch.mockResolvedValue({ success: true });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('3');
+      expect(screen.getByTestId('media-checkbox-media-3')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    expect(screen.getByTestId('pending-photo-card-pending-3')).toBeInTheDocument();
+
+    // Snapshot render counts after initial mount and drawer open
+    const beforePendingTyping = {
+      'pending-1': mediaImageRenderCounts.get('pending-1') ?? 0,
+      'pending-2': mediaImageRenderCounts.get('pending-2') ?? 0,
+      'pending-3': mediaImageRenderCounts.get('pending-3') ?? 0,
+      'media-1': mediaImageRenderCounts.get('media-1') ?? 0,
+      'media-2': mediaImageRenderCounts.get('media-2') ?? 0,
+      'media-3': mediaImageRenderCounts.get('media-3') ?? 0,
+    };
+
+    // Type multiple keystrokes in pending-1 caption and uploader inputs
+    const pendingCaptionInput = screen.getByTestId('pending-caption-input-pending-1');
+    const pendingUploaderInput = screen.getByTestId('pending-uploader-input-pending-1');
+    for (let i = 1; i <= 5; i += 1) {
+      fireEvent.change(pendingCaptionInput, { target: { value: `Draft caption ${i}` } });
+    }
+    fireEvent.change(pendingUploaderInput, { target: { value: 'Alice & Sam' } });
+
+    // Only pending-1 should have re-rendered; all untouched pending and media cards stay unchanged
+    expect(mediaImageRenderCounts.get('pending-1')).toBeGreaterThan(
+      beforePendingTyping['pending-1']
+    );
+    expect(mediaImageRenderCounts.get('pending-2')).toBe(beforePendingTyping['pending-2']);
+    expect(mediaImageRenderCounts.get('pending-3')).toBe(beforePendingTyping['pending-3']);
+    expect(mediaImageRenderCounts.get('media-1')).toBe(beforePendingTyping['media-1']);
+    expect(mediaImageRenderCounts.get('media-2')).toBe(beforePendingTyping['media-2']);
+    expect(mediaImageRenderCounts.get('media-3')).toBe(beforePendingTyping['media-3']);
+
+    // Open Media Edit form and type in caption & uploader inputs -> zero card re-renders
+    fireEvent.click(screen.getByRole('button', { name: 'Edit media: Media One' }));
+    const beforeEditTyping = {
+      'pending-1': mediaImageRenderCounts.get('pending-1') ?? 0,
+      'pending-2': mediaImageRenderCounts.get('pending-2') ?? 0,
+      'pending-3': mediaImageRenderCounts.get('pending-3') ?? 0,
+      'media-1': mediaImageRenderCounts.get('media-1') ?? 0,
+      'media-2': mediaImageRenderCounts.get('media-2') ?? 0,
+      'media-3': mediaImageRenderCounts.get('media-3') ?? 0,
+    };
+
+    const mediaCaptionInput = screen.getByTestId('media-caption-input');
+    const mediaUploaderInput = screen.getByTestId('media-uploader-input');
+    for (let i = 1; i <= 5; i += 1) {
+      fireEvent.change(mediaCaptionInput, { target: { value: `Edited media caption ${i}` } });
+    }
+    fireEvent.change(mediaUploaderInput, { target: { value: 'Photographer' } });
+
+    expect(mediaImageRenderCounts.get('pending-1')).toBe(beforeEditTyping['pending-1']);
+    expect(mediaImageRenderCounts.get('pending-2')).toBe(beforeEditTyping['pending-2']);
+    expect(mediaImageRenderCounts.get('pending-3')).toBe(beforeEditTyping['pending-3']);
+    expect(mediaImageRenderCounts.get('media-1')).toBe(beforeEditTyping['media-1']);
+    expect(mediaImageRenderCounts.get('media-2')).toBe(beforeEditTyping['media-2']);
+    expect(mediaImageRenderCounts.get('media-3')).toBe(beforeEditTyping['media-3']);
+
+    // Approve pending-1 immediately after typing -> handleApprove reads latest draft via pendingEditsRef
+    fireEvent.click(screen.getByTestId('approve-photo-pending-1'));
+    await waitFor(() => {
+      expect(mockPatch).toHaveBeenCalledWith('/api/admin/photos/moderation', {
+        id: 'pending-1',
+        action: 'approve',
+        caption: 'Draft caption 5',
+        uploaderName: 'Alice & Sam',
+      });
+    });
   });
 });
