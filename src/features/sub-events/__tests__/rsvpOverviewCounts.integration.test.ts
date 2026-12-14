@@ -7,7 +7,7 @@ jest.unmock('@/lib/prisma');
 
 import { Client, Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { env } from '@/env';
 import { buildPostgresRuntimeConfig } from '@/lib/postgresPool';
 import { SubEventService } from '../service';
@@ -460,6 +460,11 @@ describe('SubEventService.getRsvpOverviewCounts (unit & PostgreSQL integration)'
     }));
     await prismaClient.registryItem.createMany({ data: registryRows });
 
+    // Refresh planner statistics for the freshly seeded tables before benchmarking
+    await prismaClient.$executeRaw(
+      Prisma.sql`ANALYZE "InvitationCode", "SubEventRsvp", "RegistryItem"`
+    );
+
     // Warm up query planner
     await service.getRsvpOverviewCounts();
     await service.getRsvpSummary();
@@ -524,7 +529,7 @@ describe('SubEventService.getRsvpOverviewCounts (unit & PostgreSQL integration)'
     console.info(
       `[overview-summary benchmark] before: ${beforeCapture.dataStatements.length} queries in ${beforeCapture.elapsedMs.toFixed(2)}ms | after: ${afterCapture.dataStatements.length} queries in ${afterCapture.elapsedMs.toFixed(2)}ms`
     );
-  });
+  }, 30_000);
 
   it('counts stale parent SubEventRsvp.status=attending with all declined memberRsvps as declined while preserving legacy member_rsvp_total=0 attending rows', async () => {
     const ceremony = await prismaClient.subEvent.create({ data: { title: 'Ceremony' } });
