@@ -8,7 +8,7 @@ import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { FormGroup, FormMessage, Input, Label, Select } from '@/components/ui/forms';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
-import type { MealOptionDTO } from '@/features/sub-events';
+import type { CustomRsvpQuestionDTO, MealOptionDTO } from '@/features/sub-events';
 import type { GuestHouseholdMemberItem } from '@/hooks/useGuestAddressPortal';
 import type {
   ScheduleMemberRsvpItem,
@@ -262,6 +262,116 @@ const WorkspaceEventMemberRow = memo(function WorkspaceEventMemberRow({
           )}
         </div>
       )}
+    </div>
+  );
+});
+
+interface WorkspaceEventCustomQuestionsSectionProps {
+  surfaceId: string;
+  eventId: string;
+  eventCustomQuestions: CustomRsvpQuestionDTO[];
+  customAnswers: Record<string, string>;
+  fieldErrors: Record<string, string>;
+  isControlDisabled: boolean;
+  hasWorkspaceAlert: boolean;
+  onUpdateRsvp: (_subEventId: string, _updates: Partial<SubEventRsvpData>) => void;
+}
+
+const WorkspaceEventCustomQuestionsSection = memo(function WorkspaceEventCustomQuestionsSection({
+  surfaceId,
+  eventId,
+  eventCustomQuestions,
+  customAnswers,
+  fieldErrors,
+  isControlDisabled,
+  hasWorkspaceAlert,
+  onUpdateRsvp,
+}: WorkspaceEventCustomQuestionsSectionProps) {
+  return (
+    <div
+      data-testid={`rsvp-questions-${eventId}`}
+      className="rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50/80 dark:bg-zinc-900/60 p-3.5 space-y-2.5"
+    >
+      <p className="text-xs font-semibold text-gray-800 dark:text-zinc-200">
+        Additional RSVP Questions
+      </p>
+      <div className="space-y-2.5">
+        {eventCustomQuestions.map((question) => {
+          const qControlId = `workspace-q-${surfaceId}-${eventId}-${question.id}`;
+          const currentAnswer = customAnswers[question.id] ?? '';
+          const questionError = fieldErrors[`customAnswers.${question.id}`];
+
+          return (
+            <FormGroup
+              key={question.id}
+              required={question.required}
+              state={questionError ? 'error' : 'default'}
+              busy={isControlDisabled}
+            >
+              <Label
+                htmlFor={qControlId}
+                className="text-xs font-medium text-gray-700 dark:text-zinc-300 mb-1"
+              >
+                {question.prompt}
+              </Label>
+              {question.type === 'choice' ? (
+                <Select
+                  id={qControlId}
+                  busy={isControlDisabled}
+                  value={currentAnswer}
+                  onChange={(e) => {
+                    if (isControlDisabled) return;
+                    onUpdateRsvp(eventId, {
+                      customAnswers: {
+                        ...customAnswers,
+                        [question.id]: e.target.value,
+                      },
+                    });
+                  }}
+                  style={{ borderRadius: '0.5rem' }}
+                  className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
+                >
+                  <option value="">Select an option...</option>
+                  {currentAnswer && !question.options.includes(currentAnswer) && (
+                    <option value={currentAnswer}>
+                      {`${currentAnswer} (Unavailable — previously selected)`}
+                    </option>
+                  )}
+                  {question.options.map((choice) => (
+                    <option key={choice} value={choice}>
+                      {choice}
+                    </option>
+                  ))}
+                </Select>
+              ) : (
+                <Input
+                  id={qControlId}
+                  type="text"
+                  sizeVariant="compact"
+                  busy={isControlDisabled}
+                  value={currentAnswer}
+                  onChange={(e) => {
+                    if (isControlDisabled) return;
+                    onUpdateRsvp(eventId, {
+                      customAnswers: {
+                        ...customAnswers,
+                        [question.id]: e.target.value,
+                      },
+                    });
+                  }}
+                  style={{ borderRadius: '0.5rem' }}
+                  className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
+                />
+              )}
+              {questionError && (
+                <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
+                  {questionError}
+                </FormMessage>
+              )}
+            </FormGroup>
+          );
+        })}
+      </div>
     </div>
   );
 });
@@ -703,91 +813,16 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
         </div>
 
         {anyAttending && eventCustomQuestions.length > 0 && (
-          <div
-            data-testid={`rsvp-questions-${event.id}`}
-            className="rounded-xl border border-gray-200 dark:border-zinc-700 bg-gray-50/80 dark:bg-zinc-900/60 p-3.5 space-y-2.5"
-          >
-            <p className="text-xs font-semibold text-gray-800 dark:text-zinc-200">
-              Additional RSVP Questions
-            </p>
-            <div className="space-y-2.5">
-              {eventCustomQuestions.map((question) => {
-                const qControlId = `workspace-q-${surfaceId}-${event.id}-${question.id}`;
-                const currentAnswer = itemState.current.customAnswers[question.id] ?? '';
-                const questionError = itemState.fieldErrors[`customAnswers.${question.id}`];
-
-                return (
-                  <FormGroup
-                    key={question.id}
-                    required={question.required}
-                    state={questionError ? 'error' : 'default'}
-                    busy={isControlDisabled}
-                  >
-                    <Label
-                      htmlFor={qControlId}
-                      className="text-xs font-medium text-gray-700 dark:text-zinc-300 mb-1"
-                    >
-                      {question.prompt}
-                    </Label>
-                    {question.type === 'choice' ? (
-                      <Select
-                        id={qControlId}
-                        busy={isControlDisabled}
-                        value={currentAnswer}
-                        onChange={(e) => {
-                          if (isControlDisabled) return;
-                          onUpdateRsvp(event.id, {
-                            customAnswers: {
-                              ...itemState.current.customAnswers,
-                              [question.id]: e.target.value,
-                            },
-                          });
-                        }}
-                        style={{ borderRadius: '0.5rem' }}
-                        className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
-                      >
-                        <option value="">Select an option...</option>
-                        {currentAnswer && !question.options.includes(currentAnswer) && (
-                          <option value={currentAnswer}>
-                            {`${currentAnswer} (Unavailable — previously selected)`}
-                          </option>
-                        )}
-                        {question.options.map((choice) => (
-                          <option key={choice} value={choice}>
-                            {choice}
-                          </option>
-                        ))}
-                      </Select>
-                    ) : (
-                      <Input
-                        id={qControlId}
-                        type="text"
-                        sizeVariant="compact"
-                        busy={isControlDisabled}
-                        value={currentAnswer}
-                        onChange={(e) => {
-                          if (isControlDisabled) return;
-                          onUpdateRsvp(event.id, {
-                            customAnswers: {
-                              ...itemState.current.customAnswers,
-                              [question.id]: e.target.value,
-                            },
-                          });
-                        }}
-                        style={{ borderRadius: '0.5rem' }}
-                        className="h-auto px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-zinc-700 text-gray-900 dark:text-white"
-                      />
-                    )}
-                    {questionError && (
-                      <FormMessage role={hasWorkspaceAlert ? 'none' : undefined}>
-                        {questionError}
-                      </FormMessage>
-                    )}
-                  </FormGroup>
-                );
-              })}
-            </div>
-          </div>
+          <WorkspaceEventCustomQuestionsSection
+            surfaceId={surfaceId}
+            eventId={event.id}
+            eventCustomQuestions={eventCustomQuestions}
+            customAnswers={itemState.current.customAnswers}
+            fieldErrors={itemState.fieldErrors}
+            isControlDisabled={isControlDisabled}
+            hasWorkspaceAlert={hasWorkspaceAlert}
+            onUpdateRsvp={onUpdateRsvp}
+          />
         )}
 
         <FormGroup busy={isControlDisabled}>
@@ -1054,6 +1089,19 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
             );
           })}
         </div>
+      )}
+
+      {isAttending && eventCustomQuestions.length > 0 && (
+        <WorkspaceEventCustomQuestionsSection
+          surfaceId={surfaceId}
+          eventId={event.id}
+          eventCustomQuestions={eventCustomQuestions}
+          customAnswers={itemState.current.customAnswers}
+          fieldErrors={itemState.fieldErrors}
+          isControlDisabled={isControlDisabled}
+          hasWorkspaceAlert={hasWorkspaceAlert}
+          onUpdateRsvp={onUpdateRsvp}
+        />
       )}
 
       <FormGroup busy={isControlDisabled}>

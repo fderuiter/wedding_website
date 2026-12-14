@@ -1766,6 +1766,343 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     );
   });
 
+  it('renders required text and choice custom questions in legacy mode, validates with aria-invalid/FormMessage/focus handoff, submits customAnswers, and passes jest-axe', async () => {
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/schedule') && (!init?.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'se-legacy-reception',
+                title: 'Evening Reception',
+                description: 'Dinner and dancing.',
+                startTime: '2026-10-17T22:00:00.000Z',
+                endTime: '2026-10-18T03:00:00.000Z',
+                category: 'Reception',
+                locationName: 'Grand Ballroom',
+                location: '200 Harbor Ave',
+                attireRules: 'Cocktail Attire',
+                isPrivate: false,
+                isReadOnly: false,
+                mealOptions: [
+                  {
+                    id: 'meal-salmon',
+                    label: 'Herb-Crusted Salmon',
+                    description: 'With lemon beurre blanc',
+                    dietaryTags: ['GF'],
+                  },
+                ],
+                customQuestions: [
+                  {
+                    id: 'q-song',
+                    prompt: 'Song Request',
+                    type: 'text',
+                    required: true,
+                    options: [],
+                  },
+                  {
+                    id: 'q-shuttle',
+                    prompt: 'Shuttle Pickup',
+                    type: 'choice',
+                    required: true,
+                    options: ['Downtown Hotel', 'Self-drive'],
+                  },
+                ],
+                userRsvp: {
+                  status: 'pending',
+                  plusOneCount: 0,
+                  plusOneNames: [],
+                  mealSelections: [],
+                  dietaryNotes: '',
+                  customAnswers: {},
+                },
+              },
+            ],
+            householdMembers: [],
+            plusOneAllocations: 0,
+            savedPlusOneNames: [],
+            rsvpOpen: true,
+            rsvpDeadlineDate: '2026-10-01',
+            rsvpFormattedDeadline: 'October 1, 2026',
+            rsvpClosedMessage: '',
+            showAddToCalendar: true,
+            timezone: 'UTC',
+          }),
+        };
+      }
+
+      if (url.includes('/api/rsvp') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        submittedPayloads.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              items: [
+                {
+                  subEventId: 'se-legacy-reception',
+                  status: 'attending',
+                  plusOneCount: 0,
+                  plusOneNames: [],
+                  mealSelections: ['meal-salmon'],
+                  dietaryNotes: '',
+                  customAnswers: {
+                    'q-song': 'September',
+                    'q-shuttle': 'Downtown Hotel',
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="LEGACYQ26" guestName="Jordan Lee" />
+      </ToastProvider>
+    );
+
+    const card = await screen.findByTestId('rsvp-card-se-legacy-reception');
+
+    // Pending legacy response hides custom questions
+    expect(within(card).queryByTestId('rsvp-questions-se-legacy-reception')).not.toBeInTheDocument();
+
+    // Declined legacy response also hides custom questions
+    fireEvent.click(within(card).getByRole('radio', { name: /Declined/i }));
+    expect(within(card).queryByTestId('rsvp-questions-se-legacy-reception')).not.toBeInTheDocument();
+
+    // Attending reveals custom questions between meal choices and dietary notes
+    fireEvent.click(within(card).getByRole('radio', { name: /Attending/i }));
+    const questionsSection = within(card).getByTestId('rsvp-questions-se-legacy-reception');
+    expect(questionsSection).toBeInTheDocument();
+
+    const mealSelect = within(card).getByLabelText(/Entrée Choice for Jordan Lee/i);
+    const dietaryInput = within(card).getByLabelText(/Dietary Notes \(Optional\)/i);
+    expect(
+      Boolean(mealSelect.compareDocumentPosition(questionsSection) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+    expect(
+      Boolean(questionsSection.compareDocumentPosition(dietaryInput) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+
+    // Select entrée so custom questions are the first invalid controls
+    fireEvent.change(mealSelect, { target: { value: 'meal-salmon' } });
+
+    const songInput = within(questionsSection).getByLabelText(/Song Request/i);
+    const shuttleSelect = within(questionsSection).getByLabelText(/Shuttle Pickup/i);
+    expect(songInput).toHaveAttribute('aria-required', 'true');
+    expect(shuttleSelect).toHaveAttribute('aria-required', 'true');
+
+    // Submit with missing required custom question answers
+    fireEvent.click(within(card).getByTestId('rsvp-save-event-se-legacy-reception'));
+
+    await screen.findByTestId('rsvp-workspace-error-banner');
+    expect(songInput).toHaveAttribute('aria-invalid', 'true');
+    expect(shuttleSelect).toHaveAttribute('aria-invalid', 'true');
+
+    const songDescribedBy = songInput.getAttribute('aria-describedby');
+    expect(songDescribedBy).toBeTruthy();
+    const songMessage = document.getElementById(songDescribedBy!);
+    expect(songMessage).toHaveTextContent(/Please answer required question: "Song Request"\./i);
+    expect(songMessage).not.toHaveAttribute('role');
+    expect(songMessage).not.toHaveAttribute('aria-live');
+
+    const shuttleDescribedBy = shuttleSelect.getAttribute('aria-describedby');
+    expect(shuttleDescribedBy).toBeTruthy();
+    const shuttleMessage = document.getElementById(shuttleDescribedBy!);
+    expect(shuttleMessage).toHaveTextContent(/Please answer required question: "Shuttle Pickup"\./i);
+    expect(shuttleMessage).not.toHaveAttribute('role');
+    expect(shuttleMessage).not.toHaveAttribute('aria-live');
+
+    // focusFirstInvalidControl places focus deterministically on the first invalid custom question
+    await waitFor(() => {
+      expect(songInput).toHaveFocus();
+    });
+
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Answer both required questions and submit successfully
+    fireEvent.change(songInput, { target: { value: 'September' } });
+    fireEvent.change(shuttleSelect, { target: { value: 'Downtown Hotel' } });
+    fireEvent.click(within(card).getByTestId('rsvp-save-event-se-legacy-reception'));
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+
+    const rsvps = submittedPayloads[0].rsvps as Array<Record<string, unknown>>;
+    expect(rsvps).toEqual([
+      expect.objectContaining({
+        subEventId: 'se-legacy-reception',
+        status: 'attending',
+        mealSelections: ['meal-salmon'],
+        customAnswers: {
+          'q-song': 'September',
+          'q-shuttle': 'Downtown Hotel',
+        },
+      }),
+    ]);
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('renders stale choice option fallback in legacy mode, flags invalid submission with focus handoff, and allows updating to a valid option', async () => {
+    const submittedPayloads: Array<Record<string, unknown>> = [];
+
+    mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/schedule') && (!init?.method || init.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'se-legacy-stale',
+                title: 'Welcome Reception',
+                description: 'Drinks by the harbor.',
+                startTime: '2026-10-16T22:00:00.000Z',
+                endTime: '2026-10-17T00:00:00.000Z',
+                category: 'Welcome',
+                locationName: 'Harbor Patio',
+                location: '100 Pier Way',
+                attireRules: 'Smart Casual',
+                isPrivate: false,
+                isReadOnly: false,
+                mealOptions: [],
+                customQuestions: [
+                  {
+                    id: 'q-shuttle',
+                    prompt: 'Shuttle Pickup',
+                    type: 'choice',
+                    required: true,
+                    options: ['Downtown Hotel', 'Self-drive'],
+                  },
+                ],
+                userRsvp: {
+                  status: 'attending',
+                  plusOneCount: 0,
+                  plusOneNames: [],
+                  mealSelections: [],
+                  dietaryNotes: '',
+                  customAnswers: {
+                    'q-shuttle': 'Removed Airport Van',
+                  },
+                },
+              },
+            ],
+            householdMembers: [],
+            plusOneAllocations: 0,
+            savedPlusOneNames: [],
+            rsvpOpen: true,
+            rsvpDeadlineDate: '2026-10-01',
+            rsvpFormattedDeadline: 'October 1, 2026',
+            rsvpClosedMessage: '',
+            showAddToCalendar: true,
+            timezone: 'UTC',
+          }),
+        };
+      }
+
+      if (url.includes('/api/rsvp') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+        submittedPayloads.push(parsed);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              items: [
+                {
+                  subEventId: 'se-legacy-stale',
+                  status: 'attending',
+                  plusOneCount: 0,
+                  plusOneNames: [],
+                  mealSelections: [],
+                  dietaryNotes: '',
+                  customAnswers: {
+                    'q-shuttle': 'Downtown Hotel',
+                  },
+                },
+              ],
+            },
+          }),
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    });
+
+    const { container } = render(
+      <ToastProvider>
+        <HouseholdRsvpWorkspace invitationCode="LEGACYSTALE26" guestName="Jordan Lee" />
+      </ToastProvider>
+    );
+
+    const card = await screen.findByTestId('rsvp-card-se-legacy-stale');
+    const shuttleSelect = within(card).getByLabelText(/Shuttle Pickup/i) as HTMLSelectElement;
+    expect(shuttleSelect.value).toBe('Removed Airport Van');
+    expect(
+      within(shuttleSelect).getByRole('option', {
+        name: /Removed Airport Van \(Unavailable — previously selected\)/i,
+      })
+    ).toBeInTheDocument();
+
+    // Submitting stale choice triggers validation error and focus placement
+    fireEvent.click(within(card).getByTestId('rsvp-save-event-se-legacy-stale'));
+    await screen.findByTestId('rsvp-workspace-error-banner');
+    expect(shuttleSelect).toHaveAttribute('aria-invalid', 'true');
+    const describedBy = shuttleSelect.getAttribute('aria-describedby');
+    expect(describedBy).toBeTruthy();
+    expect(document.getElementById(describedBy!)).toHaveTextContent(
+      /Please choose a valid option for "Shuttle Pickup"\./i
+    );
+    await waitFor(() => {
+      expect(shuttleSelect).toHaveFocus();
+    });
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Selecting a valid option succeeds
+    fireEvent.change(shuttleSelect, { target: { value: 'Downtown Hotel' } });
+    fireEvent.click(within(card).getByTestId('rsvp-save-event-se-legacy-stale'));
+
+    await waitFor(() => {
+      expect(submittedPayloads.length).toBe(1);
+    });
+    const rsvps = submittedPayloads[0].rsvps as Array<Record<string, unknown>>;
+    expect(rsvps).toEqual([
+      expect.objectContaining({
+        subEventId: 'se-legacy-stale',
+        status: 'attending',
+        customAnswers: {
+          'q-shuttle': 'Downtown Hotel',
+        },
+      }),
+    ]);
+  });
+
   it('announces standalone WorkspaceEventCard save success via inline role="status" in both relational and legacy modes and passes jest-axe', async () => {
     const baseEvent = {
       id: 'se-welcome',
