@@ -24,6 +24,7 @@ jobs:
       db_image: ${{ steps.resolve-db-image.outputs.db_image }}
       portal_base_path: ${{ steps.resolve-pages-base-paths.outputs.portal_base_path }}
       demo_base_path: ${{ steps.resolve-pages-base-paths.outputs.demo_base_path }}
+      demo_site_base_url: ${{ steps.resolve-pages-base-paths.outputs.demo_site_base_url }}
       storybook_base_path: ${{ steps.resolve-pages-base-paths.outputs.storybook_base_path }}
       docs_only: ${{ steps.filter.outputs.docs_only }}
       app_or_tests: ${{ steps.filter.outputs.app_or_tests }}
@@ -910,13 +911,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .next-export/cache
-          key: ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'scripts/build-export.mjs', 'public/**', 'src/**') }}
+          key: ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ needs.changes.outputs.demo_site_base_url }}-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'scripts/build-export.mjs', 'public/**', 'src/**') }}
           restore-keys: |
-            ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ hashFiles('package-lock.json') }}-
+            ${{ runner.os }}-next-export-${{ needs.changes.outputs.demo_base_path }}-${{ needs.changes.outputs.demo_site_base_url }}-${{ hashFiles('package-lock.json') }}-
       - name: Build static HTML showcase
         timeout-minutes: 10
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ needs.changes.outputs.demo_base_path }}
+          SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}
         run: |
           set -o pipefail
           npm run build:export 2>&1 | tee static-export-build.log
@@ -1545,27 +1547,34 @@ jobs:
         if: steps.freshness.outputs.is_latest == 'true'
         env:
           CONFIGURED_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin || steps.pages.outputs.base_url }}
+          GH_REPO: ${{ github.repository }}
           VERIFIED_PORTAL_BASE: ${{ needs.changes.outputs.portal_base_path }}
           VERIFIED_DEMO_BASE: ${{ needs.changes.outputs.demo_base_path }}
+          VERIFIED_DEMO_SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}
           VERIFIED_STORYBOOK_BASE: ${{ needs.changes.outputs.storybook_base_path }}
           BUILT_STORYBOOK_BASE: ${{ needs.storybook-build.outputs.storybook_base_path }}
         run: |
           RESOLVED_LINES=$(node scripts/build-pages-bundle.mjs --resolve-base-paths --base-path "$CONFIGURED_BASE_PATH")
           EXPECTED_PORTAL_BASE=""
           EXPECTED_DEMO_BASE=""
+          EXPECTED_DEMO_SITE_BASE_URL=""
           EXPECTED_STORYBOOK_BASE=""
           while IFS='=' read -r key val; do
             case "$key" in
               portal_base_path) EXPECTED_PORTAL_BASE="$val" ;;
               demo_base_path) EXPECTED_DEMO_BASE="$val" ;;
+              demo_site_base_url) EXPECTED_DEMO_SITE_BASE_URL="$val" ;;
               storybook_base_path) EXPECTED_STORYBOOK_BASE="$val" ;;
             esac
           done <<< "$RESOLVED_LINES"
           echo "expected_portal_base=${EXPECTED_PORTAL_BASE}" >> "$GITHUB_OUTPUT"
           echo "expected_demo_base=${EXPECTED_DEMO_BASE}" >> "$GITHUB_OUTPUT"
+          echo "expected_demo_site_base_url=${EXPECTED_DEMO_SITE_BASE_URL}" >> "$GITHUB_OUTPUT"
           echo "expected_storybook_base=${EXPECTED_STORYBOOK_BASE}" >> "$GITHUB_OUTPUT"
           if [ "$EXPECTED_PORTAL_BASE" = "$VERIFIED_PORTAL_BASE" ] && \
              [ "$EXPECTED_DEMO_BASE" = "$VERIFIED_DEMO_BASE" ] && \
+             [ "$EXPECTED_DEMO_SITE_BASE_URL" = "$VERIFIED_DEMO_SITE_BASE_URL" ] && \
              [ "$EXPECTED_STORYBOOK_BASE" = "$VERIFIED_STORYBOOK_BASE" ] && \
              [ "$BUILT_STORYBOOK_BASE" = "$EXPECTED_STORYBOOK_BASE" ]; then
             echo "reuse_bundle=true" >> "$GITHUB_OUTPUT"
@@ -1608,12 +1617,14 @@ jobs:
         timeout-minutes: 10
         env:
           EXPECTED_DEMO_BASE: ${{ steps.base-check.outputs.expected_demo_base }}
+          EXPECTED_DEMO_SITE_BASE_URL: ${{ steps.base-check.outputs.expected_demo_site_base_url }}
           BUILT_DEMO_BASE: ${{ needs.changes.outputs.demo_base_path }}
+          BUILT_DEMO_SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}
         run: |
-          if [ "$BUILT_DEMO_BASE" != "$EXPECTED_DEMO_BASE" ]; then
-            echo "Rebuilding static demo for Pages base path: ${EXPECTED_DEMO_BASE}"
+          if [ "$BUILT_DEMO_BASE" != "$EXPECTED_DEMO_BASE" ] || [ "$BUILT_DEMO_SITE_BASE_URL" != "$EXPECTED_DEMO_SITE_BASE_URL" ]; then
+            echo "Rebuilding static demo for Pages base path: ${EXPECTED_DEMO_BASE} (${EXPECTED_DEMO_SITE_BASE_URL})"
             set -o pipefail
-            NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export 2>&1 | tee static-export-build.log
+            SITE_BASE_URL="$EXPECTED_DEMO_SITE_BASE_URL" NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export 2>&1 | tee static-export-build.log
             if grep -Fq "[PageQueryError]" static-export-build.log; then
               echo "Error: Static export emitted [PageQueryError] diagnostics during prerendering!"
               rm -f static-export-build.log

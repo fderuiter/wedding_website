@@ -1,6 +1,11 @@
 import type { Metadata, Viewport } from 'next';
 import { getAppConfig, toUnauthenticatedAppConfig } from '@/lib/config';
-import { stripBasePath, withBasePath } from '@/lib/basePath';
+import {
+  resolveAbsoluteUrl,
+  resolveSiteBaseUrl,
+  stripBasePath,
+  withBasePath,
+} from '@/lib/basePath';
 import { getLocalImageDimensions } from '@/utils/image-metadata';
 import {
   getValidatedCanonicalUrl,
@@ -98,15 +103,13 @@ export async function generateMetadata(): Promise<Metadata> {
     ? `Join ${partner1} and ${partner2} for their wedding celebration${venueLoc}.`
     : 'Welcome to our wedding website.';
 
+  const resolvedSiteUrl = resolveSiteBaseUrl(siteUrl);
   const unprefixedOgImageUrl = stripBasePath(ogImageUrl);
-  const prefixedOgImageUrl = withBasePath(ogImageUrl);
   const siteConfig = {
     title: config.seoTitle || defaultTitle,
     description: config.seoDescription || defaultDescription,
-    url: siteUrl,
-    ogImage: ogImageUrl.startsWith('http')
-      ? ogImageUrl
-      : `${siteUrl}${prefixedOgImageUrl.startsWith('/') ? prefixedOgImageUrl : `/${prefixedOgImageUrl}`}`,
+    url: resolvedSiteUrl,
+    ogImage: resolveAbsoluteUrl(resolvedSiteUrl, ogImageUrl),
     favicon: withBasePath(faviconUrl),
   };
 
@@ -131,7 +134,7 @@ export async function generateMetadata(): Promise<Metadata> {
     },
     description: siteConfig.description,
     keywords: dynamicKeywords,
-    authors: [{ name: brandIdentity, url: config.baseUrl }],
+    authors: [{ name: brandIdentity, url: siteConfig.url }],
     creator: brandIdentity,
     publisher: brandIdentity,
     ...(!isAuthenticated
@@ -179,10 +182,11 @@ export function createPageMetadata({
   canonical,
   noIndex = false,
 }: PageMetadataOptions): Metadata {
+  const resolvedCanonical = canonical ? stripBasePath(canonical) : undefined;
   return {
     title,
     ...(description ? { description } : {}),
-    ...(canonical ? { alternates: { canonical } } : {}),
+    ...(resolvedCanonical ? { alternates: { canonical: resolvedCanonical } } : {}),
     ...(noIndex
       ? {
         robots: {

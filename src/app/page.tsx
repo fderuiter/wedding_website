@@ -1,6 +1,6 @@
 import { Metadata } from 'next';
 import HomePageClient from '@/components/home/HomePageClient';
-import { withBasePath } from '@/lib/basePath';
+import { resolveAbsoluteUrl, resolveSiteBaseUrl } from '@/lib/basePath';
 import { getAppConfig, toPublicAppConfig } from '@/lib/config';
 import { attractionsRepository, type AttractionDTO } from '@/features/attractions';
 import { subEventService } from '@/features/sub-events';
@@ -49,10 +49,9 @@ export async function generateMetadata(): Promise<Metadata> {
       ? `Join ${partner1} and ${partner2} for their wedding celebration${cleanVenueName ? ` at ${cleanVenueName}` : ''}.`
       : 'Welcome to our wedding website.'
   );
-  const baseUrl = config.baseUrl || 'http://localhost:3000';
+  const baseUrl = resolveSiteBaseUrl(config.baseUrl || 'http://localhost:3000');
   const ogImageUrl = config.ogImageUrl || '/images/placeholder.png';
-  const prefixedOgImageUrl = withBasePath(ogImageUrl);
-  const imageUrl = ogImageUrl.startsWith('http') ? ogImageUrl : `${baseUrl}${prefixedOgImageUrl}`;
+  const imageUrl = resolveAbsoluteUrl(baseUrl, ogImageUrl);
 
   const addressFields: Record<string, string> = {};
   if (cleanStreetAddress) addressFields.streetAddress = cleanStreetAddress;
