@@ -67,6 +67,7 @@ const MIME_TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.ttf': 'font/ttf',
   '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
   '.wasm': 'application/wasm',
 };
 
@@ -247,6 +248,22 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       expect(escapedResponse.status()).toBe(404);
     }
 
+    // Verify crawler metadata endpoints (sitemap.xml and robots.txt)
+    const sitemapResponse = await page.request.get(`${origin}${PORTAL_BASE_PATH}sitemap.xml`);
+    expect(sitemapResponse.status()).toBe(200);
+    const sitemapBody = await sitemapResponse.text();
+    expect(sitemapBody).toContain('<urlset');
+    expect(sitemapBody).toContain(`${PORTAL_BASE_PATH}architecture/architecture.html`);
+
+    const robotsResponse = await page.request.get(`${origin}${PORTAL_BASE_PATH}robots.txt`);
+    expect(robotsResponse.status()).toBe(200);
+    const robotsBody = await robotsResponse.text();
+    expect(robotsBody).toContain('User-agent: *');
+    expect(robotsBody).toContain('Allow: /');
+    expect(robotsBody).toMatch(
+      new RegExp(`Sitemap:\\s+https?://[^\\s]+${escapeRegExp(PORTAL_BASE_PATH)}sitemap\\.xml`)
+    );
+
     await page.goto(`${origin}${PORTAL_BASE_PATH}`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('link', { name: 'Live Demo' }).first()).toHaveAttribute(
       'href',
@@ -256,13 +273,77 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       'href',
       `${STORYBOOK_BASE_PATH}/`
     );
+    await expect(page.getByRole('link', { name: 'View on GitHub' }).first()).toHaveAttribute(
+      'href',
+      'https://github.com/fderuiter/wedding_website'
+    );
+    await expect(page.locator('footer a[href="https://github.com/fderuiter/wedding_website"]')).toBeVisible();
+    await expect(
+      page.locator('footer a[href="https://github.com/fderuiter/wedding_website/blob/main/LICENSE"]')
+    ).toBeVisible();
+
+    const homeCanonical = await page.locator('link[rel="canonical"]').first().getAttribute('href');
+    const homeOgTitle = await page.locator('meta[property="og:title"]').first().getAttribute('content');
+    const homeOgDescription = await page
+      .locator('meta[property="og:description"]')
+      .first()
+      .getAttribute('content');
+    const homeOgUrl = await page.locator('meta[property="og:url"]').first().getAttribute('content');
+    const homeOgImage = await page.locator('meta[property="og:image"]').first().getAttribute('content');
+    const homeTwitterCard = await page
+      .locator('meta[name="twitter:card"]')
+      .first()
+      .getAttribute('content');
+    const homeTwitterImage = await page
+      .locator('meta[name="twitter:image"]')
+      .first()
+      .getAttribute('content');
+
+    expect(homeCanonical).toMatch(new RegExp(`^https?://.+${escapeRegExp(PORTAL_BASE_PATH)}$`));
+    expect(homeOgTitle).toBeTruthy();
+    expect(homeOgDescription).toBeTruthy();
+    expect(homeOgUrl).toBe(homeCanonical);
+    expect(homeOgImage).toMatch(
+      new RegExp(`^https?://.+${escapeRegExp(PORTAL_BASE_PATH)}docs/assets/social-preview\\.png$`)
+    );
+    expect(homeTwitterCard).toBe('summary_large_image');
+    expect(homeTwitterImage).toBe(homeOgImage);
     await page.screenshot({ path: '/tmp/pages-portal.png', animations: 'disabled' });
+
+    // Verify per-page SEO metadata and reverse-mapped GitHub editLink on a staged architecture doc
+    await page.goto(`${origin}${PORTAL_BASE_PATH}architecture/architecture`, {
+      waitUntil: 'domcontentloaded',
+    });
+    const archCanonical = await page.locator('link[rel="canonical"]').first().getAttribute('href');
+    const archOgTitle = await page.locator('meta[property="og:title"]').first().getAttribute('content');
+    const archOgUrl = await page.locator('meta[property="og:url"]').first().getAttribute('content');
+    expect(archCanonical).toMatch(
+      new RegExp(`^https?://.+${escapeRegExp(PORTAL_BASE_PATH)}architecture/architecture\\.html$`)
+    );
+    expect(archOgUrl).toBe(archCanonical);
+    expect(archOgTitle).toBeTruthy();
+    expect(archOgTitle).not.toBe(homeOgTitle);
+    await expect(page.getByRole('link', { name: 'Edit this page on GitHub' })).toHaveAttribute(
+      'href',
+      'https://github.com/fderuiter/wedding_website/edit/main/ARCHITECTURE.md'
+    );
 
     await page.goto(`${origin}${PORTAL_BASE_PATH}api/`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('body')).toContainText('API');
 
+    const storybookHtmlResponse = await page.request.get(`${origin}${STORYBOOK_BASE_PATH}/`);
+    expect(storybookHtmlResponse.status()).toBe(200);
+    const storybookHtml = await storybookHtmlResponse.text();
+    expect(storybookHtml).toContain('Wedding Platform Storybook');
+    expect(storybookHtml).toContain('property="og:title"');
+    expect(storybookHtml).toContain('docs/assets/social-preview.png');
+
     await page.goto(`${origin}${STORYBOOK_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#root')).toBeVisible({ timeout: 15_000 });
+    await expect(page).toHaveTitle(/Wedding Platform Storybook/i);
+    await expect(
+      page.locator('a[href="https://github.com/fderuiter/wedding_website"]').first()
+    ).toBeVisible({ timeout: 15_000 });
     const firstStoryItem = page
       .locator(
         '#storybook-explorer-tree [data-nodetype="story"] a, #storybook-explorer-tree [data-nodetype="story"], #storybook-explorer-tree a[href*="/story/"]'

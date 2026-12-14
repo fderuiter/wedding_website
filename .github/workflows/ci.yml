@@ -1280,6 +1280,8 @@ jobs:
           touch docs-portal/.vitepress/dist/.nojekyll
           for required_file in \
             docs-portal/.vitepress/dist/index.html \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt \
             docs-portal/.vitepress/dist/demo/index.html \
             docs-portal/.vitepress/dist/storybook/index.html \
             docs-portal/.vitepress/dist/.nojekyll; do
@@ -1288,6 +1290,23 @@ jobs:
               exit 1
             fi
           done
+          for non_empty_file in \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt; do
+            if [ ! -s "$non_empty_file" ]; then
+              echo "Error: Required Pages metadata file is empty: $non_empty_file" >&2
+              exit 1
+            fi
+          done
+          if ! grep -Fq 'property="og:title"' docs-portal/.vitepress/dist/index.html || \
+             ! grep -Fq 'docs/assets/social-preview.png' docs-portal/.vitepress/dist/index.html; then
+            echo "Error: Missing Open Graph metadata in docs-portal/.vitepress/dist/index.html" >&2
+            exit 1
+          fi
+          if ! grep -Fq 'Wedding Platform Storybook' docs-portal/.vitepress/dist/storybook/index.html; then
+            echo "Error: Missing branded Storybook title in docs-portal/.vitepress/dist/storybook/index.html" >&2
+            exit 1
+          fi
       - name: Setup Playwright Chromium
         timeout-minutes: 8
         uses: ./.github/actions/setup-playwright
@@ -1604,6 +1623,7 @@ jobs:
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         env:
           VITEPRESS_BASE: ${{ steps.base-check.outputs.expected_portal_base }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin || steps.pages.outputs.base_url }}
           SKIP_DOC_SYNC: 'true'
         run: npm run docs:build
       - name: Download Static Demo Showcase Artifact
@@ -1682,6 +1702,8 @@ jobs:
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
           for required_file in \
             docs-portal/.vitepress/dist/index.html \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt \
             docs-portal/.vitepress/dist/demo/index.html \
             docs-portal/.vitepress/dist/storybook/index.html \
             docs-portal/.vitepress/dist/.nojekyll; do
@@ -1690,6 +1712,23 @@ jobs:
               exit 1
             fi
           done
+          for non_empty_file in \
+            docs-portal/.vitepress/dist/sitemap.xml \
+            docs-portal/.vitepress/dist/robots.txt; do
+            if [ ! -s "$non_empty_file" ]; then
+              echo "Error: Required Pages metadata file is empty: $non_empty_file" >&2
+              exit 1
+            fi
+          done
+          if ! grep -Fq 'property="og:title"' docs-portal/.vitepress/dist/index.html || \
+             ! grep -Fq 'docs/assets/social-preview.png' docs-portal/.vitepress/dist/index.html; then
+            echo "Error: Missing Open Graph metadata in docs-portal/.vitepress/dist/index.html" >&2
+            exit 1
+          fi
+          if ! grep -Fq 'Wedding Platform Storybook' docs-portal/.vitepress/dist/storybook/index.html; then
+            echo "Error: Missing branded Storybook title in docs-portal/.vitepress/dist/storybook/index.html" >&2
+            exit 1
+          fi
       - name: Upload Pages artifact
         if: steps.freshness.outputs.is_latest == 'true'
         timeout-minutes: 5
