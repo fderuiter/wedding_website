@@ -851,4 +851,118 @@ describe('useRegistryContributionMachine Hook', () => {
       expect(result.current.invitationCode).toBe('LOCKED88');
     });
   });
+
+  describe('validationFailureCount tracking', () => {
+    it('initializes at 0, increments monotonically on validateContribution and handleSubmit failures, and resets on item change', async () => {
+      let currentItem = mockGroupItem;
+      const { result, rerender } = renderHook(() =>
+        useRegistryContributionMachine({
+          item: currentItem,
+          onContribute: mockOnContribute,
+          requireEmailWhenUnverified: true,
+        })
+      );
+
+      expect(result.current.validationFailureCount).toBe(0);
+
+      // 1. validateContribution schema failure (missing name + amount)
+      act(() => {
+        expect(result.current.validateContribution()).toBe(false);
+      });
+      expect(result.current.validationFailureCount).toBe(1);
+      expect(result.current.fieldErrors.name).toBeDefined();
+
+      // 2. Repeated identical validateContribution failure still increments counter
+      act(() => {
+        expect(result.current.validateContribution()).toBe(false);
+      });
+      expect(result.current.validationFailureCount).toBe(2);
+
+      // 3. validateContribution missing required email failure
+      act(() => {
+        result.current.setContributorName('Alex Guest');
+        result.current.setAmount(25);
+      });
+      act(() => {
+        expect(result.current.validateContribution()).toBe(false);
+      });
+      expect(result.current.validationFailureCount).toBe(3);
+      expect(result.current.fieldErrors.email).toBe(EMAIL_REQUIRED_FOR_CLAIM_MESSAGE);
+
+      // 4. validateContribution amount exceeding remaining group gift balance
+      act(() => {
+        result.current.setEmail('alex@example.com');
+        result.current.setAmount(999);
+      });
+      act(() => {
+        expect(result.current.validateContribution()).toBe(false);
+      });
+      expect(result.current.validationFailureCount).toBe(4);
+      expect(result.current.fieldErrors.amount).toMatch(/Amount cannot exceed the remaining/i);
+
+      // 5. handleSubmit amount exceeding remaining balance increments counter
+      await act(async () => {
+        await result.current.handleSubmit();
+      });
+      expect(result.current.validationFailureCount).toBe(5);
+
+      // 6. Repeated identical handleSubmit failure increments counter again
+      await act(async () => {
+        await result.current.handleSubmit();
+      });
+      expect(result.current.validationFailureCount).toBe(6);
+
+      // 7. handleSubmit missing required email increments counter
+      act(() => {
+        result.current.setAmount(25);
+        result.current.setEmail('');
+      });
+      await act(async () => {
+        await result.current.handleSubmit();
+      });
+      expect(result.current.validationFailureCount).toBe(7);
+      expect(result.current.fieldErrors.email).toBe(EMAIL_REQUIRED_FOR_CLAIM_MESSAGE);
+
+      // 8. Switching to a different item resets validationFailureCount to 0
+      currentItem = mockSingleItem;
+      rerender();
+      expect(result.current.validationFailureCount).toBe(0);
+      expect(result.current.fieldErrors).toEqual({});
+    });
+
+    it('increments validationFailureCount on invalid unit count in both validateContribution and handleSubmit', async () => {
+      const multiUnitItem: RegistryItem = createMockRegistryItem({
+        ...mockSingleItem,
+        id: 'item-multi-unit-validation',
+        quantity: 3,
+        isGroupGift: false,
+      });
+
+      const { result } = renderHook(() =>
+        useRegistryContributionMachine({
+          item: multiUnitItem,
+          onContribute: mockOnContribute,
+          isUnitClaimMode: true,
+          initialContributorName: 'Unit Tester',
+          initialEmail: 'unit@example.com',
+        })
+      );
+
+      act(() => {
+        result.current.setSelectedUnits(5);
+      });
+
+      act(() => {
+        expect(result.current.validateContribution()).toBe(false);
+      });
+      expect(result.current.validationFailureCount).toBe(1);
+      expect(result.current.fieldErrors.units).toMatch(/Please select between 1 and 3/i);
+
+      await act(async () => {
+        await result.current.handleSubmit();
+      });
+      expect(result.current.validationFailureCount).toBe(2);
+      expect(result.current.fieldErrors.units).toMatch(/Please select between 1 and 3/i);
+    });
+  });
 });

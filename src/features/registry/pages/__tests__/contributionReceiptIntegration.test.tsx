@@ -384,7 +384,7 @@ describe('RegistryPage end-to-end contribution receipt and cache sync integratio
     fireEvent.click(within(dialog).getByRole('button', { name: 'Claim Gift' }));
 
     expect(
-      await within(dialog).findByText(/Email address is required for confirmation/i)
+      await within(dialog).findByText('Email address is required for confirmation.')
     ).toBeInTheDocument();
 
     fireEvent.change(within(dialog).getByPlaceholderText('ABCDEF12'), {
