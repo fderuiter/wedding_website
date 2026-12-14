@@ -1076,7 +1076,36 @@ function extractResponseHeadersFromNodes(
       }
     } else if (Node.isCallExpression(n)) {
       const expr = n.getExpression();
-      if (
+      if (Node.isIdentifier(expr) && expr.getText() === 'buildAdminPaginationHeaders') {
+        const baseHeaders = [
+          'X-Total-Count',
+          'X-Page',
+          'X-Limit',
+          'X-Total-Pages',
+          'X-Per-Page',
+          'X-Current-Page',
+          'X-Has-Next-Page',
+          'X-Has-Prev-Page',
+        ];
+        for (const headerName of baseHeaders) {
+          discovered.add(headerName);
+        }
+        const optionsArg = n.getArguments()[0];
+        let includeNextCursor = true;
+        if (optionsArg && Node.isObjectLiteralExpression(optionsArg)) {
+          const cursorProp = optionsArg.getProperty('includeNextCursor');
+          if (
+            cursorProp &&
+            Node.isPropertyAssignment(cursorProp) &&
+            cursorProp.getInitializer()?.getText() === 'false'
+          ) {
+            includeNextCursor = false;
+          }
+        }
+        if (includeNextCursor) {
+          discovered.add('X-Next-Cursor');
+        }
+      } else if (
         Node.isPropertyAccessExpression(expr) &&
         expr.getName() === 'set' &&
         expr.getExpression().getText().endsWith('headers')
@@ -2003,10 +2032,33 @@ function extractQueryParameters(allNodes: Node[]): Array<{
   const paramNames: string[] = [];
   const seen = new Set<string>();
   const varByParam = new Map<string, string>();
+  const helperIntParams = new Set<string>();
 
   for (const n of allNodes) {
     if (!Node.isCallExpression(n)) continue;
     const expr = n.getExpression();
+    if (Node.isIdentifier(expr) && expr.getText() === 'parseAdminPaginationParams') {
+      const helperParams = ['limit', 'page'];
+      const optionsArg = n.getArguments()[1];
+      if (optionsArg && Node.isObjectLiteralExpression(optionsArg)) {
+        const includeSkipProp = optionsArg.getProperty('includeSkip');
+        if (
+          includeSkipProp &&
+          Node.isPropertyAssignment(includeSkipProp) &&
+          includeSkipProp.getInitializer()?.getText() === 'true'
+        ) {
+          helperParams.push('skip');
+        }
+      }
+      for (const paramName of helperParams) {
+        if (!seen.has(paramName)) {
+          seen.add(paramName);
+          paramNames.push(paramName);
+        }
+        helperIntParams.add(paramName);
+      }
+      continue;
+    }
     if (!Node.isPropertyAccessExpression(expr)) continue;
 
     const methodName = expr.getName();
@@ -2091,7 +2143,7 @@ function extractQueryParameters(allNodes: Node[]): Array<{
 
     if (zodQueryProps[name]) {
       paramSchema = zodQueryProps[name];
-    } else if (linkedVar && parsedIntVars.has(linkedVar)) {
+    } else if (helperIntParams.has(name) || (linkedVar && parsedIntVars.has(linkedVar))) {
       paramSchema = { type: 'integer' };
     } else if (linkedVar && parsedFloatVars.has(linkedVar)) {
       paramSchema = { type: 'number' };

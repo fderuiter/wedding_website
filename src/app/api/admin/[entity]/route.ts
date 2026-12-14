@@ -2,6 +2,10 @@ import { AdminEntityReorderSchema } from '@/utils/validation';
 import { NextRequest } from 'next/server';
 import { getEntityService } from '@/features/admin';
 import { INVITATION_MAX_CATALOG_LIMIT } from '@/utils/invitationPagination';
+import {
+  buildAdminPaginationHeaders,
+  parseAdminPaginationParams,
+} from '@/utils/adminPagination';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { apiJson } from '@/utils/apiResponse';
 import { ApiError } from '@/utils/ApiError';
@@ -15,47 +19,16 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
   const { searchParams } = new URL(request.url);
   const maxCatalogLimit = entity === 'invitation-codes' ? INVITATION_MAX_CATALOG_LIMIT : 100;
 
-  // Parse and validate pagination parameters
-  let limit = 50;
-  if (searchParams.has('limit')) {
-    const rawLimit = searchParams.get('limit');
-    if (rawLimit === null || rawLimit.trim() === '' || !/^-?\d+$/.test(rawLimit.trim())) {
-      throw new ApiError(400, 'Invalid limit parameter');
-    }
-    const parsedLimit = parseInt(rawLimit.trim(), 10);
-    if (parsedLimit <= 0) {
-      throw new ApiError(400, 'Invalid limit parameter');
-    }
-    limit = Math.min(parsedLimit, maxCatalogLimit);
+  const pagination = parseAdminPaginationParams(searchParams, {
+    includeSkip: true,
+    maxLimit: maxCatalogLimit,
+  });
+  if (!pagination.ok) {
+    throw new ApiError(400, pagination.error);
   }
-
-  let page = 1;
-  if (searchParams.has('page')) {
-    const rawPage = searchParams.get('page');
-    if (rawPage === null || rawPage.trim() === '' || !/^-?\d+$/.test(rawPage.trim())) {
-      throw new ApiError(400, 'Invalid page parameter');
-    }
-    const parsedPage = parseInt(rawPage.trim(), 10);
-    if (parsedPage < 1) {
-      throw new ApiError(400, 'Invalid page parameter');
-    }
-    page = parsedPage;
-  }
+  const { limit, page, skip } = pagination;
 
   const cursor = searchParams.get('cursor')?.trim();
-
-  let skip: number | undefined;
-  if (searchParams.has('skip')) {
-    const rawSkip = searchParams.get('skip');
-    if (rawSkip === null || rawSkip.trim() === '' || !/^-?\d+$/.test(rawSkip.trim())) {
-      throw new ApiError(400, 'Invalid skip parameter');
-    }
-    const parsedSkip = parseInt(rawSkip.trim(), 10);
-    if (parsedSkip < 0) {
-      throw new ApiError(400, 'Invalid skip parameter');
-    }
-    skip = parsedSkip;
-  }
 
   const orderField = searchParams.get('orderBy') || 'createdAt';
   const orderDir = (searchParams.get('orderDir') || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
@@ -79,26 +52,13 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
     serviceData.service.findMany(queryArgs),
   ]);
 
-  const totalPages = limit > 0 ? Math.ceil(total / limit) : 0;
-
-  const responseHeaders: Record<string, string> = {
-    'X-Total-Count': String(total),
-    'X-Page': String(page),
-    'X-Limit': String(limit),
-    'X-Total-Pages': String(totalPages),
-    'X-Per-Page': String(limit),
-    'X-Current-Page': String(page),
-    'X-Has-Next-Page': String(page < totalPages),
-    'X-Has-Prev-Page': String(page > 1),
-    'Access-Control-Expose-Headers':
-      'X-Total-Count, X-Page, X-Limit, X-Total-Pages, X-Per-Page, X-Current-Page, X-Has-Next-Page, X-Has-Prev-Page, X-Next-Cursor',
-  };
-
-  if (records.length > 0 && (records.length === limit || page < totalPages)) {
-    if (records[records.length - 1]?.id) {
-      responseHeaders['X-Next-Cursor'] = records[records.length - 1].id;
-    }
-  }
+  const responseHeaders = buildAdminPaginationHeaders({
+    total,
+    page,
+    limit,
+    itemCount: records.length,
+    lastItemId: records[records.length - 1]?.id,
+  });
 
   return apiJson({ success: true, data: records }, { headers: responseHeaders });
 });
