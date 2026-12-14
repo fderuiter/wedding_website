@@ -11,9 +11,13 @@ import {
 } from 'react';
 import Link from 'next/link';
 import { AdminViewState } from '@/components/admin/AdminViewState';
-import { PhotoUploadQRModal } from '@/components/admin/PhotoUploadQRModal';
+import {
+  PhotoUploadQRModal,
+  type PhotoQrLoadStatus,
+} from '@/components/admin/PhotoUploadQRModal';
 import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { Switch } from '@/components/ui/Switch';
 import { FormGroup, Label, Input, Checkbox } from '@/components/ui/forms';
@@ -30,6 +34,18 @@ import EmptyState from '@/components/EmptyState';
 import { Icon } from '@/components/ui/Icon';
 import { EnsureToastProvider, useToast } from '@/components/ui/ToastProvider';
 import { triggerNativeExportDownload } from '@/utils/exportDownload';
+import { resolveDualOriginQrUrls } from '@/utils/qrOrigin';
+
+const MODERATION_LOAD_ERROR_MESSAGE = 'Unable to load guest photos waiting for review.';
+const MODERATION_LOAD_TOAST_MESSAGE =
+  'Unable to load guest photos waiting for review. Please retry.';
+const QR_LOAD_TOAST_MESSAGE = 'Failed to load signed photo QR settings. Please retry.';
+const QR_UNAVAILABLE_MESSAGE =
+  'We could not load a signed guest upload link. Copying and printing are disabled so guests do not receive broken QR cards.';
+const AUTO_APPROVE_ERROR_MESSAGE =
+  'Unable to update auto-approval setting. Please try again.';
+const QR_ROTATE_ERROR_MESSAGE =
+  'Unable to rotate the guest photo QR link. Please try again.';
 
 interface PendingPhoto {
   id: string;
@@ -492,16 +508,22 @@ interface MediaDashboardContentProps {
   pendingTotal: number;
   pendingTotalPages: number;
   setPendingTotal: React.Dispatch<React.SetStateAction<number>>;
+  pendingStatus: PhotoQrLoadStatus;
+  pendingError: string | null;
   fetchPendingPhotos: (_targetPage?: number) => Promise<void>;
+  onRetryPendingPhotos: () => Promise<void>;
   drawerOpen: boolean;
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   a11yNotice: string;
   setA11yNotice: React.Dispatch<React.SetStateAction<string>>;
+  assertiveA11yNotice: string;
   fetchMedia: (_targetPage?: number, _options?: { background?: boolean }) => Promise<void>;
   qrUploadUrl: string;
   qrActiveUploadUrl?: string;
   qrConfiguredUploadUrl?: string;
   qrTokenVersion: number;
+  qrStatus: PhotoQrLoadStatus;
+  qrError: string | null;
   autoApproveGuestPhotos: boolean;
   onToggleAutoApprove: () => Promise<void>;
   isUpdatingAutoApprove: boolean;
@@ -524,16 +546,22 @@ function MediaDashboardContent({
   pendingTotal,
   pendingTotalPages,
   setPendingTotal,
+  pendingStatus,
+  pendingError,
   fetchPendingPhotos,
+  onRetryPendingPhotos,
   drawerOpen,
   setDrawerOpen,
   a11yNotice,
   setA11yNotice,
+  assertiveA11yNotice,
   fetchMedia,
   qrUploadUrl,
   qrActiveUploadUrl,
   qrConfiguredUploadUrl,
   qrTokenVersion,
+  qrStatus,
+  qrError,
   autoApproveGuestPhotos,
   onToggleAutoApprove,
   isUpdatingAutoApprove,
@@ -1323,15 +1351,22 @@ function MediaDashboardContent({
 
   return (
     <div className="py-10 px-4 sm:px-6 max-w-7xl mx-auto">
-      <div
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-        className="sr-only"
+      <LiveStatusRegion
+        politeness="polite"
+        visuallyHidden
         data-testid="moderation-announcer"
       >
         {a11yNotice}
-      </div>
+      </LiveStatusRegion>
+      {assertiveA11yNotice && (
+        <LiveStatusRegion
+          politeness="assertive"
+          visuallyHidden
+          data-testid="media-error-announcer"
+        >
+          {assertiveA11yNotice}
+        </LiveStatusRegion>
+      )}
 
       <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
         <div>
@@ -1413,14 +1448,23 @@ function MediaDashboardContent({
           >
             <Icon name="Camera" className="w-4 h-4" />
             <span>Moderation Queue</span>
-            {effectivePendingTotal > 0 && (
+            {pendingStatus === 'error' ? (
+              <span
+                data-testid="pending-error-indicator"
+                className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 text-xs font-bold rounded-full bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700"
+                aria-label="Moderation queue failed to load"
+              >
+                <Icon name="AlertTriangle" className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Error</span>
+              </span>
+            ) : effectivePendingTotal > 0 ? (
               <span
                 data-testid="pending-count-badge"
                 className="ml-1 px-2 py-0.5 text-xs font-bold rounded-full bg-amber-500 text-stone-900"
               >
                 {effectivePendingTotal}
               </span>
-            )}
+            ) : null}
           </Button>
 
           <Button onClick={() => { setCurrentMedia({ url: '', altText: '', isDecorative: false }); setIsEditing(true); }}>
@@ -1449,8 +1493,19 @@ function MediaDashboardContent({
             </div>
 
             <div className="flex items-center gap-3">
-              <span className="text-xs font-semibold px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-800" data-testid="pending-photo-counter">
-                {effectivePendingTotal} Pending
+              <span
+                className={`text-xs font-semibold px-3 py-1 rounded-full border ${
+                  pendingStatus === 'error'
+                    ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-200 border-rose-300 dark:border-rose-800'
+                    : 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-800'
+                }`}
+                data-testid="pending-photo-counter"
+              >
+                {pendingStatus === 'error'
+                  ? 'Unavailable'
+                  : pendingStatus === 'loading' && pendingPhotos.length === 0
+                    ? 'Loading...'
+                    : `${effectivePendingTotal} Pending`}
               </span>
               <button
                 type="button"
@@ -1463,7 +1518,50 @@ function MediaDashboardContent({
             </div>
           </div>
 
-          {pendingPhotos.length === 0 ? (
+          {pendingStatus === 'error' ? (
+            <div
+              role="alert"
+              data-testid="moderation-queue-error"
+              className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 p-4 flex flex-wrap items-center justify-between gap-4 text-rose-950 dark:text-rose-100"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <Icon
+                  name="AlertTriangle"
+                  className="w-5 h-5 mt-0.5 shrink-0 text-rose-700 dark:text-rose-300"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-rose-950 dark:text-rose-100">
+                    {pendingError || MODERATION_LOAD_ERROR_MESSAGE}
+                  </p>
+                  <p className="text-xs text-rose-900 dark:text-rose-200">
+                    Pending guest uploads may still be waiting for review. Retry to check the moderation queue.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  void onRetryPendingPhotos();
+                }}
+                data-testid="retry-moderation-queue-btn"
+                className="shrink-0 border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/50"
+              >
+                Retry
+              </Button>
+            </div>
+          ) : pendingStatus === 'loading' && pendingPhotos.length === 0 ? (
+            <div
+              role="status"
+              data-testid="moderation-queue-loading"
+              className="text-center py-8 flex flex-col items-center justify-center gap-2 text-stone-600 dark:text-stone-300"
+            >
+              <Icon name="Loader2" className="w-6 h-6 animate-spin text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <p className="text-sm font-medium">Loading guest photos waiting for review...</p>
+            </div>
+          ) : pendingPhotos.length === 0 ? (
             <div
               className="text-center py-8 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-xl"
               data-testid="empty-moderation-queue"
@@ -1862,6 +1960,9 @@ function MediaDashboardContent({
         tokenVersion={qrTokenVersion}
         isRotating={isRotatingQrToken}
         onRotateToken={onRotateQrToken}
+        qrStatus={qrStatus}
+        qrErrorMessage={qrError}
+        onRetryLoadQr={onEnsureQrLoaded}
       />
     </div>
   );
@@ -1877,7 +1978,7 @@ interface PhotoQrSettingsSnapshot {
 
 async function requestPhotoQrSettings(): Promise<PhotoQrSettingsSnapshot | null> {
   const res = await apiClient.get<unknown>('/api/admin/photos/qr');
-  if (!res || typeof res !== 'object') {
+  if (!res || typeof res !== 'object' || Array.isArray(res)) {
     return null;
   }
   const envelope = res as {
@@ -1894,12 +1995,21 @@ async function requestPhotoQrSettings(): Promise<PhotoQrSettingsSnapshot | null>
       autoApproveGuestPhotos?: unknown;
     };
   };
-  const payload = envelope.data && typeof envelope.data === 'object' ? envelope.data : envelope;
-  if (typeof payload.uploadUrl !== 'string') {
+  const payload =
+    envelope.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)
+      ? envelope.data
+      : envelope;
+  const hasQrPayloadField =
+    'uploadUrl' in payload ||
+    'activeUploadUrl' in payload ||
+    'configuredUploadUrl' in payload ||
+    'tokenVersion' in payload ||
+    'autoApproveGuestPhotos' in payload;
+  if (!hasQrPayloadField) {
     return null;
   }
   return {
-    uploadUrl: payload.uploadUrl,
+    uploadUrl: typeof payload.uploadUrl === 'string' ? payload.uploadUrl : '',
     ...(typeof payload.activeUploadUrl === 'string'
       ? { activeUploadUrl: payload.activeUploadUrl }
       : {}),
@@ -2079,7 +2189,8 @@ function formatMediaError(err: unknown): string {
   return message || 'Failed to load media library.';
 }
 
-export default function MediaDashboardPage() {
+function MediaDashboardPageInner() {
+  const { addToast } = useToast();
   const [media, setMedia] = useState<MediaDTO[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -2088,8 +2199,12 @@ export default function MediaDashboardPage() {
   const [pendingLimit, setPendingLimit] = useState(50);
   const [pendingTotal, setPendingTotal] = useState(0);
   const [pendingTotalPages, setPendingTotalPages] = useState(1);
+  const [pendingStatus, setPendingStatus] = useState<PhotoQrLoadStatus>('idle');
+  const [pendingError, setPendingError] = useState<string | null>(null);
+  const lastRequestedPendingPageRef = useRef<number>(1);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [a11yNotice, setA11yNotice] = useState<string>('');
+  const [assertiveA11yNotice, setAssertiveA11yNotice] = useState<string>('');
 
   const [page, setPage] = useState(1);
   const [limit] = useState(20);
@@ -2101,27 +2216,68 @@ export default function MediaDashboardPage() {
     undefined
   );
   const [qrTokenVersion, setQrTokenVersion] = useState(1);
+  const [qrStatus, setQrStatus] = useState<PhotoQrLoadStatus>('idle');
+  const [qrError, setQrError] = useState<string | null>(null);
   const [autoApproveGuestPhotos, setAutoApproveGuestPhotos] = useState(false);
   const [isUpdatingAutoApprove, setIsUpdatingAutoApprove] = useState(false);
   const [isRotatingQrToken, setIsRotatingQrToken] = useState(false);
 
-  const applyPhotoQrSnapshot = useCallback((snapshot: PhotoQrSettingsSnapshot | null) => {
-    if (!snapshot) return;
+  const announceAssertiveError = useCallback((message: string) => {
+    setAssertiveA11yNotice((prev) => (prev === message ? `${message} ` : message));
+  }, []);
+
+  const applyPhotoQrSnapshot = useCallback((snapshot: PhotoQrSettingsSnapshot | null): boolean => {
+    if (!snapshot) {
+      setQrStatus('ready');
+      setQrError(null);
+      return true;
+    }
+    setQrTokenVersion(snapshot.tokenVersion);
+    setAutoApproveGuestPhotos(snapshot.autoApproveGuestPhotos);
+    const resolved = resolveDualOriginQrUrls({
+      uploadUrl: snapshot.uploadUrl,
+      configuredUploadUrl: snapshot.configuredUploadUrl,
+      activeUploadUrl: snapshot.activeUploadUrl,
+    });
+    if (!resolved.hasSignedToken) {
+      setQrUploadUrl('');
+      setQrActiveUploadUrl(undefined);
+      setQrConfiguredUploadUrl(undefined);
+      setQrStatus('error');
+      setQrError(QR_UNAVAILABLE_MESSAGE);
+      return false;
+    }
     setQrUploadUrl(snapshot.uploadUrl);
     setQrActiveUploadUrl(snapshot.activeUploadUrl);
     setQrConfiguredUploadUrl(snapshot.configuredUploadUrl);
-    setQrTokenVersion(snapshot.tokenVersion);
-    setAutoApproveGuestPhotos(snapshot.autoApproveGuestPhotos);
+    setQrStatus('ready');
+    setQrError(null);
+    return true;
   }, []);
 
   const ensureQrLoaded = useCallback(async () => {
+    if (qrStatus !== 'ready' || !qrUploadUrl) {
+      setQrStatus('loading');
+      setQrError(null);
+    }
     try {
       const snapshot = await requestPhotoQrSettings();
-      applyPhotoQrSnapshot(snapshot);
+      const isValid = applyPhotoQrSnapshot(snapshot);
+      if (snapshot !== null && !isValid) {
+        addToast(QR_LOAD_TOAST_MESSAGE, 'error');
+        announceAssertiveError(QR_LOAD_TOAST_MESSAGE);
+      }
     } catch (e: unknown) {
       console.error('Failed to load photo QR settings:', e);
+      setQrUploadUrl('');
+      setQrActiveUploadUrl(undefined);
+      setQrConfiguredUploadUrl(undefined);
+      setQrStatus('error');
+      setQrError(QR_UNAVAILABLE_MESSAGE);
+      addToast(QR_LOAD_TOAST_MESSAGE, 'error');
+      announceAssertiveError(QR_LOAD_TOAST_MESSAGE);
     }
-  }, [applyPhotoQrSnapshot]);
+  }, [addToast, announceAssertiveError, applyPhotoQrSnapshot, qrStatus, qrUploadUrl]);
 
   const handleToggleAutoApprove = useCallback(async () => {
     const nextValue = !autoApproveGuestPhotos;
@@ -2138,14 +2294,26 @@ export default function MediaDashboardPage() {
           tokenVersion?: unknown;
           autoApproveGuestPhotos?: unknown;
         };
-        if (typeof envelope.uploadUrl === 'string') {
-          setQrUploadUrl(envelope.uploadUrl);
-        }
-        if (typeof envelope.activeUploadUrl === 'string') {
-          setQrActiveUploadUrl(envelope.activeUploadUrl);
-        }
-        if (typeof envelope.configuredUploadUrl === 'string') {
-          setQrConfiguredUploadUrl(envelope.configuredUploadUrl);
+        const nextUploadUrl = typeof envelope.uploadUrl === 'string' ? envelope.uploadUrl : undefined;
+        const nextActiveUrl =
+          typeof envelope.activeUploadUrl === 'string' ? envelope.activeUploadUrl : undefined;
+        const nextConfiguredUrl =
+          typeof envelope.configuredUploadUrl === 'string'
+            ? envelope.configuredUploadUrl
+            : undefined;
+        if (nextUploadUrl !== undefined || nextActiveUrl !== undefined || nextConfiguredUrl !== undefined) {
+          const resolved = resolveDualOriginQrUrls({
+            uploadUrl: nextUploadUrl,
+            activeUploadUrl: nextActiveUrl,
+            configuredUploadUrl: nextConfiguredUrl,
+          });
+          if (resolved.hasSignedToken) {
+            if (nextUploadUrl !== undefined) setQrUploadUrl(nextUploadUrl);
+            if (nextActiveUrl !== undefined) setQrActiveUploadUrl(nextActiveUrl);
+            if (nextConfiguredUrl !== undefined) setQrConfiguredUploadUrl(nextConfiguredUrl);
+            setQrStatus('ready');
+            setQrError(null);
+          }
         }
         if (typeof envelope.tokenVersion === 'number' && envelope.tokenVersion >= 1) {
           setQrTokenVersion(envelope.tokenVersion);
@@ -2165,11 +2333,12 @@ export default function MediaDashboardPage() {
       );
     } catch (e: unknown) {
       console.error('Failed to update auto-approve guest photos setting:', e);
-      setA11yNotice('Failed to update auto-approval setting.');
+      addToast(AUTO_APPROVE_ERROR_MESSAGE, 'error');
+      announceAssertiveError(AUTO_APPROVE_ERROR_MESSAGE);
     } finally {
       setIsUpdatingAutoApprove(false);
     }
-  }, [autoApproveGuestPhotos]);
+  }, [addToast, announceAssertiveError, autoApproveGuestPhotos]);
 
   const handleRotateQrToken = useCallback(async () => {
     setIsRotatingQrToken(true);
@@ -2184,14 +2353,26 @@ export default function MediaDashboardPage() {
           configuredUploadUrl?: unknown;
           tokenVersion?: unknown;
         };
-        if (typeof envelope.uploadUrl === 'string') {
-          setQrUploadUrl(envelope.uploadUrl);
-        }
-        if (typeof envelope.activeUploadUrl === 'string') {
-          setQrActiveUploadUrl(envelope.activeUploadUrl);
-        }
-        if (typeof envelope.configuredUploadUrl === 'string') {
-          setQrConfiguredUploadUrl(envelope.configuredUploadUrl);
+        const nextUploadUrl = typeof envelope.uploadUrl === 'string' ? envelope.uploadUrl : undefined;
+        const nextActiveUrl =
+          typeof envelope.activeUploadUrl === 'string' ? envelope.activeUploadUrl : undefined;
+        const nextConfiguredUrl =
+          typeof envelope.configuredUploadUrl === 'string'
+            ? envelope.configuredUploadUrl
+            : undefined;
+        if (nextUploadUrl !== undefined || nextActiveUrl !== undefined || nextConfiguredUrl !== undefined) {
+          const resolved = resolveDualOriginQrUrls({
+            uploadUrl: nextUploadUrl,
+            activeUploadUrl: nextActiveUrl,
+            configuredUploadUrl: nextConfiguredUrl,
+          });
+          if (resolved.hasSignedToken) {
+            if (nextUploadUrl !== undefined) setQrUploadUrl(nextUploadUrl);
+            if (nextActiveUrl !== undefined) setQrActiveUploadUrl(nextActiveUrl);
+            if (nextConfiguredUrl !== undefined) setQrConfiguredUploadUrl(nextConfiguredUrl);
+            setQrStatus('ready');
+            setQrError(null);
+          }
         }
         if (typeof envelope.tokenVersion === 'number' && envelope.tokenVersion >= 1) {
           setQrTokenVersion(envelope.tokenVersion);
@@ -2200,11 +2381,12 @@ export default function MediaDashboardPage() {
       setA11yNotice('Guest photo QR link rotated. Previous QR links are now invalid.');
     } catch (e: unknown) {
       console.error('Failed to rotate guest photo QR token:', e);
-      setA11yNotice('Failed to rotate guest photo QR link.');
+      addToast(QR_ROTATE_ERROR_MESSAGE, 'error');
+      announceAssertiveError(QR_ROTATE_ERROR_MESSAGE);
     } finally {
       setIsRotatingQrToken(false);
     }
-  }, []);
+  }, [addToast, announceAssertiveError]);
 
   const applyPendingSnapshot = useCallback((snapshot: PendingModerationSnapshot | null) => {
     if (!snapshot) return;
@@ -2217,15 +2399,28 @@ export default function MediaDashboardPage() {
 
   const fetchPendingPhotos = useCallback(
     async (targetPendingPage = pendingPage) => {
+      lastRequestedPendingPageRef.current = targetPendingPage;
+      setPendingStatus('loading');
+      setPendingError(null);
       try {
         const snapshot = await requestPendingPhotos(targetPendingPage, pendingLimit);
         applyPendingSnapshot(snapshot);
+        setPendingStatus('ready');
+        setPendingError(null);
       } catch (e: unknown) {
         console.error('Failed to load pending photos:', e);
+        setPendingStatus('error');
+        setPendingError(MODERATION_LOAD_ERROR_MESSAGE);
+        addToast(MODERATION_LOAD_TOAST_MESSAGE, 'error');
+        announceAssertiveError(MODERATION_LOAD_TOAST_MESSAGE);
       }
     },
-    [pendingPage, pendingLimit, applyPendingSnapshot]
+    [pendingPage, pendingLimit, applyPendingSnapshot, addToast, announceAssertiveError]
   );
+
+  const handleRetryPendingPhotos = useCallback(async () => {
+    await fetchPendingPhotos(lastRequestedPendingPageRef.current);
+  }, [fetchPendingPhotos]);
 
   const fetchMedia = useCallback(
     async (targetPage = page, options?: { background?: boolean }) => {
@@ -2292,26 +2487,41 @@ export default function MediaDashboardPage() {
 
     const pendingTask = requestPendingPhotos()
       .then((snapshot) => {
-        if (!cancelled && snapshot !== null) {
+        if (cancelled) return;
+        if (snapshot !== null) {
           applyPendingSnapshot(snapshot);
         }
+        setPendingStatus('ready');
+        setPendingError(null);
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
-          console.error('Failed to load pending photos:', e);
-        }
+        if (cancelled) return;
+        console.error('Failed to load pending photos:', e);
+        setPendingStatus('error');
+        setPendingError(MODERATION_LOAD_ERROR_MESSAGE);
+        addToast(MODERATION_LOAD_TOAST_MESSAGE, 'error');
+        announceAssertiveError(MODERATION_LOAD_TOAST_MESSAGE);
       });
 
     const qrTask = requestPhotoQrSettings()
       .then((qrSnapshot) => {
-        if (!cancelled) {
-          applyPhotoQrSnapshot(qrSnapshot);
+        if (cancelled) return;
+        const isValid = applyPhotoQrSnapshot(qrSnapshot);
+        if (qrSnapshot !== null && !isValid) {
+          addToast(QR_LOAD_TOAST_MESSAGE, 'error');
+          announceAssertiveError(QR_LOAD_TOAST_MESSAGE);
         }
       })
       .catch((e: unknown) => {
-        if (!cancelled) {
-          console.error('Failed to load photo QR settings:', e);
-        }
+        if (cancelled) return;
+        console.error('Failed to load photo QR settings:', e);
+        setQrUploadUrl('');
+        setQrActiveUploadUrl(undefined);
+        setQrConfiguredUploadUrl(undefined);
+        setQrStatus('error');
+        setQrError(QR_UNAVAILABLE_MESSAGE);
+        addToast(QR_LOAD_TOAST_MESSAGE, 'error');
+        announceAssertiveError(QR_LOAD_TOAST_MESSAGE);
       });
 
     void Promise.all([pendingTask, qrTask]);
@@ -2319,55 +2529,67 @@ export default function MediaDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [applyPendingSnapshot, applyPhotoQrSnapshot]);
+  }, [addToast, announceAssertiveError, applyPendingSnapshot, applyPhotoQrSnapshot]);
 
   const handleRetry = async () => {
     await Promise.all([fetchMedia(page), fetchPendingPhotos(pendingPage)]);
   };
 
+  return (
+    <AdminViewState
+      isLoading={loading}
+      error={error}
+      onRetry={handleRetry}
+      loadingMessage="Loading media library..."
+    >
+      <MediaDashboardContent
+        media={media}
+        loading={loading}
+        page={page}
+        totalPages={totalPages}
+        total={total}
+        setPage={handleSetPage}
+        pendingPhotos={pendingPhotos}
+        setPendingPhotos={setPendingPhotos}
+        pendingPage={pendingPage}
+        pendingLimit={pendingLimit}
+        pendingTotal={pendingTotal}
+        pendingTotalPages={pendingTotalPages}
+        setPendingTotal={setPendingTotal}
+        pendingStatus={pendingStatus}
+        pendingError={pendingError}
+        fetchPendingPhotos={fetchPendingPhotos}
+        onRetryPendingPhotos={handleRetryPendingPhotos}
+        drawerOpen={drawerOpen}
+        setDrawerOpen={setDrawerOpen}
+        a11yNotice={a11yNotice}
+        setA11yNotice={setA11yNotice}
+        assertiveA11yNotice={assertiveA11yNotice}
+        fetchMedia={fetchMedia}
+        qrUploadUrl={qrUploadUrl}
+        qrActiveUploadUrl={qrActiveUploadUrl}
+        qrConfiguredUploadUrl={qrConfiguredUploadUrl}
+        qrTokenVersion={qrTokenVersion}
+        qrStatus={qrStatus}
+        qrError={qrError}
+        autoApproveGuestPhotos={autoApproveGuestPhotos}
+        onToggleAutoApprove={handleToggleAutoApprove}
+        isUpdatingAutoApprove={isUpdatingAutoApprove}
+        onRotateQrToken={handleRotateQrToken}
+        isRotatingQrToken={isRotatingQrToken}
+        onEnsureQrLoaded={ensureQrLoaded}
+      />
+    </AdminViewState>
+  );
+}
+
+export default function MediaDashboardPage() {
   const ToastBoundary =
     typeof EnsureToastProvider === 'function' ? EnsureToastProvider : Fragment;
 
   return (
     <ToastBoundary>
-      <AdminViewState
-        isLoading={loading}
-        error={error}
-        onRetry={handleRetry}
-        loadingMessage="Loading media library..."
-      >
-        <MediaDashboardContent
-          media={media}
-          loading={loading}
-          page={page}
-          totalPages={totalPages}
-          total={total}
-          setPage={handleSetPage}
-          pendingPhotos={pendingPhotos}
-          setPendingPhotos={setPendingPhotos}
-          pendingPage={pendingPage}
-          pendingLimit={pendingLimit}
-          pendingTotal={pendingTotal}
-          pendingTotalPages={pendingTotalPages}
-          setPendingTotal={setPendingTotal}
-          fetchPendingPhotos={fetchPendingPhotos}
-          drawerOpen={drawerOpen}
-          setDrawerOpen={setDrawerOpen}
-          a11yNotice={a11yNotice}
-          setA11yNotice={setA11yNotice}
-          fetchMedia={fetchMedia}
-          qrUploadUrl={qrUploadUrl}
-          qrActiveUploadUrl={qrActiveUploadUrl}
-          qrConfiguredUploadUrl={qrConfiguredUploadUrl}
-          qrTokenVersion={qrTokenVersion}
-          autoApproveGuestPhotos={autoApproveGuestPhotos}
-          onToggleAutoApprove={handleToggleAutoApprove}
-          isUpdatingAutoApprove={isUpdatingAutoApprove}
-          onRotateQrToken={handleRotateQrToken}
-          isRotatingQrToken={isRotatingQrToken}
-          onEnsureQrLoaded={ensureQrLoaded}
-        />
-      </AdminViewState>
+      <MediaDashboardPageInner />
     </ToastBoundary>
   );
 }

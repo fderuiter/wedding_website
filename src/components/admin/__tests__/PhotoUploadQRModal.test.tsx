@@ -347,4 +347,102 @@ describe('PhotoUploadQRModal Component', () => {
       global.ResizeObserver = originalResizeObserver;
     }
   });
+
+  it('blocks QR canvas and copy/download/print/rotate controls behind a role=alert recovery panel when qrStatus is error and recovers on retry with zero axe violations', async () => {
+    const onRetryLoadQr = jest.fn().mockResolvedValue(undefined);
+    const { container, rerender } = render(
+      <PhotoUploadQRModal
+        {...defaultProps}
+        uploadUrl=""
+        qrStatus="error"
+        qrErrorMessage="We could not load a signed guest upload link. Copying and printing are disabled so guests do not receive broken QR cards."
+        onRetryLoadQr={onRetryLoadQr}
+      />
+    );
+
+    const errorPanel = screen.getByTestId('photo-qr-error-panel');
+    expect(errorPanel).toHaveAttribute('role', 'alert');
+    expect(errorPanel).toHaveTextContent('Signed Photo Upload Link Unavailable');
+    expect(screen.queryByLabelText('Guest photo upload QR code')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('qr-print-sheet')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('qr-label-card')).not.toBeInTheDocument();
+
+    const urlInput = screen.getByTestId('photo-qr-signed-url-input') as HTMLInputElement;
+    expect(urlInput).toBeDisabled();
+    expect(urlInput.value).toBe('Unavailable until signed link loads');
+    expect(screen.getByTestId('copy-photo-qr-link-btn')).toBeDisabled();
+    expect(screen.getByTestId('download-photo-qr-png-btn')).toBeDisabled();
+    expect(screen.getByTestId('switch-photo-qr-print-view-btn')).toBeDisabled();
+    expect(screen.getByTestId('rotate-photo-qr-token-btn')).toBeDisabled();
+    expect(screen.getByTestId('close-photo-qr-modal-btn')).not.toBeDisabled();
+
+    const errorAxeResults = await axe(container, {
+      rules: {
+        'label-content-name-mismatch': { enabled: true },
+        'heading-order': { enabled: true },
+      },
+    });
+    expect(errorAxeResults).toHaveNoViolations();
+
+    fireEvent.click(screen.getByTestId('retry-load-photo-qr-btn'));
+    expect(onRetryLoadQr).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <PhotoUploadQRModal
+        {...defaultProps}
+        uploadUrl={sampleUploadUrl}
+        qrStatus="ready"
+        qrErrorMessage={null}
+        onRetryLoadQr={onRetryLoadQr}
+      />
+    );
+
+    expect(screen.queryByTestId('photo-qr-error-panel')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Guest photo upload QR code')).toBeInTheDocument();
+    expect(screen.getByTestId('copy-photo-qr-link-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('download-photo-qr-png-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('switch-photo-qr-print-view-btn')).not.toBeDisabled();
+    expect(screen.getByTestId('rotate-photo-qr-token-btn')).not.toBeDisabled();
+  });
+
+  it('blocks QR canvas and printing when uploadUrl is unsigned even if qrStatus is ready', async () => {
+    const onRetryLoadQr = jest.fn();
+    const { container } = render(
+      <PhotoUploadQRModal
+        {...defaultProps}
+        uploadUrl="https://wedding.example.com/photos?tab=guest"
+        qrStatus="ready"
+        onRetryLoadQr={onRetryLoadQr}
+      />
+    );
+
+    expect(screen.getByTestId('photo-qr-error-panel')).toHaveAttribute('role', 'alert');
+    expect(screen.queryByLabelText('Guest photo upload QR code')).not.toBeInTheDocument();
+    expect(screen.getByTestId('copy-photo-qr-link-btn')).toBeDisabled();
+    expect(screen.getByTestId('download-photo-qr-png-btn')).toBeDisabled();
+    expect(screen.getByTestId('switch-photo-qr-print-view-btn')).toBeDisabled();
+    expect(screen.getByTestId('rotate-photo-qr-token-btn')).toBeDisabled();
+
+    const results = await axe(container);
+    expect(results).toHaveNoViolations();
+  });
+
+  it('shows a loading status and keeps copy/download/print controls disabled while qrStatus is loading', async () => {
+    const { container } = render(
+      <PhotoUploadQRModal
+        {...defaultProps}
+        uploadUrl=""
+        qrStatus="loading"
+      />
+    );
+
+    expect(screen.getByTestId('photo-qr-loading-panel')).toHaveAttribute('role', 'status');
+    expect(screen.queryByLabelText('Guest photo upload QR code')).not.toBeInTheDocument();
+    expect(screen.getByTestId('copy-photo-qr-link-btn')).toBeDisabled();
+    expect(screen.getByTestId('download-photo-qr-png-btn')).toBeDisabled();
+    expect(screen.getByTestId('switch-photo-qr-print-view-btn')).toBeDisabled();
+
+    const results = await axe(container);
+    expect(results).toHaveNoViolations();
+  });
 });

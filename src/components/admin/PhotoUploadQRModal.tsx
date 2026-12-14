@@ -12,6 +12,8 @@ import { resolveDualOriginQrUrls } from '@/utils/qrOrigin';
 
 type PhotoPrintTemplateType = 'table_cards' | 'avery_5163' | 'avery_5160';
 
+export type PhotoQrLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
+
 export interface PhotoUploadQRModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -21,6 +23,9 @@ export interface PhotoUploadQRModalProps {
   tokenVersion: number;
   isRotating?: boolean;
   onRotateToken: () => Promise<void>;
+  qrStatus?: PhotoQrLoadStatus;
+  qrErrorMessage?: string | null;
+  onRetryLoadQr?: () => Promise<void> | void;
 }
 
 const DEFAULT_COPIES_BY_TEMPLATE: Record<PhotoPrintTemplateType, number> = {
@@ -38,6 +43,9 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
   tokenVersion,
   isRotating = false,
   onRotateToken,
+  qrStatus = 'ready',
+  qrErrorMessage = null,
+  onRetryLoadQr,
 }) => {
   const { addToast, confirm } = useToast();
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -57,6 +65,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
     configuredOrigin,
     activeOrigin,
     hasOriginMismatch,
+    hasSignedToken,
   } = useMemo(() => {
     const browserOrigin =
       typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
@@ -68,10 +77,14 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
     });
   }, [activeUploadUrl, configuredUploadUrl, uploadUrl]);
 
+  const isLoadingQr = qrStatus === 'loading';
+  const hasSignedQrReady = hasSignedToken && qrStatus !== 'error' && !isLoadingQr;
+  const effectiveMode: 'preview' | 'print' = hasSignedQrReady ? activeMode : 'preview';
+
   const resolvedUploadUrl =
     hasOriginMismatch && selectedOriginSource === 'active'
       ? resolvedActiveUrl
-      : resolvedConfiguredUrl;
+      : resolvedConfiguredUrl || resolvedActiveUrl;
 
   useEffect(() => {
     const scrollEl = dialogRef.current?.querySelector<HTMLElement>('[data-scroll-region]');
@@ -79,7 +92,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
       scrollEl.scrollTop = 0;
     }
     if (typeof document === 'undefined') return;
-    if (isOpen && activeMode === 'print') {
+    if (isOpen && effectiveMode === 'print') {
       document.body.classList.add('printing-qr-labels');
     } else {
       document.body.classList.remove('printing-qr-labels');
@@ -87,7 +100,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
     return () => {
       document.body.classList.remove('printing-qr-labels');
     };
-  }, [isOpen, activeMode]);
+  }, [isOpen, effectiveMode]);
 
   const handleClose = () => {
     if (typeof document !== 'undefined') {
@@ -100,6 +113,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
   if (!isOpen) return null;
 
   const handleCopyLink = async () => {
+    if (!hasSignedQrReady || !resolvedUploadUrl) return;
     try {
       await navigator.clipboard.writeText(resolvedUploadUrl);
       setCopied(true);
@@ -111,6 +125,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
   };
 
   const handleDownloadPng = () => {
+    if (!hasSignedQrReady) return;
     try {
       const sourceCanvas = canvasRef.current;
       if (!sourceCanvas) {
@@ -147,6 +162,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
   };
 
   const handleRotateClick = async () => {
+    if (!hasSignedQrReady) return;
     const confirmed = await confirm(
       'Rotate the guest photo QR link? Previously printed or shared QR links will stop working immediately, while admin and authenticated guest sessions remain active.'
     );
@@ -160,6 +176,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
   };
 
   const handlePrintNow = () => {
+    if (!hasSignedQrReady) return;
     if (typeof document !== 'undefined') {
       document.body.classList.add('printing-qr-labels');
     }
@@ -177,7 +194,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
 
   const cardIndices = Array.from({ length: copies }, (_, idx) => idx);
 
-  const originMismatchBanner = hasOriginMismatch ? (
+  const originMismatchBanner = hasSignedQrReady && hasOriginMismatch ? (
     <div
       role="region"
       aria-label="QR host mismatch warning"
@@ -242,47 +259,101 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
       onClose={handleClose}
       title="Guest Photo Upload QR & Printable Cards"
       showCloseButton
-      className={`${activeMode === 'print' ? 'max-w-4xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] print:max-h-none print:overflow-visible printable-qr-modal-dialog`}
-      style={{ maxWidth: activeMode === 'print' ? '56rem' : '32rem' }}
+      className={`${effectiveMode === 'print' ? 'max-w-4xl' : 'max-w-lg'} w-full max-h-[calc(100vh-2rem)] print:max-h-none print:overflow-visible printable-qr-modal-dialog`}
+      style={{ maxWidth: effectiveMode === 'print' ? '56rem' : '32rem' }}
       contentClassName={
-        activeMode === 'preview'
+        effectiveMode === 'preview'
           ? 'px-6 pt-4 pb-0 print:max-h-none print:overflow-visible'
           : 'px-6 py-4 print:max-h-none print:overflow-visible'
       }
     >
-      {activeMode === 'preview' ? (
+      {effectiveMode === 'preview' ? (
         <div className="space-y-4" data-testid="photo-qr-preview-panel">
           {originMismatchBanner}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-stone-100 dark:bg-stone-800/80 px-3.5 py-2.5 border border-stone-200 dark:border-stone-700">
-            <div className="text-xs text-stone-700 dark:text-stone-300">
-              <span className="font-semibold">Photo-Only Access:</span> Unlocks gallery &amp; uploads only. RSVPs and private events stay protected.
+          {hasSignedQrReady && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-stone-100 dark:bg-stone-800/80 px-3.5 py-2.5 border border-stone-200 dark:border-stone-700">
+              <div className="text-xs text-stone-700 dark:text-stone-300">
+                <span className="font-semibold">Photo-Only Access:</span> Unlocks gallery &amp; uploads only. RSVPs and private events stay protected.
+              </div>
+              <span
+                data-testid="photo-qr-version-badge"
+                className="inline-flex items-center rounded-full bg-white dark:bg-stone-900 px-2.5 py-0.5 text-xs font-mono font-semibold text-stone-800 dark:text-stone-200 border border-stone-300 dark:border-stone-700"
+              >
+                Token v{tokenVersion}
+              </span>
             </div>
-            <span
-              data-testid="photo-qr-version-badge"
-              className="inline-flex items-center rounded-full bg-white dark:bg-stone-900 px-2.5 py-0.5 text-xs font-mono font-semibold text-stone-800 dark:text-stone-200 border border-stone-300 dark:border-stone-700"
-            >
-              Token v{tokenVersion}
-            </span>
-          </div>
+          )}
 
-          <div className="flex flex-col items-center justify-center p-4 bg-white dark:bg-zinc-800 rounded-2xl border border-stone-200 dark:border-zinc-700 shadow-inner">
-            <div className="p-2 bg-white rounded-xl shadow-sm">
-              <ThemedQRCode
-                ref={canvasRef}
-                value={resolvedUploadUrl}
-                size={512}
-                style={{ width: 220, height: 220, maxWidth: '100%' }}
-                level="M"
-                fgColor="#000000"
-                bgColor="#ffffff"
-                minContrastRatio={4.5}
-                aria-label="Guest photo upload QR code"
-              />
+          {isLoadingQr ? (
+            <div
+              role="status"
+              data-testid="photo-qr-loading-panel"
+              className="flex flex-col items-center justify-center gap-3 p-8 rounded-2xl border border-stone-200 dark:border-zinc-700 bg-stone-50 dark:bg-zinc-800/60 text-stone-700 dark:text-stone-200"
+            >
+              <Icon name="Loader2" size={24} className="animate-spin text-primary" aria-hidden="true" />
+              <p className="text-sm font-medium">Loading signed photo upload link...</p>
             </div>
-            <p className="text-xs text-stone-600 dark:text-stone-300 mt-2 font-medium text-center">
-              Guests scan with their phone camera to open the upload dropzone directly with no login prompt
-            </p>
-          </div>
+          ) : !hasSignedQrReady ? (
+            <div
+              role="alert"
+              data-testid="photo-qr-error-panel"
+              className="rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 p-5 space-y-3 text-rose-950 dark:text-rose-100"
+            >
+              <div className="flex items-start gap-3">
+                <Icon
+                  name="AlertTriangle"
+                  size={20}
+                  className="mt-0.5 shrink-0 text-rose-700 dark:text-rose-300"
+                  aria-hidden="true"
+                />
+                <div className="space-y-1.5">
+                  <h3 className="text-sm font-bold text-rose-950 dark:text-rose-100">
+                    Signed Photo Upload Link Unavailable
+                  </h3>
+                  <p className="text-xs text-rose-900 dark:text-rose-200 leading-relaxed">
+                    {qrErrorMessage ||
+                      'We could not load a signed guest upload link. Copying and printing are disabled so guests do not receive broken QR cards.'}
+                  </p>
+                </div>
+              </div>
+              {onRetryLoadQr && (
+                <div className="pt-1 pl-8">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      void onRetryLoadQr();
+                    }}
+                    data-testid="retry-load-photo-qr-btn"
+                    className="inline-flex items-center gap-1.5"
+                  >
+                    <Icon name="RotateCw" size={14} aria-hidden="true" />
+                    <span>Retry Loading QR</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center p-4 bg-white dark:bg-zinc-800 rounded-2xl border border-stone-200 dark:border-zinc-700 shadow-inner">
+              <div className="p-2 bg-white rounded-xl shadow-sm">
+                <ThemedQRCode
+                  ref={canvasRef}
+                  value={resolvedUploadUrl}
+                  size={512}
+                  style={{ width: 220, height: 220, maxWidth: '100%' }}
+                  level="M"
+                  fgColor="#000000"
+                  bgColor="#ffffff"
+                  minContrastRatio={4.5}
+                  aria-label="Guest photo upload QR code"
+                />
+              </div>
+              <p className="text-xs text-stone-600 dark:text-stone-300 mt-2 font-medium text-center">
+                Guests scan with their phone camera to open the upload dropzone directly with no login prompt
+              </p>
+            </div>
+          )}
 
           <FormGroup className="space-y-1.5">
             <Label
@@ -296,14 +367,26 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
                 id="photo-upload-qr-url"
                 data-testid="photo-qr-signed-url-input"
                 readOnly
-                value={resolvedUploadUrl}
-                className="text-xs font-mono select-all bg-stone-50 dark:bg-zinc-800 text-stone-800 dark:text-stone-200"
-                onClick={(e) => (e.target as HTMLInputElement).select()}
+                disabled={!hasSignedQrReady}
+                value={
+                  hasSignedQrReady
+                    ? resolvedUploadUrl
+                    : isLoadingQr
+                      ? 'Loading signed link...'
+                      : 'Unavailable until signed link loads'
+                }
+                className="text-xs font-mono select-all bg-stone-50 dark:bg-zinc-800 text-stone-800 dark:text-stone-200 disabled:cursor-not-allowed disabled:opacity-75"
+                onClick={(e) => {
+                  if (hasSignedQrReady) {
+                    (e.target as HTMLInputElement).select();
+                  }
+                }}
               />
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
+                disabled={!hasSignedQrReady}
                 onClick={handleCopyLink}
                 data-testid="copy-photo-qr-link-btn"
                 srContext="signed photo upload link"
@@ -325,6 +408,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
                 type="button"
                 variant="primary"
                 size="sm"
+                disabled={!hasSignedQrReady}
                 onClick={handleDownloadPng}
                 data-testid="download-photo-qr-png-btn"
                 srContext="512x512 QR code image"
@@ -337,6 +421,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
                 type="button"
                 variant="secondary"
                 size="sm"
+                disabled={!hasSignedQrReady}
                 onClick={() => setActiveMode('print')}
                 data-testid="switch-photo-qr-print-view-btn"
                 className="w-full justify-center flex items-center gap-1.5"
@@ -365,7 +450,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
                 variant="outline"
                 size="sm"
                 onClick={handleRotateClick}
-                disabled={isRotating}
+                disabled={isRotating || !hasSignedQrReady}
                 data-testid="rotate-photo-qr-token-btn"
                 className="flex items-center gap-1.5 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40"
               >
@@ -417,6 +502,7 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
                   type="button"
                   variant="primary"
                   size="sm"
+                  disabled={!hasSignedQrReady}
                   onClick={handlePrintNow}
                   data-testid="print-photo-qr-cards-btn"
                   srContext="of QR cards or Avery labels"
