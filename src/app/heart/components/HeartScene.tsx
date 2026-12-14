@@ -250,6 +250,7 @@ function PhysicsHeart({
       onRight: () => {
         stepHeartByKeyboard(1, 0);
       },
+      ignorePointerClick: true,
       ...(isBreakable
         ? {
           onAction: (e: React.KeyboardEvent<HTMLElement> | React.MouseEvent<HTMLElement>) => {
@@ -408,7 +409,7 @@ function PhysicsHeart({
 
   return (
     <>
-      <Html zIndexRange={[100, 0]} prepend center>
+      <Html zIndexRange={[100, 0]} prepend center style={{ pointerEvents: 'none' }}>
         {MainAccessibleElements}
         <div className="sr-only" role="status" aria-live="polite">
           {isBroken
@@ -419,18 +420,6 @@ function PhysicsHeart({
         </div>
         {showEasterEgg && (
           <div className="sr-only">I love you!</div>
-        )}
-        {!isBroken && (
-          <button
-            type="button"
-            ref={wholeButtonRef}
-            data-focus-target="whole-asset"
-            onFocus={() => handleFocus('whole')}
-            onBlur={() => handleBlur('whole')}
-            className="opacity-0 focus:opacity-100 focus:outline-none focus:ring-4 focus:ring-white w-32 h-32 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
-            aria-label={wholeHeartLabel}
-            {...getMainInteractiveProps()}
-          />
         )}
       </Html>
 
@@ -460,6 +449,20 @@ function PhysicsHeart({
             sharedResources={sharedHeartResources ?? undefined}
           />
         </group>
+        {!isBroken && (
+          <Html zIndexRange={[100, 0]} prepend center style={{ pointerEvents: 'none' }}>
+            <button
+              type="button"
+              ref={wholeButtonRef}
+              data-focus-target="whole-asset"
+              onFocus={() => handleFocus('whole')}
+              onBlur={() => handleBlur('whole')}
+              className="opacity-0 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-white w-32 h-32 absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+              aria-label={wholeHeartLabel}
+              {...getMainInteractiveProps()}
+            />
+          </Html>
+        )}
       </RigidBody>
 
       <RigidBody userData={LEFT_SHARD_USER_DATA} ref={brokenHeartLeftRef} colliders={false} restitution={0.9} type={'fixed'}>

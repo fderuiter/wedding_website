@@ -14,6 +14,7 @@ export type Use3DInteractionOptions = {
   onLeft?: (e: KeyboardEvent<HTMLElement>) => void;
   onRight?: (e: KeyboardEvent<HTMLElement>) => void;
   onAction?: (e: KeyboardEvent<HTMLElement> | MouseEvent<HTMLElement>) => void;
+  ignorePointerClick?: boolean;
 };
 
 export function use3DInteraction({
@@ -24,6 +25,7 @@ export function use3DInteraction({
   onLeft,
   onRight,
   onAction,
+  ignorePointerClick = false,
 }: Use3DInteractionOptions) {
   const id = useId();
   const instructionsId = `3d-instructions-${id}`;
@@ -95,7 +97,7 @@ export function use3DInteraction({
     return {
       'aria-describedby': mergedDescribedBy,
       onClick: (e: MouseEvent<any>) => {
-        if (onAction) {
+        if (onAction && !(ignorePointerClick && e.detail > 0)) {
           onAction(e);
           if (labels.action) announce(labels.action);
         }

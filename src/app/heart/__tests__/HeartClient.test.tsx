@@ -388,7 +388,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(liveRegion).toHaveTextContent('Heart is whole.');
 
     // Easter egg DOM text node should not be present
-    const htmlOverlay = screen.getByTestId('html-overlay');
+    const htmlOverlay = screen.getAllByTestId('html-overlay')[0];
     const secretDomNodes = htmlOverlay.querySelectorAll('.sr-only');
     const hasSecretText = Array.from(secretDomNodes).some((node) => node.textContent === 'I love you!');
     expect(hasSecretText).toBe(false);
@@ -410,7 +410,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(liveRegion).toHaveAttribute('aria-live', 'polite');
 
     // 2. Accessible DOM node is rendered inside Drei Html overlay for screen readers
-    const htmlOverlay = screen.getByTestId('html-overlay');
+    const htmlOverlay = screen.getAllByTestId('html-overlay')[0];
     const secretDomNode = Array.from(htmlOverlay.querySelectorAll('.sr-only')).find(
       (node) => node.textContent === 'I love you!' && node !== liveRegion
     );
@@ -444,7 +444,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     advancePhysicsFrame();
 
     expect(liveRegion).toHaveTextContent('I love you!');
-    const htmlOverlay = screen.getByTestId('html-overlay');
+    const htmlOverlay = screen.getAllByTestId('html-overlay')[0];
     let secretDomNode = Array.from(htmlOverlay.querySelectorAll('.sr-only')).find(
       (node) => node.textContent === 'I love you!' && node !== liveRegion
     );
