@@ -145,7 +145,11 @@ jest.mock('@react-three/drei', () => ({
       data-intensity={intensity}
     />
   ),
-  Html: ({ children }: { children: React.ReactNode }) => <div data-testid="html">{children}</div>,
+  Html: ({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) => (
+    <div data-testid="html" style={style}>
+      {children}
+    </div>
+  ),
   Text: ({ children, font }: { children: React.ReactNode; font?: string }) => (
     <div data-testid="text" data-font={font}>
       {children}
@@ -877,6 +881,47 @@ describe('HeartPage', () => {
       );
       expect(document.activeElement).toBe(reconstructedBtn);
       expect(screen.getByRole('status')).toHaveTextContent('Interlocked Rings are whole.');
+    });
+
+    it('renders whole-asset focus button inside main RigidBody with pointer-events-none and ignores pointer clicks', () => {
+      render(<HeartPage />);
+
+      const mainRigidBody = screen.getAllByTestId('rigidbody')[0];
+      const wholeAssetBtn = mainRigidBody.querySelector<HTMLButtonElement>(
+        '[data-focus-target="whole-asset"]',
+      );
+
+      expect(wholeAssetBtn).toBeInTheDocument();
+      expect(wholeAssetBtn).toHaveClass(
+        'pointer-events-none',
+        'focus-visible:opacity-100',
+        'focus-visible:outline-none',
+        'focus-visible:ring-4',
+        'focus-visible:ring-white',
+      );
+      expect(wholeAssetBtn).not.toHaveClass('pointer-events-auto');
+
+      // Both the stationary status Html and the RigidBody Html overlay pass pointer events through
+      const htmlOverlays = screen.getAllByTestId('html');
+      expect(htmlOverlays.length).toBeGreaterThanOrEqual(2);
+      for (const overlay of htmlOverlays) {
+        expect(overlay).toHaveStyle({ pointerEvents: 'none' });
+      }
+
+      // Pointer-originated click (detail === 1) must not break the heart
+      act(() => {
+        fireEvent.click(wholeAssetBtn!, { detail: 1 });
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
+      expect(screen.queryByLabelText(/Broken heart left segment/)).not.toBeInTheDocument();
+
+      // Keyboard Enter still breaks the heart
+      act(() => {
+        wholeAssetBtn!.focus();
+        fireEvent.keyDown(wholeAssetBtn!, { key: 'Enter' });
+      });
+      expect(screen.getByRole('status')).toHaveTextContent('Heart is broken.');
+      expect(screen.getByLabelText(/Broken heart left segment/)).toBeInTheDocument();
     });
   });
 

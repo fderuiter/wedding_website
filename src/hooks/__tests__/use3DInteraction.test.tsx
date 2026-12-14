@@ -150,4 +150,45 @@ describe('use3DInteraction', () => {
     expect(options.onAction).toHaveBeenCalledTimes(1);
     expect(originalOnClick).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores pointer clicks (detail > 0) when ignorePointerClick is true while allowing Enter, Space, and synthetic clicks (detail === 0)', () => {
+    const originalOnClick = jest.fn();
+
+    const TestComponent = () => {
+      const { getInteractiveProps, AccessibleElements } = use3DInteraction({
+        ...options,
+        ignorePointerClick: true,
+      });
+      const props = getInteractiveProps({ onClick: originalOnClick });
+      return (
+        <button type="button" data-testid="interactive" {...props}>
+          {AccessibleElements}
+        </button>
+      );
+    };
+
+    const { getByTestId, container } = render(<TestComponent />);
+    const interactiveEl = getByTestId('interactive');
+    const liveRegion = container.querySelector('[aria-live="polite"]');
+
+    // Pointer-originated click (detail === 1) must not trigger onAction or announce
+    fireEvent.click(interactiveEl, { detail: 1 });
+    expect(options.onAction).not.toHaveBeenCalled();
+    expect(liveRegion).toHaveTextContent('');
+    expect(originalOnClick).toHaveBeenCalledTimes(1);
+
+    // Keyboard Enter triggers onAction
+    fireEvent.keyDown(interactiveEl, { key: 'Enter' });
+    expect(options.onAction).toHaveBeenCalledTimes(1);
+    expect(liveRegion).toHaveTextContent('Activated object');
+
+    // Keyboard Space triggers onAction
+    fireEvent.keyDown(interactiveEl, { key: ' ' });
+    expect(options.onAction).toHaveBeenCalledTimes(2);
+
+    // Synthetic assistive-technology click (detail === 0) triggers onAction
+    fireEvent.click(interactiveEl, { detail: 0 });
+    expect(options.onAction).toHaveBeenCalledTimes(3);
+    expect(originalOnClick).toHaveBeenCalledTimes(2);
+  });
 });
