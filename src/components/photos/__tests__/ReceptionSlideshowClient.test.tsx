@@ -571,7 +571,7 @@ describe('ReceptionSlideshowClient', () => {
     expect(screen.queryByTestId('slideshow-image')).not.toBeInTheDocument();
   });
 
-  it('transitions cleanly to empty state when all active photos fail to load without infinite loops', () => {
+  it('transitions cleanly to recoverable network-error state when all active photos fail to load without infinite loops', () => {
     const brokenPhotos = [
       { id: 'b1', url: 'https://broken.example.com/1.jpg', title: 'Broken Photo 1' },
       { id: 'b2', url: 'https://broken.example.com/2.jpg', title: 'Broken Photo 2' },
@@ -598,10 +598,17 @@ describe('ReceptionSlideshowClient', () => {
     fireEvent.error(screen.getByTestId('slideshow-image'));
 
     expect(screen.queryByTestId('slideshow-image')).not.toBeInTheDocument();
-    expect(screen.getByTestId('slideshow-empty-state')).toBeInTheDocument();
+    expect(screen.queryByTestId('slideshow-empty-state')).not.toBeInTheDocument();
+    expect(screen.getByTestId('slideshow-network-error')).toBeInTheDocument();
+    expect(screen.getByText('Connection interrupted')).toBeInTheDocument();
+    expect(screen.getByTestId('slideshow-retry-btn')).toBeInTheDocument();
+    // Top header, bottom control dock, and QR upload overlay remain intact
+    expect(screen.getByTestId('slideshow-top-header')).toBeInTheDocument();
+    expect(screen.getByTestId('slideshow-controls')).toBeInTheDocument();
+    expect(screen.getByTestId('slideshow-qr-overlay')).toBeInTheDocument();
   });
 
-  it('ignores broken photo URLs during periodic polling so failed photos are not re-added', async () => {
+  it('hides failed photo URLs during their active cooldown window across polling and restores them after cooldown expiry', async () => {
     const mockFetch = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -630,29 +637,47 @@ describe('ReceptionSlideshowClient', () => {
       />
     );
 
+    // Pause auto-cycling so slide order is deterministic
+    fireEvent.click(screen.getByTestId('slideshow-play-pause-btn'));
+
     // Initial image is photo 1
     const img = screen.getByTestId('slideshow-image');
     expect(img).toHaveAttribute('src', 'https://example.com/photo1.jpg');
 
-    // Trigger error on photo 1 -> photo 1 is marked as failed and skipped
+    // First failure puts photo 1 into a 10s cooldown -> skips to photo 2 (playable count = 2)
     fireEvent.error(img);
     expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
       'src',
       'https://example.com/photo2.jpg'
     );
-    // Queue now has 2 photos (photo2, photo3)
     expect(screen.getByText('2')).toBeInTheDocument();
 
-    // Trigger polling interval (30s)
+    // After 10s cooldown expires, photo 1 is retried; failing a 2nd time puts it into a 30s cooldown
+    act(() => {
+      jest.advanceTimersByTime(10000);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    expect(screen.getByText('2')).toBeInTheDocument();
+
+    // 20s later (t = 30s total): periodic poll runs while photo 1 is still in its 30s cooldown
     await act(async () => {
-      jest.advanceTimersByTime(30000);
+      jest.advanceTimersByTime(20000);
     });
 
     expect(mockFetch).toHaveBeenCalledWith('/api/photos');
 
-    // Queue should now have 3 photos: photo2, photo3, and newly approved photo4.
-    // The failed photo1 was ignored and NOT re-added to the queue!
+    // Playable queue now has 3 photos (photo2, photo3, photo4) while photo1 remains hidden in cooldown
     expect(screen.getByText('3')).toBeInTheDocument();
+
+    // 10s later (t = 40s total): photo 1's 30s cooldown expires and it becomes playable again (total = 4)
+    act(() => {
+      jest.advanceTimersByTime(10000);
+    });
+    expect(screen.getByText('4')).toBeInTheDocument();
   });
 
   it('keeps controls visible after 3 seconds when a toolbar button holds keyboard focus', () => {
@@ -2095,5 +2120,429 @@ describe('ReceptionSlideshowClient', () => {
         Object.defineProperty(document, 'visibilityState', visibilityDescriptor);
       }
     }
+  });
+
+  it('applies exponential backoff (10s, 30s, capped at 60s) per failed URL and resets cooldown on image load', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, photos: [] }),
+    });
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={samplePhotos}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    // Pause playback to observe exact per-URL cooldown timing
+    fireEvent.click(screen.getByTestId('slideshow-play-pause-btn'));
+
+    // 1st error -> 10s cooldown
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(9999);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+
+    // 2nd error -> 30s cooldown
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(29999);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+
+    // 3rd error -> 60s cooldown (cap)
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    await act(async () => {
+      jest.advanceTimersByTime(59999);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+
+    // 4th error -> remains capped at 60s
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    await act(async () => {
+      jest.advanceTimersByTime(60000);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+
+    // Successful load clears cooldown entry & failure count (next error starts back at 10s)
+    fireEvent.load(screen.getByTestId('slideshow-image'));
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    await act(async () => {
+      jest.advanceTimersByTime(10000);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+  });
+
+  it('recovers automatically on window online event by clearing cooldowns and running forceFullSync without since or If-None-Match', async () => {
+    const photosWithTimestamps = [
+      {
+        id: '1',
+        url: 'https://example.com/photo1.jpg',
+        title: 'First Dance',
+        createdAt: '2026-06-20T18:00:00.000Z',
+        updatedAt: '2026-06-20T18:00:00.000Z',
+      },
+      {
+        id: '2',
+        url: 'https://example.com/photo2.jpg',
+        title: 'Cake Cutting',
+        createdAt: '2026-06-20T17:00:00.000Z',
+        updatedAt: '2026-06-20T17:00:00.000Z',
+      },
+    ];
+
+    const mockFetch = jest
+      .fn()
+      // 1st poll: normal incremental poll captures ETag
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: 'W/"etag-before-drop"' }),
+        json: async () => ({
+          success: true,
+          photos: [],
+          activeIds: ['1', '2'],
+        }),
+      })
+      // 2nd poll: online forceFullSync returns full photo list
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: 'W/"etag-after-recovery"' }),
+        json: async () => ({
+          success: true,
+          photos: photosWithTimestamps,
+        }),
+      });
+    global.fetch = mockFetch;
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={photosWithTimestamps}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    // Pause auto-cycling so active slide stays deterministic across the 30s poll
+    fireEvent.click(screen.getByTestId('slideshow-play-pause-btn'));
+
+    // Run normal 30s poll to populate ETag
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/photos?since=2026-06-20T18%3A00%3A00.000Z'
+    );
+
+    // Simulate network drop: both images fail
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    expect(screen.getByTestId('slideshow-network-error')).toBeInTheDocument();
+
+    // Browser fires window online event -> clears cooldowns and triggers forceFullSync
+    await act(async () => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    // forceFullSync omits ?since= and If-None-Match
+    expect(mockFetch).toHaveBeenNthCalledWith(2, '/api/photos');
+    expect(screen.queryByTestId('slideshow-network-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo1.jpg'
+    );
+
+    // Image load succeeds and resets recovery state
+    fireEvent.load(screen.getByTestId('slideshow-image'));
+    expect(screen.getByTestId('slideshow-image')).toBeInTheDocument();
+  });
+
+  it('recovers cleanly via manual Retry now button and merges full active photos beyond the 40-photo initial SSR slice', async () => {
+    const initialSlice = Array.from({ length: 40 }, (_, index) => {
+      const minute = String(59 - index).padStart(2, '0');
+      return {
+        id: `ssr-${index + 1}`,
+        url: `https://example.com/ssr-${index + 1}.jpg`,
+        title: `SSR Photo ${index + 1}`,
+        createdAt: `2026-06-20T20:${minute}:00.000Z`,
+        updatedAt: `2026-06-20T20:${minute}:00.000Z`,
+      };
+    });
+
+    const olderPhotosBeyondSsrCap = Array.from({ length: 5 }, (_, index) => {
+      const minute = String(15 - index).padStart(2, '0');
+      return {
+        id: `older-${index + 1}`,
+        url: `https://example.com/older-${index + 1}.jpg`,
+        title: `Older Photo ${index + 1}`,
+        createdAt: `2026-06-20T19:${minute}:00.000Z`,
+        updatedAt: `2026-06-20T19:${minute}:00.000Z`,
+      };
+    });
+
+    const mockFetch = jest
+      .fn()
+      // 1st poll: normal incremental poll captures ETag
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: 'W/"ssr-40-etag"' }),
+        json: async () => ({
+          success: true,
+          photos: [],
+          activeIds: initialSlice.map((p) => p.id),
+        }),
+      })
+      // 2nd poll: manual Retry now forceFullSync returns all 45 active photos
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        headers: new Headers({ ETag: 'W/"full-45-etag"' }),
+        json: async () => ({
+          success: true,
+          photos: [...initialSlice, ...olderPhotosBeyondSsrCap],
+        }),
+      });
+    global.fetch = mockFetch;
+
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={initialSlice}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    expect(screen.getByText('40')).toBeInTheDocument();
+
+    // Pause auto-cycling so active slide stays deterministic across the 30s poll
+    fireEvent.click(screen.getByTestId('slideshow-play-pause-btn'));
+
+    // Capture ETag on normal incremental poll
+    await act(async () => {
+      jest.advanceTimersByTime(30000);
+    });
+    expect(mockFetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/photos?since=2026-06-20T20%3A59%3A00.000Z'
+    );
+
+    // Fail all 40 slides to enter network-error state
+    for (let i = 0; i < 40; i += 1) {
+      fireEvent.error(screen.getByTestId('slideshow-image'));
+    }
+    expect(screen.getByTestId('slideshow-network-error')).toBeInTheDocument();
+
+    // Click "Retry now" -> clears cooldowns, triggers forceFullSync (no since, no If-None-Match)
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('slideshow-retry-btn'));
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenNthCalledWith(2, '/api/photos');
+    expect(screen.queryByTestId('slideshow-network-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/ssr-1.jpg'
+    );
+    // All 45 active photos (40 initial + 5 older beyond SSR cap) are merged and playable
+    expect(screen.getByText('45')).toBeInTheDocument();
+  });
+
+  it('schedules a single bounded recovery backoff timer (10s, 20s, 30s) when zero playable photos remain without duplicate timers or overlapping fetches', async () => {
+    const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    let resolvePendingFetch: ((value: unknown) => void) | null = null;
+    const mockFetch = jest
+      .fn()
+      // Initial 30s poll fails on empty initialPhotos -> enters network-error state
+      .mockRejectedValueOnce(new Error('Offline 1'))
+      // 1st recovery backoff (10s) fails
+      .mockRejectedValueOnce(new Error('Offline 2'))
+      // 2nd recovery backoff (20s) fails
+      .mockRejectedValueOnce(new Error('Offline 3'))
+      // 3rd recovery backoff (30s) hangs to verify overlapping fetch prevention
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePendingFetch = resolve;
+          })
+      );
+    global.fetch = mockFetch;
+
+    try {
+      render(
+        <ReceptionSlideshowClient
+          initialPhotos={[]}
+          uploadUrl="https://wedding.example.com/photos"
+        />
+      );
+
+      // Initially genuine empty state
+      expect(screen.getByTestId('slideshow-empty-state')).toBeInTheDocument();
+      expect(screen.queryByTestId('slideshow-network-error')).not.toBeInTheDocument();
+
+      // 30s poll fails -> transitions to network-error state
+      await act(async () => {
+        jest.advanceTimersByTime(30000);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('slideshow-network-error')).toBeInTheDocument();
+      expect(screen.queryByTestId('slideshow-empty-state')).not.toBeInTheDocument();
+
+      // 1st recovery backoff waits 10s
+      await act(async () => {
+        jest.advanceTimersByTime(9999);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch).toHaveBeenNthCalledWith(2, '/api/photos');
+
+      // 2nd recovery backoff waits 20s
+      await act(async () => {
+        jest.advanceTimersByTime(19999);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+
+      // 3rd recovery backoff waits 30s (capped)
+      await act(async () => {
+        jest.advanceTimersByTime(29999);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(4);
+
+      // While 4th fetch is still in flight, clicking Retry now and firing online must not overlap fetches
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('slideshow-retry-btn'));
+        window.dispatchEvent(new Event('online'));
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(4);
+
+      // Resolve in-flight fetch with empty photos list -> returns cleanly to genuine empty state
+      await act(async () => {
+        resolvePendingFetch?.({
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, photos: [] }),
+        });
+      });
+      expect(screen.queryByTestId('slideshow-network-error')).not.toBeInTheDocument();
+      expect(screen.getByTestId('slideshow-empty-state')).toBeInTheDocument();
+    } finally {
+      consoleWarnSpy.mockRestore();
+    }
+  });
+
+  it('keeps valid photos cycling smoothly while a single permanently broken URL stays in cooldown without rapid loops', () => {
+    render(
+      <ReceptionSlideshowClient
+        initialPhotos={samplePhotos}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    // Photo 1 is permanently broken -> fails and immediately skips to photo 2
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+    expect(screen.queryByTestId('slideshow-network-error')).not.toBeInTheDocument();
+
+    // Valid photos continue cycling every 8s while photo 1 is in cooldown
+    act(() => {
+      jest.advanceTimersByTime(8000);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo3.jpg'
+    );
+
+    // After 10s total, photo 1 retries once, fails again -> enters 30s cooldown, valid photos keep cycling
+    act(() => {
+      jest.advanceTimersByTime(2000);
+    });
+    expect(screen.getByTestId('slideshow-image')).toHaveAttribute(
+      'src',
+      'https://example.com/photo2.jpg'
+    );
+  });
+
+  it('has no automated axe accessibility violations in the recoverable network-error state', async () => {
+    const { container } = render(
+      <ReceptionSlideshowClient
+        initialPhotos={[
+          { id: 'b1', url: 'https://broken.example.com/1.jpg', title: 'Broken Photo 1' },
+        ]}
+        uploadUrl="https://wedding.example.com/photos"
+      />
+    );
+
+    fireEvent.error(screen.getByTestId('slideshow-image'));
+    expect(screen.getByTestId('slideshow-network-error')).toBeInTheDocument();
+
+    act(() => {
+      jest.advanceTimersByTime(50);
+    });
+    jest.useRealTimers();
+
+    expect(await axe(container, a11yConfig)).toHaveNoViolations();
   });
 });
