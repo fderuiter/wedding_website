@@ -11,6 +11,9 @@
 Open-source, self-hostable wedding platform with multi-event RSVPs, seating charts, photo moderation, and a custom registry.
 
 [![CI](https://github.com/fderuiter/wedding_website/actions/workflows/ci.yml/badge.svg)](https://github.com/fderuiter/wedding_website/actions/workflows/ci.yml)
+[![GitHub Stars](https://img.shields.io/github/stars/fderuiter/wedding_website?style=flat&color=B45309)](https://github.com/fderuiter/wedding_website)
+[![Latest Release](https://img.shields.io/github/v/release/fderuiter/wedding_website?style=flat&color=2563EB)](https://github.com/fderuiter/wedding_website/releases)
+[![WCAG 2.2 AA](https://img.shields.io/badge/Accessibility-WCAG%202.2%20AA-15803D.svg)](./.github/TESTING.md)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-B91C1C.svg)](./LICENSE)
 [![Node.js 22 LTS](https://img.shields.io/badge/Node.js-22%20LTS-339933.svg)](./.nvmrc)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-Interactive%20Showcase-B45309.svg)](https://fderuiter.github.io/wedding_website/demo/)
@@ -25,15 +28,27 @@ Open-source, self-hostable wedding platform with multi-event RSVPs, seating char
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/preview-home-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="./docs/assets/preview-home-light.png">
-    <img alt="Wedding Website homepage preview showing countdown, schedule actions, and 3D keepsake card" src="./docs/assets/preview-home-light.png" width="100%">
+    <img alt="Wedding Website homepage preview showing live wedding countdown, schedule actions, and 3D keepsake card" src="./docs/assets/preview-home-light.png" width="100%">
   </picture>
   <p><em>Theme-aware guest homepage rendered in light and dark modes from seeded showcase data.</em></p>
 </div>
+
+> **Why self-host?** Keep 100% of cash gifts, own every guest record in PostgreSQL, and ship an accessible celebration portal without commercial platform restrictions.
+
+| Capability | Self-Hosted Wedding Website | Commercial Wedding Platforms |
+| --- | --- | --- |
+| **Registry & Cash Fund Fees** | 0% platform fee with peer-to-peer handles or optional direct Stripe checkout | 2.5% to 5%+ cash fund fees, vendor markups, and paid feature tiers |
+| **Data Ownership & Backups** | Full PostgreSQL ownership with streaming `v2.0` 15-model JSON/ZIP backups | Vendor-hosted silos with limited CSV exports and post-event retention limits |
+| **Accessibility Audits** | Automated WCAG 2.2 AA gates across unit, E2E, static showcase, and Storybook suites | Unverified hosted templates with no automated accessibility checks |
+| **3D & Theme Customization** | Interactive React Three Fiber and Rapier 3D scenes plus 5 customizable theme presets | Static page templates with locked layouts and branding badges |
+| **Database-Free Evaluation** | Static HTML showcase via `npm run build:export` with zero database or account setup | Account registration required before previewing admin or guest workflows |
 
 ## Table of Contents
 
 1. [Features](#features)
 2. [Setup & Installation](#setup--installation)
+   - [Instant Database-Free Showcase](#instant-database-free-showcase)
+   - [Full Local Stack (Docker & PostgreSQL)](#full-local-stack-docker--postgresql)
 3. [Architecture](#architecture)
 4. [Project Structure](#project-structure)
 5. [Roadmap](#roadmap)
@@ -71,8 +86,18 @@ Host your own celebration portal and gift registry in PostgreSQL without third-p
       Cohort-filtered announcements, digital invitation cards, and scheduled email or SMS <strong>broadcasts</strong> (<code>BroadcastMessage</code>, <code>BroadcastRecipient</code>) across native SMTP, Resend, SendGrid, and Twilio adapters triggered via <code>/api/cron/broadcasts</code>.
     </td>
     <td width="50%" valign="top">
-      <strong>3D Experiences, Themes &amp; Backups</strong><br>
-      Interactive React Three Fiber and Rapier 3D scenes, 5 theme presets with 9 runtime feature toggles, calendar exports, live weather forecasts, wedding party profiles, local travel guides, and streaming <code>v2.0</code> <strong>15-model full-site backups</strong> (JSON/ZIP export and restore across all 15 domain Prisma entities) from 14 admin workspaces at <code>/admin/dashboard</code>.
+      <strong>3D Scenes &amp; Theme Presets</strong><br>
+      Interactive React Three Fiber and Rapier 3D keepsake scenes at <code>/heart</code> with themed 2D fallbacks, 5 visual theme presets (<code>classic</code>, <code>modern</code>, <code>romantic</code>, <code>minimal</code>, <code>editorial</code>), light and dark modes, and 9 runtime feature toggles.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Automated WCAG 2.2 AA Audits</strong><br>
+      Continuous <code>jest-axe</code> and Playwright WCAG 2.2 AA verification across component unit suites, live E2E routes, 62+ static showcase scans, and all Storybook stories in light and dark themes (<a href="./.github/TESTING.md">.github/TESTING.md</a>).
+    </td>
+    <td width="50%" valign="top">
+      <strong>Full-Site Backups &amp; Guest Utilities</strong><br>
+      Streaming <code>v2.0</code> <strong>15-model full-site backups</strong> (JSON/ZIP export and restore across all 15 domain Prisma entities) from 14 admin workspaces at <code>/admin/dashboard</code>, plus calendar exports, live weather forecasts, wedding party profiles, and local travel guides.
     </td>
   </tr>
 </table>
@@ -85,7 +110,7 @@ Host your own celebration portal and gift registry in PostgreSQL without third-p
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/preview-registry-dark.png">
         <source media="(prefers-color-scheme: light)" srcset="./docs/assets/preview-registry-light.png">
-        <img alt="Custom Wedding Registry interface with store links, shipping card, and search filters" src="./docs/assets/preview-registry-light.png" width="100%">
+        <img alt="Custom Wedding Registry showing gift cards, cash funds, and group-gifting progress bars" src="./docs/assets/preview-registry-light.png" width="100%">
       </picture>
       <sub><strong>Custom Gift Registry</strong> (<code>/registry</code>)</sub>
     </td>
@@ -98,11 +123,60 @@ Host your own celebration portal and gift registry in PostgreSQL without third-p
       <sub><strong>Admin Control Panel</strong> (<code>/admin/dashboard</code>)</sub>
     </td>
   </tr>
+  <tr>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/preview-seating-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/preview-seating-light.png">
+        <img alt="Interactive Seating Chart and reception floorplan with table layout and guest assignment controls" src="./docs/assets/preview-seating-light.png" width="100%">
+      </picture>
+      <sub><strong>Interactive Seating Chart</strong> (<code>/admin/dashboard/seating-chart</code>)</sub>
+    </td>
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/preview-3d-scene-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/preview-3d-scene-light.png">
+        <img alt="Interactive React Three Fiber 3D heart keepsake scene with lighting controls and keyboard hints" src="./docs/assets/preview-3d-scene-light.png" width="100%">
+      </picture>
+      <sub><strong>Interactive 3D Keepsake Scene</strong> (<code>/heart</code>)</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/preview-rsvp-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/preview-rsvp-light.png">
+        <img alt="Guest RSVP and Address Portal with household invitation code entry and sign-in link lookup" src="./docs/assets/preview-rsvp-light.png" width="50%">
+      </picture>
+      <br>
+      <sub><strong>Guest RSVP &amp; Address Portal</strong> (<code>/guest</code>)</sub>
+    </td>
+  </tr>
 </table>
 
 ## Setup & Installation
 
-Requires **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc)), **`npm@10.9.x`** (`^10.9.0`, enforced via [`.npmrc`](./.npmrc) and [`package.json`](./package.json)), and **PostgreSQL 15+**.
+Requires **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc)) and **`npm@10.9.x`** (`^10.9.0`, enforced via [`.npmrc`](./.npmrc) and [`package.json`](./package.json)). **PostgreSQL 15+** is required only for the full local stack.
+
+### Instant Database-Free Showcase
+
+Evaluate the full interactive UI locally without Docker or PostgreSQL by exporting the static HTML showcase (`out/`):
+
+```bash
+git clone https://github.com/fderuiter/wedding_website.git
+cd wedding_website
+nvm use
+corepack enable
+npm ci
+npm run build:export
+npm run preview:export
+```
+
+You can also run `npm run demo:local` to build `out/` when missing and serve it at `http://127.0.0.1:4173/`. Both commands support optional `NEXT_PUBLIC_BASE_PATH` subpath routing; see [docs/developer-setup.md](./docs/developer-setup.md) for details on the interactive demo runtime.
+
+### Full Local Stack (Docker & PostgreSQL)
+
+For full server-side APIs, PostgreSQL persistence, and the First-Run Setup Wizard:
 
 ```bash
 git clone https://github.com/fderuiter/wedding_website.git
@@ -115,8 +189,6 @@ npm run dev
 ```
 
 `npm run setup:local` copies `.env.example` to `.env` if absent, generates a valid 64-byte scrypt hash for `ADMIN_PASSWORD` (printing the temporary password once), replaces placeholder guest secrets, starts healthy PostgreSQL via `docker compose up -d --wait db`, runs `npm run preflight:env`, and applies Prisma migrations. Open `http://localhost:3000` to complete the First-Run Setup Wizard.
-
-To evaluate the database-free static HTML showcase (`out/`) without Docker or PostgreSQL, run `npm run demo:local` (builds `out/` when missing and serves it at `http://127.0.0.1:4173/`, or run `npm run build:export` followed by `npm run preview:export`; supports optional `NEXT_PUBLIC_BASE_PATH` subpath routing; see [docs/developer-setup.md](./docs/developer-setup.md) for the interactive demo runtime).
 
 <details>
 <summary><strong>Manual Local Setup Steps</strong></summary>
