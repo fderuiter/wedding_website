@@ -2409,4 +2409,64 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(filteredData.recipients).toHaveLength(1);
     expect(filteredData.recipients[0].guestName).toBe('Maya');
   });
+
+  it('enforces strict pagination validation (HTTP 400) and X-Next-Cursor parity on GET /api/admin/[entity]', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    for (const [query, expectedError] of [
+      ['limit=0', 'Invalid limit parameter'],
+      ['limit=-5', 'Invalid limit parameter'],
+      ['limit=abc', 'Invalid limit parameter'],
+      ['limit=%20', 'Invalid limit parameter'],
+      ['page=0', 'Invalid page parameter'],
+      ['page=-1', 'Invalid page parameter'],
+      ['page=abc', 'Invalid page parameter'],
+      ['page=42949674&limit=50', 'Invalid page parameter'],
+      ['skip=-1', 'Invalid skip parameter'],
+      ['skip=abc', 'Invalid skip parameter'],
+      ['skip=2147483648', 'Invalid skip parameter'],
+    ] as const) {
+      const res = await router(`http://localhost:3000/api/admin/invitation-codes?${query}`);
+      expect(res?.status).toBe(400);
+      const body = await res!.json();
+      expect(body.success).toBe(false);
+      expect(body.error).toBe(expectedError);
+    }
+
+    const totalInvites = store.getSnapshot().invitationCode.length;
+    expect(totalInvites).toBeGreaterThanOrEqual(2);
+
+    // Exact-page boundary: itemCount === limit emits X-Next-Cursor even on final page
+    const exactPageRes = await router(
+      `http://localhost:3000/api/admin/invitation-codes?page=1&limit=${totalInvites}`,
+    );
+    expect(exactPageRes?.status).toBe(200);
+    const exactPageBody = await exactPageRes!.json();
+    expect(exactPageBody.data).toHaveLength(totalInvites);
+    expect(exactPageRes?.headers.get('X-Total-Count')).toBe(String(totalInvites));
+    expect(exactPageRes?.headers.get('X-Total-Pages')).toBe('1');
+    expect(exactPageRes?.headers.get('X-Has-Next-Page')).toBe('false');
+    expect(exactPageRes?.headers.get('X-Next-Cursor')).toBe(
+      exactPageBody.data[exactPageBody.data.length - 1].id,
+    );
+
+    // Multi-page boundary: page < totalPages emits X-Next-Cursor
+    const page1Res = await router(
+      'http://localhost:3000/api/admin/invitation-codes?page=1&limit=1',
+    );
+    expect(page1Res?.status).toBe(200);
+    const page1Body = await page1Res!.json();
+    expect(page1Body.data).toHaveLength(1);
+    expect(page1Res?.headers.get('X-Has-Next-Page')).toBe('true');
+    expect(page1Res?.headers.get('X-Next-Cursor')).toBe(page1Body.data[0].id);
+
+    // Final partial page: omits X-Next-Cursor when itemCount < limit and page === totalPages
+    const oversizedLimitRes = await router(
+      `http://localhost:3000/api/admin/invitation-codes?page=1&limit=${totalInvites + 5}`,
+    );
+    expect(oversizedLimitRes?.status).toBe(200);
+    expect(oversizedLimitRes?.headers.get('X-Has-Next-Page')).toBe('false');
+    expect(oversizedLimitRes?.headers.get('X-Next-Cursor')).toBeNull();
+  });
 });

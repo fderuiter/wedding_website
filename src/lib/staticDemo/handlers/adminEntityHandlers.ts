@@ -38,6 +38,10 @@ import { isDemoLandmarkShape } from '../exporters';
 import { synthesizeDemoHouseholdMembersFromInvitations } from '../seeds';
 import { createDemoSvgDataUrl } from '../svgAssets';
 import { INVITATION_MAX_CATALOG_LIMIT } from '@/utils/invitationPagination';
+import {
+  buildAdminPaginationHeaders,
+  parseAdminPaginationParams,
+} from '@/utils/adminPagination';
 import { splitMemberFullName } from '@/utils/invitationValidation';
 
 function validateDemoSubEventWindow(
@@ -1058,42 +1062,30 @@ export async function handleAdminEntityRoutes(
     const slug = baseMatch[1];
 
     if (method === 'GET') {
-      const snapshot = store.getSnapshot();
-      const allRecords = listEntityDtos(snapshot, slug, searchParams);
       const maxCatalogLimit =
         slug === 'invitation-codes' ? INVITATION_MAX_CATALOG_LIMIT : 100;
-      const limit = Math.min(
-        maxCatalogLimit,
-        Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50),
-      );
-      const page = Math.max(
-        1,
-        parseInt(searchParams.get('page') || '1', 10) || 1,
-      );
-      const skip = searchParams.has('skip')
-        ? Math.max(0, parseInt(searchParams.get('skip') || '0', 10) || 0)
-        : (page - 1) * limit;
+      const pagination = parseAdminPaginationParams(searchParams, {
+        includeSkip: true,
+        maxLimit: maxCatalogLimit,
+      });
+      if (!pagination.ok) {
+        return errorJson(400, pagination.error);
+      }
+      const { limit, page } = pagination;
+      const skip = pagination.skip !== undefined ? pagination.skip : (page - 1) * limit;
 
+      const snapshot = store.getSnapshot();
+      const allRecords = listEntityDtos(snapshot, slug, searchParams);
       const total = allRecords.length;
-      const totalPages = limit > 0 ? Math.ceil(total / limit) : 0;
       const paged = allRecords.slice(skip, skip + limit);
 
-      const headers: Record<string, string> = {
-        'X-Total-Count': String(total),
-        'X-Page': String(page),
-        'X-Limit': String(limit),
-        'X-Total-Pages': String(totalPages),
-        'X-Per-Page': String(limit),
-        'X-Current-Page': String(page),
-        'X-Has-Next-Page': String(page < totalPages),
-        'X-Has-Prev-Page': String(page > 1),
-        'Access-Control-Expose-Headers':
-          'X-Total-Count, X-Page, X-Limit, X-Total-Pages, X-Per-Page, X-Current-Page, X-Has-Next-Page, X-Has-Prev-Page, X-Next-Cursor',
-      };
-      const lastItem = paged[paged.length - 1];
-      if (lastItem && typeof lastItem.id === 'string' && page < totalPages) {
-        headers['X-Next-Cursor'] = lastItem.id;
-      }
+      const headers = buildAdminPaginationHeaders({
+        total,
+        page,
+        limit,
+        itemCount: paged.length,
+        lastItemId: paged[paged.length - 1]?.id,
+      });
 
       return wrapMiddlewareJson(paged, { headers });
     }
