@@ -33,6 +33,7 @@ export const GET = withApiMiddleware(
       limit = Math.min(parsedLimit, 100);
     }
 
+    const MAX_PG_INT32 = 2147483647;
     let page = 1;
     if (searchParams.has('page')) {
       const rawPage = searchParams.get('page');
@@ -40,7 +41,11 @@ export const GET = withApiMiddleware(
         throw new ApiError(400, 'Invalid page parameter');
       }
       const parsedPage = parseInt(rawPage.trim(), 10);
-      if (parsedPage < 1) {
+      if (
+        !Number.isSafeInteger(parsedPage) ||
+        parsedPage < 1 ||
+        (parsedPage - 1) * limit > MAX_PG_INT32
+      ) {
         throw new ApiError(400, 'Invalid page parameter');
       }
       page = parsedPage;

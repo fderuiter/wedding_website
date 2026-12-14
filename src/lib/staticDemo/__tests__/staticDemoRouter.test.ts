@@ -2366,6 +2366,14 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(badLimit?.status).toBe(400);
     const badStatus = await router(`http://localhost:3000/api/admin/broadcast/${broadcastId}?status=INVALID`);
     expect(badStatus?.status).toBe(400);
+    const overflowPage = await router(
+      `http://localhost:3000/api/admin/broadcast/${broadcastId}?page=42949674&limit=50`,
+    );
+    expect(overflowPage?.status).toBe(400);
+    const unsafePage = await router(
+      `http://localhost:3000/api/admin/broadcast/${broadcastId}?page=99999999999999999999`,
+    );
+    expect(unsafePage?.status).toBe(400);
 
     const page1Res = await router(`http://localhost:3000/api/admin/broadcast/${broadcastId}?page=1&limit=2`);
     expect(page1Res?.status).toBe(200);

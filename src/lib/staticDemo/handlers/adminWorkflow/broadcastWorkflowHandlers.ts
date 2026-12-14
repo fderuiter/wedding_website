@@ -442,6 +442,7 @@ export async function handleBroadcastWorkflowRoutes(
       limit = Math.min(parsedLimit, 100);
     }
 
+    const MAX_PG_INT32 = 2147483647;
     let page = 1;
     if (searchParams.has('page')) {
       const rawPage = searchParams.get('page');
@@ -449,7 +450,11 @@ export async function handleBroadcastWorkflowRoutes(
         return errorJson(400, 'Invalid page parameter');
       }
       const parsedPage = parseInt(rawPage.trim(), 10);
-      if (parsedPage < 1) {
+      if (
+        !Number.isSafeInteger(parsedPage) ||
+        parsedPage < 1 ||
+        (parsedPage - 1) * limit > MAX_PG_INT32
+      ) {
         return errorJson(400, 'Invalid page parameter');
       }
       page = parsedPage;
@@ -474,6 +479,10 @@ export async function handleBroadcastWorkflowRoutes(
     const allRecipients = snapshot.broadcastRecipient.filter((r) => r.broadcastId === msg.id);
     const viewedCount = allRecipients.filter((r) => r.status === 'VIEWED').length;
     const pendingCount = allRecipients.filter((r) => r.status === 'PENDING').length;
+    const failedCount =
+      allRecipients.length > 0
+        ? allRecipients.filter((r) => r.status === 'FAILED').length
+        : msg.failedCount;
 
     const filteredRecipients = (
       statusFilter ? allRecipients.filter((r) => r.status === statusFilter) : allRecipients
@@ -513,6 +522,7 @@ export async function handleBroadcastWorkflowRoutes(
     return wrapMiddlewareJson(
       {
         ...msg,
+        failedCount,
         viewedCount,
         pendingCount,
         recipientsPagination: {

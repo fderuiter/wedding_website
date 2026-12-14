@@ -252,7 +252,11 @@ function HistoryTimelineContent({
         if (typeof totalRecipientPages === 'number') {
           const maxValidPage = Math.max(1, totalRecipientPages);
           if (recipientPage > maxValidPage) {
-            setRecipientPage(maxValidPage);
+            setRecipientPageState((prev) =>
+              prev.broadcastId === selectedBroadcastId && prev.page > maxValidPage
+                ? { broadcastId: selectedBroadcastId, page: maxValidPage }
+                : prev
+            );
           }
         }
         return detail;
@@ -260,6 +264,8 @@ function HistoryTimelineContent({
       return null;
     },
     enabled: Boolean(selectedBroadcastId),
+    placeholderData: (previousData) =>
+      previousData?.id === selectedBroadcastId ? previousData : undefined,
   });
 
   const resolvedBroadcast = fetchedBroadcastDetail ?? selectedBroadcast;
@@ -605,7 +611,14 @@ function HistoryTimelineContent({
                       </TableCell>
                       <TableCell>
                         <div className="flex gap-2">
-                          <Button size="sm" variant="secondary" onClick={() => setSelectedBroadcast(item)}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setRecipientPageState({ broadcastId: item.id, page: 1 });
+                              setSelectedBroadcast(item);
+                            }}
+                          >
                             Details
                           </Button>
                           {item.status === 'SCHEDULED' && (
@@ -721,6 +734,7 @@ function HistoryTimelineContent({
         const closeDetailsModal = () => {
           const closingId = resolvedBroadcast.id;
           setSelectedBroadcast(null);
+          setRecipientPageState({ broadcastId: null, page: 1 });
           setRetryOutcomeByBroadcast((prev) => {
             if (!(closingId in prev)) return prev;
             const next = { ...prev };

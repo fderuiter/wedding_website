@@ -2806,6 +2806,52 @@ describe('BroadcastService', () => {
       });
     });
 
+    it('reconciles failedCount from groupBy for interrupted SENDING broadcasts and falls back when allTotal is 0', async () => {
+      const interruptedRecord = {
+        id: 'bc-interrupted-sending',
+        channel: 'EMAIL',
+        subject: 'Interrupted Send',
+        body: 'Body text',
+        status: 'SENDING',
+        totalRecipients: 10,
+        sentCount: 4,
+        failedCount: 0,
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+        recipients: [
+          {
+            id: 'r-fail-1',
+            guestName: 'Alex',
+            destination: 'alex@example.com',
+            status: 'FAILED',
+            error: 'SMTP timeout',
+          },
+        ],
+      };
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(interruptedRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([
+        { status: 'FAILED', _count: { _all: 4 } },
+        { status: 'PENDING', _count: { _all: 2 } },
+        { status: 'SENT', _count: { _all: 4 } },
+      ]);
+
+      const reconciled = await BroadcastService.getBroadcastById('bc-interrupted-sending');
+      expect(reconciled?.failedCount).toBe(4);
+      expect(reconciled?.pendingCount).toBe(2);
+      expect(reconciled?.viewedCount).toBe(0);
+
+      const fallbackRecord = {
+        ...interruptedRecord,
+        id: 'bc-no-rows',
+        failedCount: 3,
+        recipients: [],
+      };
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(fallbackRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([]);
+
+      const fallbackResult = await BroadcastService.getBroadcastById('bc-no-rows');
+      expect(fallbackResult?.failedCount).toBe(3);
+    });
+
     it('bounds serialized detail payload for a 400-recipient broadcast far below the unbounded baseline', async () => {
       const unboundedRecipients = Array.from({ length: 400 }, (_, i) => ({
         id: `rec-400-${i}`,

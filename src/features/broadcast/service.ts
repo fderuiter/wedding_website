@@ -1964,6 +1964,7 @@ export class BroadcastService {
     const recipients = Array.isArray(broadcast.recipients) ? broadcast.recipients : [];
     let viewedCount = 0;
     let pendingCount = 0;
+    let failedCount = broadcast.failedCount;
     let totalForPagination = statusFilter
       ? recipients.length
       : Math.max(0, broadcast.totalRecipients ?? recipients.length);
@@ -1980,6 +1981,7 @@ export class BroadcastService {
         hasGroupedCounts = true;
         let allTotal = 0;
         let filteredTotal = 0;
+        let groupedFailedCount = 0;
         for (const entry of grouped) {
           const count = entry._count?._all ?? 0;
           allTotal += count;
@@ -1987,10 +1989,15 @@ export class BroadcastService {
             viewedCount += count;
           } else if (entry.status === 'PENDING') {
             pendingCount += count;
+          } else if (entry.status === 'FAILED') {
+            groupedFailedCount += count;
           }
           if (statusFilter && entry.status === statusFilter) {
             filteredTotal += count;
           }
+        }
+        if (allTotal > 0) {
+          failedCount = groupedFailedCount;
         }
         totalForPagination = statusFilter ? filteredTotal : allTotal;
       }
@@ -2005,6 +2012,7 @@ export class BroadcastService {
 
     return {
       ...broadcast,
+      failedCount,
       recipients,
       viewedCount,
       pendingCount,

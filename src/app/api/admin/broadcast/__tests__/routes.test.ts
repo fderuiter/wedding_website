@@ -526,6 +526,18 @@ describe('Broadcast API Routes', () => {
         { params: Promise.resolve({ id: 'b1' }) }
       );
       expect(badStatusRes.status).toBe(400);
+
+      const overflowSkipRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?page=42949674&limit=50'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(overflowSkipRes.status).toBe(400);
+
+      const unsafePageRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?page=99999999999999999999'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(unsafePageRes.status).toBe(400);
       expect(BroadcastService.getBroadcastById).not.toHaveBeenCalled();
     });
 

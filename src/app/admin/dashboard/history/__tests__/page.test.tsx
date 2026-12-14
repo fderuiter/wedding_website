@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import type { BroadcastHistoryItem } from '@/features/broadcast';
@@ -835,6 +835,157 @@ describe('HistoryTimelinePage SegmentedTabs accessibility', () => {
         expect(screen.getByText('Alice PageOne')).toBeInTheDocument();
       });
       expect(screen.queryByTestId('recipient-pagination-controls')).not.toBeInTheDocument();
+    } finally {
+      mockUseAdminBroadcast.mockReset();
+      mockUseAdminBroadcast.mockImplementation(() => ({
+        history: defaultBroadcastHistory,
+        loadingHistory: false,
+        retryBroadcast: mockRetryBroadcast,
+        retrying: false,
+        cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+        cancelling: false,
+      }));
+      window.history.pushState({}, '', '/');
+    }
+  });
+
+  it('resets recipient pagination to page 1 when closing and reopening the same broadcast and keeps previous page data while switching pages', async () => {
+    window.history.pushState({}, '', '/admin/dashboard/history?tab=broadcasts');
+
+    const pagedBroadcastSummary = {
+      id: 'bc-reopen-1',
+      channel: 'EMAIL' as const,
+      subject: 'Ceremony Timing',
+      body: 'Ceremony begins at 3:00 PM',
+      sentCount: 98,
+      viewedCount: 30,
+      totalRecipients: 100,
+      failedCount: 2,
+      status: 'PARTIALLY_SENT' as const,
+      createdAt: '2026-06-05T15:00:00.000Z',
+    };
+
+    mockUseAdminBroadcast.mockImplementation(() => ({
+      history: [pagedBroadcastSummary],
+      loadingHistory: false,
+      retryBroadcast: mockRetryBroadcast,
+      retrying: false,
+      cancelScheduledBroadcast: mockCancelScheduledBroadcast,
+      cancelling: false,
+    }));
+
+    let resolvePage2!: (_value: unknown) => void;
+    let page2CallCount = 0;
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/versions')) {
+        return Promise.resolve([]);
+      }
+      if (url === '/api/admin/broadcast/bc-reopen-1?page=1&limit=50') {
+        return Promise.resolve({
+          ...pagedBroadcastSummary,
+          viewedCount: 30,
+          pendingCount: 0,
+          failedCount: 2,
+          recipientsPagination: {
+            page: 1,
+            limit: 50,
+            total: 100,
+            totalPages: 2,
+          },
+          recipients: [
+            {
+              id: 'rec-reopen-p1',
+              guestName: 'Alice ReopenOne',
+              destination: 'alice@example.com',
+              status: 'SENT',
+              error: null,
+            },
+          ],
+        });
+      }
+      if (url === '/api/admin/broadcast/bc-reopen-1?page=2&limit=50') {
+        page2CallCount += 1;
+        return new Promise((resolve) => {
+          resolvePage2 = resolve;
+        });
+      }
+      return Promise.resolve([]);
+    });
+
+    try {
+      render(<HistoryTimelinePage />);
+
+      await waitFor(() => {
+        expect(screen.getByText('Ceremony Timing')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice ReopenOne')).toBeInTheDocument();
+      });
+
+      const paginationControls = screen.getByTestId('recipient-pagination-controls');
+      fireEvent.click(within(paginationControls).getByRole('button', { name: 'Next' }));
+
+      // While page 2 is still in-flight, placeholderData keeps page 1 rows and pagination controls mounted
+      await waitFor(() => {
+        expect(page2CallCount).toBe(1);
+      });
+      expect(screen.getByText('Alice ReopenOne')).toBeInTheDocument();
+      expect(screen.getByTestId('recipient-pagination-controls')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('recipient-pagination-controls')).getByRole('button', { name: 'Next' })
+      ).toBeDisabled();
+
+      // Resolve page 2
+      await act(async () => {
+        resolvePage2({
+          ...pagedBroadcastSummary,
+          viewedCount: 30,
+          pendingCount: 0,
+          failedCount: 2,
+          recipientsPagination: {
+            page: 2,
+            limit: 50,
+            total: 100,
+            totalPages: 2,
+          },
+          recipients: [
+            {
+              id: 'rec-reopen-p2',
+              guestName: 'Zoe ReopenTwo',
+              destination: 'zoe@example.com',
+              status: 'SENT',
+              error: null,
+            },
+          ],
+        });
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText('Zoe ReopenTwo')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('recipient-pagination-controls')).toHaveTextContent(
+        'Page 2 of 2 (100 recipients)'
+      );
+
+      // Close modal while on page 2 and reopen the same broadcast
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice ReopenOne')).toBeInTheDocument();
+      });
+      expect(screen.getByTestId('recipient-pagination-controls')).toHaveTextContent(
+        'Page 1 of 2 (100 recipients)'
+      );
+      expect(page2CallCount).toBe(1);
     } finally {
       mockUseAdminBroadcast.mockReset();
       mockUseAdminBroadcast.mockImplementation(() => ({
