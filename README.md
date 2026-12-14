@@ -11,7 +11,7 @@
 Open-source, self-hostable wedding platform with multi-event RSVPs, seating charts, photo moderation, and a custom registry.
 
 [![CI](https://github.com/fderuiter/wedding_website/actions/workflows/ci.yml/badge.svg)](https://github.com/fderuiter/wedding_website/actions/workflows/ci.yml)
-[![GitHub Stars](https://img.shields.io/github/stars/fderuiter/wedding_website?style=flat&color=B45309)](https://github.com/fderuiter/wedding_website/stargazers)
+[![GitHub Stars](https://img.shields.io/github/stars/fderuiter/wedding_website?style=flat&color=B45309)](https://github.com/fderuiter/wedding_website)
 [![Latest Release](https://img.shields.io/github/v/release/fderuiter/wedding_website?style=flat&color=2563EB)](https://github.com/fderuiter/wedding_website/releases)
 [![WCAG 2.2 AA](https://img.shields.io/badge/Accessibility-WCAG%202.2%20AA-15803D.svg)](./.github/TESTING.md)
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-B91C1C.svg)](./LICENSE)
