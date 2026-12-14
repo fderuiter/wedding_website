@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { DragDropContext, Droppable, Draggable, DropResult } from '@hello-pangea/dnd';
 import { Icon } from '@/components/ui/Icon';
 import { Button } from '@/components/ui/Button';
@@ -17,7 +17,7 @@ export interface Feature {
 interface DragDropContainerProps {
   features: Feature[];
   saveFeatures: (updated: Feature[]) => Promise<any>;
-  toggleVisibility: (id: string) => void;
+  toggleVisibility: (id: string) => void | Promise<void>;
   onDeleteSection?: (id: string) => void;
   headingLevel?: HeadingLevel;
 }
@@ -30,8 +30,9 @@ export default function DragDropContainer({
   headingLevel = 'h2',
 }: DragDropContainerProps) {
   const [announcement, setAnnouncement] = useState<string>('');
+  const reorderRequestIdRef = useRef(0);
 
-  const moveItem = (index: number, direction: 'up' | 'down') => {
+  const moveItem = async (index: number, direction: 'up' | 'down') => {
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= features.length) return;
 
@@ -39,13 +40,21 @@ export default function DragDropContainer({
     const [movedItem] = newFeatures.splice(index, 1);
     newFeatures.splice(targetIndex, 0, movedItem);
 
-    saveFeatures(newFeatures);
-    setAnnouncement(
-      `Moved ${movedItem.title || movedItem.id} ${direction} to position ${targetIndex + 1} of ${features.length}`
-    );
+    const requestId = ++reorderRequestIdRef.current;
+    setAnnouncement('');
+
+    try {
+      await saveFeatures(newFeatures);
+      if (reorderRequestIdRef.current !== requestId) return;
+      setAnnouncement(
+        `Moved ${movedItem.title || movedItem.id} ${direction} to position ${targetIndex + 1} of ${features.length}`
+      );
+    } catch {
+      // MutationCache in RootLayoutClient displays a role="alert" error toast.
+    }
   };
 
-  const onDragEnd = (result: DropResult) => {
+  const onDragEnd = async (result: DropResult) => {
     if (!result.destination) return;
 
     const dragIndex = result.source.index;
@@ -57,7 +66,18 @@ export default function DragDropContainer({
     const [draggedItem] = newFeatures.splice(dragIndex, 1);
     newFeatures.splice(dropIndex, 0, draggedItem);
 
-    saveFeatures(newFeatures);
+    const requestId = ++reorderRequestIdRef.current;
+    setAnnouncement('');
+
+    try {
+      await saveFeatures(newFeatures);
+      if (reorderRequestIdRef.current !== requestId) return;
+      setAnnouncement(
+        `Moved ${draggedItem.title || draggedItem.id} to position ${dropIndex + 1} of ${features.length}`
+      );
+    } catch {
+      // MutationCache in RootLayoutClient displays a role="alert" error toast.
+    }
   };
 
   return (
@@ -65,7 +85,7 @@ export default function DragDropContainer({
       <div aria-live="polite" className="sr-only" role="status">
         {announcement}
       </div>
-      <DragDropContext onDragEnd={onDragEnd}>
+      <DragDropContext onDragEnd={(result) => { void onDragEnd(result); }}>
         <Droppable droppableId="features-list">
           {(provided) => (
             <div
@@ -114,7 +134,7 @@ export default function DragDropContainer({
                           disabled={index === 0}
                           onClick={(e) => {
                             e.stopPropagation();
-                            moveItem(index, 'up');
+                            void moveItem(index, 'up');
                           }}
                         >
                           <Icon name="ArrowUp" className="h-4 w-4" />
@@ -127,7 +147,7 @@ export default function DragDropContainer({
                           disabled={index === features.length - 1}
                           onClick={(e) => {
                             e.stopPropagation();
-                            moveItem(index, 'down');
+                            void moveItem(index, 'down');
                           }}
                         >
                           <Icon name="ArrowDown" className="h-4 w-4" />
@@ -139,7 +159,7 @@ export default function DragDropContainer({
                           onClick={(e) => {
                             // Stop propagation so it doesn't trigger drag
                             e.stopPropagation();
-                            toggleVisibility(feature.id);
+                            void toggleVisibility(feature.id);
                           }}
                           variant={feature.visible ? 'outline' : 'ghost'}
                           className={`px-4 py-2 rounded text-sm font-bold ${

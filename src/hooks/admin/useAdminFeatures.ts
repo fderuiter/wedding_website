@@ -34,7 +34,7 @@ export function useAdminFeatures() {
 
   const error = queryError ? queryError.message : null;
 
-  const { mutateAsync: saveFeatures } = useMutation({
+  const { mutateAsync: saveFeatures, isPending: isSaving } = useMutation({
     mutationFn: async (newFeatures: any[]) => apiClient.put(endpoint, { features: newFeatures }),
     onMutate: async (newFeatures) => {
       await queryClient.cancelQueries({ queryKey });
@@ -59,6 +59,7 @@ export function useAdminFeatures() {
     features,
     loading,
     error,
+    isSaving,
     saveFeatures,
     fetchAll: () => queryClient.invalidateQueries({ queryKey })
   };

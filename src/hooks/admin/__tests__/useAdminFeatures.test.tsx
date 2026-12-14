@@ -98,14 +98,33 @@ describe('useAdminFeatures', () => {
       expect(result.current.features).toEqual(initial);
     });
 
+    let resolvePut!: (value: unknown) => void;
     mockGet.mockResolvedValueOnce(updated);
-    mockPut.mockResolvedValueOnce(updated);
+    mockPut.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        resolvePut = resolve;
+      })
+    );
+
+    expect(result.current.isSaving).toBe(false);
+
+    let savePromise!: Promise<unknown>;
+    act(() => {
+      savePromise = result.current.saveFeatures(updated);
+    });
+
+    await waitFor(() => {
+      expect(result.current.isSaving).toBe(true);
+    });
+
     await act(async () => {
-      await result.current.saveFeatures(updated);
+      resolvePut(updated);
+      await savePromise;
     });
 
     expect(mockPut).toHaveBeenCalledWith('/api/admin/features', { features: updated });
     await waitFor(() => {
+      expect(result.current.isSaving).toBe(false);
       expect(result.current.features).toEqual(updated);
     });
 
