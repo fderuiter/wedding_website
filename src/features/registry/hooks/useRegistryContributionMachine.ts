@@ -125,6 +125,7 @@ interface UseRegistryContributionMachineReturn {
 
   // Field error partitions
   fieldErrors: ContributionFieldErrors;
+  validationFailureCount: number;
   codeError: string | null;
   submissionError: string | null;
 
@@ -241,11 +242,13 @@ export function useRegistryContributionMachine({
   const lockedCodeRef = useRef<string | null>(null);
   const [verifiedCodeState, setVerifiedCodeState] = useState<string | null>(null);
   const [codeFailureCount, setCodeFailureCount] = useState(0);
+  const [validationFailureCount, setValidationFailureCount] = useState(0);
 
   if (trackedItemId !== item.id) {
     setTrackedItemId(item.id);
     setSelectedUnitsState(initialUnits);
     setFieldErrors({});
+    setValidationFailureCount(0);
     setCodeError(null);
     setSubmissionError(null);
     setPaymentTransactionId(null);
@@ -765,6 +768,7 @@ export function useRegistryContributionMachine({
                 ? `Please select between 1 and ${remainingUnits} available units.`
                 : 'No units are currently available.',
           });
+          setValidationFailureCount((c) => c + 1);
           setPhase('error');
           return false;
         }
@@ -824,12 +828,14 @@ export function useRegistryContributionMachine({
           errors.email = EMAIL_REQUIRED_FOR_CLAIM_MESSAGE;
         }
         setFieldErrors(errors);
+        setValidationFailureCount((c) => c + 1);
         setPhase('error');
         return false;
       }
 
       if (isMissingRequiredEmail) {
         setFieldErrors({ email: EMAIL_REQUIRED_FOR_CLAIM_MESSAGE });
+        setValidationFailureCount((c) => c + 1);
         setPhase('error');
         return false;
       }
@@ -839,6 +845,7 @@ export function useRegistryContributionMachine({
         if (result.data.amount > remainingAmount) {
           const msg = `Amount cannot exceed the remaining ${formatCurrency(remainingAmount)}.`;
           setFieldErrors({ amount: msg });
+          setValidationFailureCount((c) => c + 1);
           setPhase('error');
           return false;
         }
@@ -954,6 +961,7 @@ export function useRegistryContributionMachine({
                 : 'No units are currently available.',
             ...(isMissingRequiredEmail ? { email: EMAIL_REQUIRED_FOR_CLAIM_MESSAGE } : {}),
           });
+          setValidationFailureCount((c) => c + 1);
           setPhase('error');
           return;
         }
@@ -1007,6 +1015,7 @@ export function useRegistryContributionMachine({
           errors.email = EMAIL_REQUIRED_FOR_CLAIM_MESSAGE;
         }
         setFieldErrors(errors);
+        setValidationFailureCount((c) => c + 1);
         setPhase('error');
         return;
       }
@@ -1022,6 +1031,7 @@ export function useRegistryContributionMachine({
             amount: msg,
             ...(isMissingRequiredEmail ? { email: EMAIL_REQUIRED_FOR_CLAIM_MESSAGE } : {}),
           });
+          setValidationFailureCount((c) => c + 1);
           setPhase('error');
           return;
         }
@@ -1029,6 +1039,7 @@ export function useRegistryContributionMachine({
 
       if (isMissingRequiredEmail) {
         setFieldErrors({ email: EMAIL_REQUIRED_FOR_CLAIM_MESSAGE });
+        setValidationFailureCount((c) => c + 1);
         setPhase('error');
         return;
       }
@@ -1285,6 +1296,7 @@ export function useRegistryContributionMachine({
     claimActions,
 
     fieldErrors,
+    validationFailureCount,
     codeError,
     submissionError,
 

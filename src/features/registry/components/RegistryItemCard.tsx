@@ -1,5 +1,5 @@
 'use client';
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
 import type { Stripe, StripeElements } from '@stripe/stripe-js';
@@ -21,7 +21,15 @@ import RegistryItemProgressBar from './RegistryItemProgressBar';
 import { MediaImage } from '@/components/MediaImage';
 import { Icon } from '@/components/ui/Icon';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
-import { FormGroup, Label, Input, Textarea, FormMessage, Select } from '@/components/ui/forms';
+import {
+  FormGroup,
+  Label,
+  Input,
+  Textarea,
+  FormMessage,
+  Select,
+  focusFirstInvalidControl,
+} from '@/components/ui/forms';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { formatCurrency, formatDate } from '@/utils/intl';
 import { Button } from '@/components/ui/Button';
@@ -468,6 +476,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     claimActions,
 
     fieldErrors,
+    validationFailureCount,
     codeError,
     submissionError,
 
@@ -554,6 +563,9 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const [isClaimActionPending, setIsClaimActionPending] = useState(false);
   const [claimActionError, setClaimActionError] = useState<string | null>(null);
   const [modalStatusMessage, setModalStatusMessage] = useState('');
+  const [lastValidationFailureCount, setLastValidationFailureCount] = useState(0);
+  const [isValidationStatusActive, setIsValidationStatusActive] = useState(false);
+  const formRef = useRef<HTMLFormElement | null>(null);
   const receiptCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const addressCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -562,6 +574,62 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const codeRowFocusedRef = useRef(false);
   const wasCodeLockedRef = useRef(isCodeLocked);
   const wasClearedByUserRef = useRef(false);
+
+  const fieldErrorEntries = useMemo(() => {
+    const fieldOrder: Array<{ key: keyof typeof fieldErrors; label: string }> = [
+      { key: 'name', label: 'Your Name' },
+      { key: 'email', label: 'Email Address' },
+      { key: 'units', label: 'Quantity to Claim' },
+      { key: 'amount', label: 'Contribution Amount' },
+      { key: 'addressLine1', label: 'Address Line 1' },
+      { key: 'addressLine2', label: 'Address Line 2' },
+      { key: 'city', label: 'City' },
+      { key: 'state', label: 'State / Province' },
+      { key: 'zipCode', label: 'ZIP / Postal Code' },
+      { key: 'country', label: 'Country' },
+      { key: 'message', label: 'Personal Message' },
+      { key: 'retailerOrderNumber', label: 'Retailer Order Number' },
+      { key: 'carrier', label: 'Carrier' },
+      { key: 'trackingNumber', label: 'Tracking Number' },
+    ];
+    return fieldOrder.flatMap(({ key, label }) => {
+      const errorText = fieldErrors[key];
+      return errorText ? [{ key, label, message: errorText }] : [];
+    });
+  }, [fieldErrors]);
+
+  if (validationFailureCount !== lastValidationFailureCount) {
+    setLastValidationFailureCount(validationFailureCount);
+    if (validationFailureCount > 0 && fieldErrorEntries.length > 0) {
+      const count = fieldErrorEntries.length;
+      const firstError = fieldErrorEntries[0];
+      setModalStatusMessage(
+        `Please fix ${count} ${count === 1 ? 'error' : 'errors'} before continuing. ${firstError.label}: ${firstError.message}`
+      );
+      setIsValidationStatusActive(true);
+    } else if (validationFailureCount === 0 && isValidationStatusActive) {
+      setModalStatusMessage('');
+      setIsValidationStatusActive(false);
+    }
+  } else if (isValidationStatusActive && fieldErrorEntries.length === 0) {
+    setModalStatusMessage('');
+    setIsValidationStatusActive(false);
+  }
+
+  const focusAndScrollFirstInvalidControl = useCallback(() => {
+    const focused = focusFirstInvalidControl(formRef.current);
+    if (focused && typeof focused.scrollIntoView === 'function') {
+      focused.scrollIntoView({ block: 'nearest' });
+    }
+    return focused;
+  }, []);
+
+  useEffect(() => {
+    if (validationFailureCount === 0) {
+      return;
+    }
+    focusAndScrollFirstInvalidControl();
+  }, [validationFailureCount, focusAndScrollFirstInvalidControl]);
 
   useEffect(() => {
     const previouslyLocked = wasCodeLockedRef.current;
@@ -1823,7 +1891,10 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
       className="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-xl w-full p-6 relative max-h-[90vh] overflow-y-auto text-gray-800 dark:text-gray-100"
       onClick={(e) => e.stopPropagation()}
     >
-      <LiveStatusRegion data-testid="registry-modal-status">
+      <LiveStatusRegion
+        data-testid="registry-modal-status"
+        aria-live={fieldErrorEntries.length > 0 ? 'off' : 'polite'}
+      >
         {modalStatusMessage}
       </LiveStatusRegion>
       <Button
@@ -2488,7 +2559,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
           </div>
         </div>
       ) : (!item.purchased || isBusy) ? (
-        <form noValidate className="mt-5 pt-4 border-t border-primary" onSubmit={handlePaymentSubmit}>
+        <form ref={formRef} noValidate className="mt-5 pt-4 border-t border-primary" onSubmit={handlePaymentSubmit}>
           <h3 className="font-semibold text-lg mb-3 text-primary">
             {effectiveIsGroupGift ? 'Contribute to this Gift' : 'Claim This Gift'}
           </h3>
@@ -3218,6 +3289,44 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
                 I have already sent this {effectiveHandleType || 'direct'} transfer
               </span>
             </label>
+          )}
+          {fieldErrorEntries.length > 0 && (
+            <div
+              role="alert"
+              data-testid="validation-error-summary"
+              className="mb-3 rounded-lg border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/50 px-4 py-3 text-rose-900 dark:text-rose-100"
+            >
+              <div className="flex items-start gap-2.5">
+                <Icon
+                  name="AlertTriangle"
+                  className="w-5 h-5 text-rose-700 dark:text-rose-300 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold">
+                    Please fix {fieldErrorEntries.length}{' '}
+                    {fieldErrorEntries.length === 1 ? 'error' : 'errors'} above before continuing
+                  </p>
+                  <ul className="mt-1.5 space-y-1 list-disc list-inside text-xs">
+                    {fieldErrorEntries.map((entry) => (
+                      <li key={entry.key}>
+                        {entry.label}: {entry.message}
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    data-testid="jump-to-first-error-button"
+                    onClick={() => {
+                      focusAndScrollFirstInvalidControl();
+                    }}
+                    className="mt-2 inline-flex items-center min-h-[36px] text-xs font-semibold text-rose-900 dark:text-rose-100 underline underline-offset-4 hover:text-rose-700 dark:hover:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-600 dark:focus-visible:ring-rose-300 rounded cursor-pointer"
+                  >
+                    Jump to first error
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
           <Button
             type="submit"

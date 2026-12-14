@@ -1633,7 +1633,7 @@ describe('RegistryItemCard Component', () => {
       fireEvent.change(amountInput, { target: { value: '999' } });
       fireEvent.click(screen.getByRole('button', { name: 'Submit Contribution' }));
 
-      expect(await screen.findByText(/Amount cannot exceed the remaining \$70\.00\./i)).toBeInTheDocument();
+      expect(await screen.findByText('Amount cannot exceed the remaining $70.00.')).toBeInTheDocument();
 
       // Click $50 preset
       const preset50 = screen.getByRole('button', { name: '$50' });
@@ -3332,6 +3332,262 @@ describe('RegistryItemCard Component', () => {
       expect(screen.getByTestId('submission-error-passcode-signin-link')).toBeInTheDocument();
       expect(screen.queryByTestId('retry-payment-setup-button')).not.toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Submit Contribution' })).toBeDisabled();
+    });
+  });
+
+  describe('Validation focus recovery and inline summary banner', () => {
+    it('focuses first invalid input, renders footer summary banner, and re-focuses on repeated invalid submits in claim mode', async () => {
+      const scrollIntoViewMock = jest.fn();
+      const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+      try {
+        render(
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={mockSingleItem}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+            />
+          </Overlay>
+        );
+
+        const nameInput = screen.getByLabelText(/Your Name/i);
+        const submitBtn = screen.getByRole('button', { name: 'Claim Gift' });
+
+        // First invalid submit (empty name)
+        fireEvent.click(submitBtn);
+
+        const summary = await screen.findByTestId('validation-error-summary');
+        expect(summary).toHaveAttribute('role', 'alert');
+        expect(summary).toHaveTextContent('Please fix 2 errors above before continuing');
+        expect(summary).toHaveTextContent(
+          'Your Name: Name is required and must be under 100 characters.'
+        );
+        expect(summary).toHaveTextContent(
+          'Email Address: Email address is required for confirmation.'
+        );
+        expect(document.activeElement).toBe(nameInput);
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest' });
+
+        const statusRegion = screen.getByTestId('registry-modal-status');
+        expect(statusRegion).toHaveTextContent(
+          'Please fix 2 errors before continuing. Your Name: Name is required and must be under 100 characters.'
+        );
+        expect(statusRegion).toHaveAttribute('aria-live', 'off');
+
+        // Move focus away and repeat the exact same invalid submit
+        scrollIntoViewMock.mockClear();
+        submitBtn.focus();
+        expect(document.activeElement).toBe(submitBtn);
+
+        fireEvent.click(submitBtn);
+        await waitFor(() => {
+          expect(document.activeElement).toBe(nameInput);
+        });
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest' });
+      } finally {
+        HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      }
+    });
+
+    it('focuses first invalid input and renders summary banner in direct transfer mode', async () => {
+      const directFundItem: RegistryItem = {
+        ...mockGroupItem,
+        id: 'direct-validation-fund',
+        name: 'Direct Validation Fund',
+        price: 500,
+        itemType: 'CASH_FUND',
+        paymentHandleType: 'Venmo',
+        paymentHandle: '@couple-venmo',
+        amountContributed: 100,
+      };
+
+      render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={directFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+          />
+        </Overlay>
+      );
+
+      const nameInput = screen.getByLabelText(/Your Name/i);
+      const emailInput = screen.getByLabelText(/Email Address/i);
+      const submitBtn = screen.getByRole('button', { name: 'Record Direct Transfer' });
+
+      fireEvent.change(emailInput, { target: { value: 'not-an-email' } });
+      fireEvent.click(submitBtn);
+
+      const summary = await screen.findByTestId('validation-error-summary');
+      expect(summary).toHaveAttribute('role', 'alert');
+      expect(summary).toHaveTextContent('Please fix 2 errors above before continuing');
+      expect(summary).toHaveTextContent(
+        'Your Name: Name is required and must be under 100 characters.'
+      );
+      expect(summary).toHaveTextContent('Email Address: Invalid email address.');
+      expect(document.activeElement).toBe(nameInput);
+
+      // Re-focus on repeated invalid submit
+      submitBtn.focus();
+      expect(document.activeElement).toBe(submitBtn);
+      fireEvent.click(submitBtn);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(nameInput);
+      });
+    });
+
+    it('focuses first invalid input and renders summary banner in card checkout mode', async () => {
+      const cardFundItem: RegistryItem = {
+        ...mockGroupItem,
+        id: 'card-validation-fund',
+        name: 'Card Validation Fund',
+        price: 500,
+        itemType: 'CASH_FUND',
+        paymentHandleType: null,
+        paymentHandle: null,
+        amountContributed: 100,
+      };
+
+      render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={cardFundItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+            cardCheckoutEnabled={true}
+            stripePublishableKey="pk_test_51MockValidPublishableKey1234567890"
+          />
+        </Overlay>
+      );
+
+      const nameInput = screen.getByLabelText(/Your Name/i);
+      const submitBtn = screen.getByRole('button', { name: 'Submit Contribution' });
+
+      fireEvent.click(submitBtn);
+
+      const summary = await screen.findByTestId('validation-error-summary');
+      expect(summary).toHaveAttribute('role', 'alert');
+      expect(summary).toHaveTextContent('Please fix 2 errors above before continuing');
+      expect(summary).toHaveTextContent(
+        'Your Name: Name is required and must be under 100 characters.'
+      );
+      expect(summary).toHaveTextContent(
+        'Contribution Amount: Contribution amount must be a positive number.'
+      );
+      expect(document.activeElement).toBe(nameInput);
+
+      // Move focus away and verify repeated invalid submit re-focuses first invalid input
+      submitBtn.focus();
+      expect(document.activeElement).toBe(submitBtn);
+      fireEvent.click(submitBtn);
+      await waitFor(() => {
+        expect(document.activeElement).toBe(nameInput);
+      });
+    });
+
+    it('moves focus to the first invalid control when clicking "Jump to first error"', async () => {
+      const scrollIntoViewMock = jest.fn();
+      const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+      HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+      try {
+        render(
+          <Overlay isOpen={true} onClose={mockOnClose}>
+            <RegistryItemCard
+              item={mockGroupItem}
+              onClose={mockOnClose}
+              onContribute={mockOnContribute}
+            />
+          </Overlay>
+        );
+
+        const nameInput = screen.getByLabelText(/Your Name/i);
+        const amountInput = screen.getByLabelText(/Contribution Amount/i);
+        const messageInput = screen.getByLabelText(/Personal Message \(Optional\)/i);
+
+        fireEvent.change(nameInput, { target: { value: 'Valid Name' } });
+        fireEvent.change(amountInput, { target: { value: '0' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Submit Contribution' }));
+
+        await screen.findByTestId('validation-error-summary');
+        expect(document.activeElement).toBe(amountInput);
+
+        // Move focus away to message textarea, then click "Jump to first error"
+        scrollIntoViewMock.mockClear();
+        messageInput.focus();
+        expect(document.activeElement).toBe(messageInput);
+
+        fireEvent.click(screen.getByTestId('jump-to-first-error-button'));
+        expect(document.activeElement).toBe(amountInput);
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest' });
+      } finally {
+        HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      }
+    });
+
+    it('auto-expands collapsed return address fields and focuses the invalid address input', async () => {
+      render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={mockSingleItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+          />
+        </Overlay>
+      );
+
+      fireEvent.change(screen.getByLabelText(/Your Name/i), {
+        target: { value: 'Address Guest' },
+      });
+      fireEvent.change(screen.getByLabelText(/Email Address/i), {
+        target: { value: 'address@example.com' },
+      });
+
+      // Open return address section, enter an overly long ZIP code (> 20 chars), then collapse it
+      const toggleBtn = screen.getByRole('button', {
+        name: /Return Address \(Optional/i,
+      });
+      fireEvent.click(toggleBtn);
+      const zipInputBeforeCollapse = screen.getByLabelText(/ZIP \/ Postal Code/i);
+      fireEvent.change(zipInputBeforeCollapse, {
+        target: { value: '1234567890123456789012345' },
+      });
+      fireEvent.click(toggleBtn);
+      expect(screen.queryByTestId('contributor-return-address-fields')).not.toBeInTheDocument();
+
+      // Submit should auto-expand return address fields and move focus to the invalid ZIP input
+      fireEvent.click(screen.getByRole('button', { name: 'Claim Gift' }));
+
+      const summary = await screen.findByTestId('validation-error-summary');
+      expect(summary).toHaveTextContent('ZIP / Postal Code:');
+      const expandedZipInput = screen.getByLabelText(/ZIP \/ Postal Code/i);
+      expect(expandedZipInput).toHaveAttribute('aria-invalid', 'true');
+      await waitFor(() => {
+        expect(document.activeElement).toBe(expandedZipInput);
+      });
+    });
+
+    it('has zero jest-axe accessibility violations when validation summary banner is visible', async () => {
+      const { container } = render(
+        <Overlay isOpen={true} onClose={mockOnClose}>
+          <RegistryItemCard
+            item={mockGroupItem}
+            onClose={mockOnClose}
+            onContribute={mockOnContribute}
+          />
+        </Overlay>
+      );
+
+      fireEvent.change(screen.getByLabelText(/Email Address/i), {
+        target: { value: 'bad-email' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Submit Contribution' }));
+
+      await screen.findByTestId('validation-error-summary');
+      const results = await axe(container);
+      expect(results).toHaveNoViolations();
     });
   });
 });
