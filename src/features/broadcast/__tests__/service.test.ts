@@ -22,6 +22,7 @@ jest.mock('@/lib/prisma', () => ({
       updateMany: jest.fn(),
       count: jest.fn(),
       findMany: jest.fn(),
+      groupBy: jest.fn(),
     },
   },
 }));
@@ -2625,7 +2626,7 @@ describe('BroadcastService', () => {
       expect(total).toBe(42);
     });
 
-    it('fetches full broadcast details and ordered recipients via getBroadcastById', async () => {
+    it('fetches paginated, projected broadcast details with aggregate counts via getBroadcastById', async () => {
       const detailRecord = {
         id: 'bc-detail-1',
         channel: 'EMAIL',
@@ -2654,6 +2655,10 @@ describe('BroadcastService', () => {
         ],
       };
       (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(detailRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([
+        { status: 'FAILED', _count: { _all: 1 } },
+        { status: 'SENT', _count: { _all: 1 } },
+      ]);
 
       const result = await BroadcastService.getBroadcastById('bc-detail-1');
 
@@ -2661,15 +2666,255 @@ describe('BroadcastService', () => {
         where: { id: 'bc-detail-1' },
         include: {
           recipients: {
+            select: {
+              id: true,
+              guestName: true,
+              destination: true,
+              status: true,
+              error: true,
+            },
             orderBy: [
               { status: 'asc' },
               { guestName: 'asc' },
               { createdAt: 'asc' },
             ],
+            take: 50,
+            skip: 0,
           },
         },
       });
-      expect(result).toEqual(detailRecord);
+      expect(prisma.broadcastRecipient.groupBy).toHaveBeenCalledWith({
+        by: ['status'],
+        where: { broadcastId: 'bc-detail-1' },
+        _count: { _all: true },
+      });
+      expect(result).toEqual({
+        ...detailRecord,
+        viewedCount: 0,
+        pendingCount: 0,
+        recipientsPagination: {
+          page: 1,
+          limit: 50,
+          total: 2,
+          totalPages: 1,
+        },
+      });
+    });
+
+    it('clamps limit to 100, applies page offset and status filter, and computes cross-page counts in getBroadcastById', async () => {
+      const detailRecord = {
+        id: 'bc-detail-paged',
+        channel: 'EMAIL',
+        subject: 'Reception Update',
+        body: 'Full body text',
+        status: 'PARTIALLY_SENT',
+        totalRecipients: 250,
+        sentCount: 200,
+        failedCount: 30,
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+        recipients: [
+          {
+            id: 'r-fail-101',
+            guestName: 'Taylor',
+            destination: 'taylor@example.com',
+            status: 'FAILED',
+            error: 'Bounce',
+          },
+        ],
+      };
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(detailRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([
+        { status: 'FAILED', _count: { _all: 30 } },
+        { status: 'PENDING', _count: { _all: 20 } },
+        { status: 'SENT', _count: { _all: 140 } },
+        { status: 'VIEWED', _count: { _all: 60 } },
+      ]);
+
+      const result = await BroadcastService.getBroadcastById('bc-detail-paged', {
+        page: 2,
+        limit: 500,
+        status: 'FAILED',
+      });
+
+      expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
+        where: { id: 'bc-detail-paged' },
+        include: {
+          recipients: {
+            where: { status: 'FAILED' },
+            select: {
+              id: true,
+              guestName: true,
+              destination: true,
+              status: true,
+              error: true,
+            },
+            orderBy: [
+              { status: 'asc' },
+              { guestName: 'asc' },
+              { createdAt: 'asc' },
+            ],
+            take: 100,
+            skip: 100,
+          },
+        },
+      });
+      expect(result).toEqual({
+        ...detailRecord,
+        viewedCount: 60,
+        pendingCount: 20,
+        recipientsPagination: {
+          page: 2,
+          limit: 100,
+          total: 30,
+          totalPages: 1,
+        },
+      });
+    });
+
+    it('returns empty recipients and zero pagination totals when a broadcast has zero matching recipients', async () => {
+      const emptyRecord = {
+        id: 'bc-empty',
+        channel: 'SMS',
+        subject: null,
+        body: 'No recipients yet',
+        status: 'SENT',
+        totalRecipients: 0,
+        sentCount: 0,
+        failedCount: 0,
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+        recipients: [],
+      };
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(emptyRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([]);
+
+      const result = await BroadcastService.getBroadcastById('bc-empty', {
+        page: 1,
+        limit: 50,
+        status: 'FAILED',
+      });
+
+      expect(result).toEqual({
+        ...emptyRecord,
+        viewedCount: 0,
+        pendingCount: 0,
+        recipientsPagination: {
+          page: 1,
+          limit: 50,
+          total: 0,
+          totalPages: 0,
+        },
+      });
+    });
+
+    it('reconciles failedCount from groupBy for interrupted SENDING broadcasts and falls back when allTotal is 0', async () => {
+      const interruptedRecord = {
+        id: 'bc-interrupted-sending',
+        channel: 'EMAIL',
+        subject: 'Interrupted Send',
+        body: 'Body text',
+        status: 'SENDING',
+        totalRecipients: 10,
+        sentCount: 4,
+        failedCount: 0,
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+        recipients: [
+          {
+            id: 'r-fail-1',
+            guestName: 'Alex',
+            destination: 'alex@example.com',
+            status: 'FAILED',
+            error: 'SMTP timeout',
+          },
+        ],
+      };
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(interruptedRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([
+        { status: 'FAILED', _count: { _all: 4 } },
+        { status: 'PENDING', _count: { _all: 2 } },
+        { status: 'SENT', _count: { _all: 4 } },
+      ]);
+
+      const reconciled = await BroadcastService.getBroadcastById('bc-interrupted-sending');
+      expect(reconciled?.failedCount).toBe(4);
+      expect(reconciled?.pendingCount).toBe(2);
+      expect(reconciled?.viewedCount).toBe(0);
+
+      const fallbackRecord = {
+        ...interruptedRecord,
+        id: 'bc-no-rows',
+        failedCount: 3,
+        recipients: [],
+      };
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce(fallbackRecord);
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([]);
+
+      const fallbackResult = await BroadcastService.getBroadcastById('bc-no-rows');
+      expect(fallbackResult?.failedCount).toBe(3);
+    });
+
+    it('bounds serialized detail payload for a 400-recipient broadcast far below the unbounded baseline', async () => {
+      const unboundedRecipients = Array.from({ length: 400 }, (_, i) => ({
+        id: `rec-400-${i}`,
+        broadcastId: 'bc-400',
+        invitationCodeId: `inv-400-${i}`,
+        guestName: `Guest Number ${i + 1}`,
+        destination: `guest-${i + 1}@example.com`,
+        status: i < 20 ? 'FAILED' : i < 40 ? 'PENDING' : i < 120 ? 'VIEWED' : 'SENT',
+        error: i < 20 ? '550 5.1.1 The email account that you tried to reach does not exist' : null,
+        sentAt: new Date('2026-06-01T12:05:00Z'),
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+        updatedAt: new Date('2026-06-01T12:05:00Z'),
+      }));
+      const baseBroadcast = {
+        id: 'bc-400',
+        channel: 'EMAIL',
+        subject: 'Wedding Weekend Logistics',
+        body: 'Dear {{guestName}}, welcome to the wedding weekend!',
+        status: 'PARTIALLY_SENT',
+        totalRecipients: 400,
+        sentCount: 360,
+        failedCount: 20,
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+      };
+
+      const unboundedPayloadBytes = Buffer.byteLength(
+        JSON.stringify({ ...baseBroadcast, recipients: unboundedRecipients }),
+        'utf8'
+      );
+
+      const projectedSlice = unboundedRecipients.slice(0, 50).map((r) => ({
+        id: r.id,
+        guestName: r.guestName,
+        destination: r.destination,
+        status: r.status,
+        error: r.error,
+      }));
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        ...baseBroadcast,
+        recipients: projectedSlice,
+      });
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([
+        { status: 'FAILED', _count: { _all: 20 } },
+        { status: 'PENDING', _count: { _all: 20 } },
+        { status: 'VIEWED', _count: { _all: 80 } },
+        { status: 'SENT', _count: { _all: 280 } },
+      ]);
+
+      const boundedResult = await BroadcastService.getBroadcastById('bc-400');
+      const boundedPayloadBytes = Buffer.byteLength(JSON.stringify(boundedResult), 'utf8');
+
+      expect(boundedResult?.recipients).toHaveLength(50);
+      expect(boundedResult?.recipientsPagination).toEqual({
+        page: 1,
+        limit: 50,
+        total: 400,
+        totalPages: 8,
+      });
+      expect(boundedResult?.viewedCount).toBe(80);
+      expect(boundedResult?.pendingCount).toBe(20);
+      expect(unboundedPayloadBytes).toBeGreaterThan(90_000);
+      expect(boundedPayloadBytes).toBeLessThan(15_000);
+      expect(boundedPayloadBytes).toBeLessThan(unboundedPayloadBytes / 6);
     });
 
     it('keeps serialized summary payload for 25 broadcasts of 400 guests well under 90 KB', async () => {

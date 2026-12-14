@@ -5363,11 +5363,85 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Successful response",
+            "headers": {
+              "X-Total-Count": {
+                "description": "Total matching record count before pagination",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Page": {
+                "description": "Current 1-based page number",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Limit": {
+                "description": "Effective page size limit applied to the query",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Total-Pages": {
+                "description": "Total pages available at the current limit",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Per-Page": {
+                "description": "Effective page size limit alias",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Current-Page": {
+                "description": "Current 1-based page number alias",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-Has-Next-Page": {
+                "description": "Whether a subsequent page exists",
+                "schema": {
+                  "type": "boolean"
+                }
+              },
+              "X-Has-Prev-Page": {
+                "description": "Whether a preceding page exists",
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -5441,6 +5515,10 @@
                           "type": "number",
                           "nullable": true
                         },
+                        "pendingCount": {
+                          "type": "number",
+                          "nullable": true
+                        },
                         "failedCount": {
                           "type": "number"
                         },
@@ -5497,6 +5575,30 @@
                         "createdAt": {
                           "type": "object",
                           "additionalProperties": true
+                        },
+                        "recipientsPagination": {
+                          "type": "object",
+                          "properties": {
+                            "page": {
+                              "type": "number"
+                            },
+                            "limit": {
+                              "type": "number"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "totalPages": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "page",
+                            "limit",
+                            "total",
+                            "totalPages"
+                          ],
+                          "nullable": true
                         },
                         "recipients": {
                           "type": "array",
@@ -5740,6 +5842,10 @@
                             "type": "number",
                             "nullable": true
                           },
+                          "pendingCount": {
+                            "type": "number",
+                            "nullable": true
+                          },
                           "failedCount": {
                             "type": "number"
                           },
@@ -5796,6 +5902,11 @@
                           "createdAt": {
                             "type": "object",
                             "additionalProperties": true
+                          },
+                          "recipientsPagination": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "nullable": true
                           },
                           "recipients": {
                             "type": "array",

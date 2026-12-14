@@ -80,10 +80,25 @@ export interface DispatchResult {
   error?: string;
 }
 
+export type BroadcastRecipientStatus = 'PENDING' | 'SENT' | 'FAILED' | 'VIEWED';
+
 export interface BroadcastHistoryQueryOptions {
   page?: number;
   limit?: number;
   skip?: number;
+}
+
+export interface BroadcastDetailQueryOptions {
+  page?: number;
+  limit?: number;
+  status?: BroadcastRecipientStatus;
+}
+
+export interface BroadcastRecipientsPagination {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
 }
 
 export interface BroadcastRetrySummary {
@@ -103,10 +118,12 @@ export interface BroadcastHistoryItem {
   totalRecipients: number;
   sentCount: number;
   viewedCount?: number;
+  pendingCount?: number;
   failedCount: number;
   scheduledFor?: Date | string | null;
   sentAt?: Date | string | null;
   createdAt: Date | string;
+  recipientsPagination?: BroadcastRecipientsPagination;
   recipients?: Array<{
     id: string;
     invitationCodeId?: string | null;

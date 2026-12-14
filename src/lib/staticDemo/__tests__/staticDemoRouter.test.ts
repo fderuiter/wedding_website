@@ -2279,4 +2279,134 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     });
     expect(JSON.stringify(store.getSnapshot().subEventAccess)).toBe(accessBeforeDryRun);
   });
+
+  it('paginates, filters, projects, and validates query parameters on GET /api/admin/broadcast/:id', async () => {
+    const store = createDemoStore();
+    const router = createStaticDemoRouter({ store });
+
+    await router('http://localhost:3000/api/admin/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'demo' }),
+    });
+
+    const nowIso = new Date().toISOString();
+    const broadcastId = 'bc-demo-paged';
+    store.mutate((draft) => {
+      draft.broadcastMessage.push({
+        id: broadcastId,
+        channel: 'EMAIL',
+        subject: 'Paged Demo Broadcast',
+        body: 'Hello guests',
+        targetFilters: null,
+        status: 'PARTIALLY_SENT',
+        totalRecipients: 4,
+        sentCount: 2,
+        failedCount: 1,
+        scheduledFor: null,
+        sentAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      draft.broadcastRecipient.push(
+        {
+          id: 'demo-rec-1',
+          broadcastId,
+          invitationCodeId: null,
+          guestName: 'Zara',
+          destination: 'zara@example.com',
+          status: 'SENT',
+          error: null,
+          sentAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'demo-rec-2',
+          broadcastId,
+          invitationCodeId: null,
+          guestName: 'Aaron',
+          destination: 'aaron@example.com',
+          status: 'FAILED',
+          error: 'Bounce',
+          sentAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'demo-rec-3',
+          broadcastId,
+          invitationCodeId: null,
+          guestName: 'Maya',
+          destination: 'maya@example.com',
+          status: 'VIEWED',
+          error: null,
+          sentAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'demo-rec-4',
+          broadcastId,
+          invitationCodeId: null,
+          guestName: 'Ben',
+          destination: 'ben@example.com',
+          status: 'PENDING',
+          error: null,
+          sentAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      );
+    });
+
+    const badPage = await router(`http://localhost:3000/api/admin/broadcast/${broadcastId}?page=0`);
+    expect(badPage?.status).toBe(400);
+    const badLimit = await router(`http://localhost:3000/api/admin/broadcast/${broadcastId}?limit=abc`);
+    expect(badLimit?.status).toBe(400);
+    const badStatus = await router(`http://localhost:3000/api/admin/broadcast/${broadcastId}?status=INVALID`);
+    expect(badStatus?.status).toBe(400);
+    const overflowPage = await router(
+      `http://localhost:3000/api/admin/broadcast/${broadcastId}?page=42949674&limit=50`,
+    );
+    expect(overflowPage?.status).toBe(400);
+    const unsafePage = await router(
+      `http://localhost:3000/api/admin/broadcast/${broadcastId}?page=99999999999999999999`,
+    );
+    expect(unsafePage?.status).toBe(400);
+
+    const page1Res = await router(`http://localhost:3000/api/admin/broadcast/${broadcastId}?page=1&limit=2`);
+    expect(page1Res?.status).toBe(200);
+    expect(page1Res?.headers.get('X-Total-Count')).toBe('4');
+    expect(page1Res?.headers.get('X-Page')).toBe('1');
+    expect(page1Res?.headers.get('X-Limit')).toBe('2');
+    expect(page1Res?.headers.get('X-Total-Pages')).toBe('2');
+    const page1Data = (await page1Res!.json()).data;
+    expect(page1Data.viewedCount).toBe(1);
+    expect(page1Data.pendingCount).toBe(1);
+    expect(page1Data.recipientsPagination).toEqual({
+      page: 1,
+      limit: 2,
+      total: 4,
+      totalPages: 2,
+    });
+    expect(page1Data.recipients).toHaveLength(2);
+    expect(Object.keys(page1Data.recipients[0]).sort()).toEqual([
+      'destination',
+      'error',
+      'guestName',
+      'id',
+      'status',
+    ]);
+    expect(page1Data.recipients[0].status).toBe('FAILED');
+
+    const filteredRes = await router(
+      `http://localhost:3000/api/admin/broadcast/${broadcastId}?status=VIEWED&limit=50`,
+    );
+    expect(filteredRes?.status).toBe(200);
+    expect(filteredRes?.headers.get('X-Total-Count')).toBe('1');
+    const filteredData = (await filteredRes!.json()).data;
+    expect(filteredData.recipients).toHaveLength(1);
+    expect(filteredData.recipients[0].guestName).toBe('Maya');
+  });
 });

@@ -419,17 +419,126 @@ describe('Broadcast API Routes', () => {
   });
 
   describe('GET /api/admin/broadcast/[id]', () => {
-    it('returns full broadcast details and recipients for a known ID', async () => {
+    it('returns paginated broadcast details, recipients, and pagination headers for a known ID', async () => {
+      (BroadcastService.getBroadcastById as jest.Mock).mockResolvedValueOnce({
+        id: 'b1',
+        channel: 'EMAIL',
+        body: 'Full body',
+        status: 'SENT',
+        totalRecipients: 1,
+        sentCount: 1,
+        viewedCount: 0,
+        pendingCount: 0,
+        failedCount: 0,
+        recipientsPagination: {
+          page: 1,
+          limit: 50,
+          total: 1,
+          totalPages: 1,
+        },
+        recipients: [
+          {
+            id: 'r1',
+            guestName: 'Alice',
+            destination: 'alice@example.com',
+            status: 'SENT',
+            error: null,
+          },
+        ],
+      });
       const req = new NextRequest('http://localhost/api/admin/broadcast/b1');
       const res = await detailRoute(req, { params: Promise.resolve({ id: 'b1' }) });
 
       expect(res.status).toBe(200);
-      expect(BroadcastService.getBroadcastById).toHaveBeenCalledWith('b1');
+      expect(BroadcastService.getBroadcastById).toHaveBeenCalledWith('b1', {
+        page: 1,
+        limit: 50,
+      });
+      expect(res.headers.get('X-Total-Count')).toBe('1');
+      expect(res.headers.get('X-Page')).toBe('1');
+      expect(res.headers.get('X-Limit')).toBe('50');
+      expect(res.headers.get('X-Total-Pages')).toBe('1');
       const json = await res.json();
       expect(json.data.id).toBe('b1');
       expect(json.data.body).toBe('Full body');
       expect(json.data.recipients).toHaveLength(1);
       expect(json.data.recipients[0].guestName).toBe('Alice');
+      expect(json.data.recipientsPagination).toEqual({
+        page: 1,
+        limit: 50,
+        total: 1,
+        totalPages: 1,
+      });
+    });
+
+    it('clamps limit to 100 and forwards validated page and status filter', async () => {
+      (BroadcastService.getBroadcastById as jest.Mock).mockResolvedValueOnce({
+        id: 'b1',
+        channel: 'EMAIL',
+        body: 'Full body',
+        status: 'PARTIALLY_SENT',
+        totalRecipients: 250,
+        sentCount: 200,
+        viewedCount: 50,
+        pendingCount: 20,
+        failedCount: 30,
+        recipientsPagination: {
+          page: 2,
+          limit: 100,
+          total: 30,
+          totalPages: 1,
+        },
+        recipients: [],
+      });
+      const req = new NextRequest(
+        'http://localhost/api/admin/broadcast/b1?page=2&limit=500&status=FAILED'
+      );
+      const res = await detailRoute(req, { params: Promise.resolve({ id: 'b1' }) });
+
+      expect(res.status).toBe(200);
+      expect(BroadcastService.getBroadcastById).toHaveBeenCalledWith('b1', {
+        page: 2,
+        limit: 100,
+        status: 'FAILED',
+      });
+      expect(res.headers.get('X-Total-Count')).toBe('30');
+      expect(res.headers.get('X-Page')).toBe('2');
+      expect(res.headers.get('X-Limit')).toBe('100');
+      expect(res.headers.get('X-Total-Pages')).toBe('1');
+    });
+
+    it('returns 400 for invalid page, limit, or status query parameters', async () => {
+      (BroadcastService.getBroadcastById as jest.Mock).mockClear();
+      const badLimitRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?limit=0'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(badLimitRes.status).toBe(400);
+
+      const badPageRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?page=abc'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(badPageRes.status).toBe(400);
+
+      const badStatusRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?status=UNKNOWN'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(badStatusRes.status).toBe(400);
+
+      const overflowSkipRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?page=42949674&limit=50'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(overflowSkipRes.status).toBe(400);
+
+      const unsafePageRes = await detailRoute(
+        new NextRequest('http://localhost/api/admin/broadcast/b1?page=99999999999999999999'),
+        { params: Promise.resolve({ id: 'b1' }) }
+      );
+      expect(unsafePageRes.status).toBe(400);
+      expect(BroadcastService.getBroadcastById).not.toHaveBeenCalled();
     });
 
     it('returns 404 when broadcast ID does not exist', async () => {

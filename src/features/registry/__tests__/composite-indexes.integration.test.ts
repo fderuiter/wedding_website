@@ -63,6 +63,7 @@ describe('Composite & Foreign Key Indexes Verification', () => {
       expect(indexNames).toContain('BroadcastRecipient_broadcastId_idx');
       expect(indexNames).toContain('BroadcastRecipient_invitationCodeId_idx');
       expect(indexNames).toContain('BroadcastRecipient_broadcastId_status_idx');
+      expect(indexNames).toContain('BroadcastRecipient_broadcastId_status_guestName_createdAt_idx');
 
       // SnapshotVersion indexes
       expect(indexNames).toContain('SnapshotVersion_entityType_entityId_createdAt_idx');
@@ -76,6 +77,13 @@ describe('Composite & Foreign Key Indexes Verification', () => {
 
       const broadcastStatusIdx = res.rows.find((r) => r.indexname === 'BroadcastRecipient_broadcastId_status_idx');
       expect(broadcastStatusIdx?.indexdef).toMatch(/USING btree \("broadcastId", status\)/i);
+
+      const broadcastRecipientPaginationIdx = res.rows.find(
+        (r) => r.indexname === 'BroadcastRecipient_broadcastId_status_guestName_createdAt_idx'
+      );
+      expect(broadcastRecipientPaginationIdx?.indexdef).toMatch(
+        /USING btree \("broadcastId", status, "guestName", "createdAt"\)/i
+      );
 
       const snapshotEntityHistoryIdx = res.rows.find(
         (r) => r.indexname === 'SnapshotVersion_entityType_entityId_createdAt_idx'
@@ -148,8 +156,22 @@ describe('Composite & Foreign Key Indexes Verification', () => {
       `);
 
       const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
-      expect(planText).toContain('BroadcastRecipient_broadcastId_status_idx');
+      expect(planText).toMatch(/BroadcastRecipient_broadcastId_status(?:_guestName_createdAt)?_idx/);
       expect(planText).toContain('Index Only Scan');
+    });
+
+    it('executes BroadcastRecipient paginated listing without Sort nodes via composite index', async () => {
+      const explainRes = await pool.query<{ 'QUERY PLAN': string }>(`
+        EXPLAIN SELECT "id", "guestName", "destination", "status", "error"
+        FROM "BroadcastRecipient"
+        WHERE "broadcastId" = '00000000-0000-0000-0000-000000000000'
+        ORDER BY "status" ASC, "guestName" ASC, "createdAt" ASC
+        LIMIT 50;
+      `);
+
+      const planText = explainRes.rows.map((r) => r['QUERY PLAN']).join('\n');
+      expect(planText).toContain('BroadcastRecipient_broadcastId_status_guestName_createdAt_idx');
+      expect(planText).not.toMatch(/\bSort\b/i);
     });
 
     it('executes RegistryItem catalog filtering and price ordering without Sort nodes', async () => {

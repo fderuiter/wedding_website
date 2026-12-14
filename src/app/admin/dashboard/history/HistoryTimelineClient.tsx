@@ -58,10 +58,19 @@ function countViewedRecipients(recipients: unknown): number {
   ).length;
 }
 
+const RECIPIENTS_PAGE_SIZE = 50;
+
 function resolveViewedCount(
-  item: { viewedCount?: number; recipients?: unknown } | null | undefined,
+  item: { viewedCount?: number; recipients?: unknown; recipientsPagination?: unknown } | null | undefined,
   overrideRecipients?: unknown
 ): number {
+  if (
+    item?.recipientsPagination &&
+    typeof item.viewedCount === 'number' &&
+    Number.isFinite(item.viewedCount)
+  ) {
+    return Math.max(0, Math.trunc(item.viewedCount));
+  }
   const recipients = overrideRecipients ?? item?.recipients;
   if (Array.isArray(recipients) && recipients.length > 0) {
     return countViewedRecipients(recipients);
@@ -78,6 +87,14 @@ function getUndeliveredCounts(
 ): { failedCount: number; pendingCount: number; undeliveredCount: number } {
   if (item.status === 'CANCELLED' || item.status === 'SCHEDULED') {
     return { failedCount: 0, pendingCount: 0, undeliveredCount: 0 };
+  }
+  if (item.recipientsPagination) {
+    const failedCount = Math.max(0, item.failedCount ?? 0);
+    const pendingCount =
+      typeof item.pendingCount === 'number' && Number.isFinite(item.pendingCount)
+        ? Math.max(0, Math.trunc(item.pendingCount))
+        : 0;
+    return { failedCount, pendingCount, undeliveredCount: failedCount + pendingCount };
   }
   const recipients = overrideRecipients ?? item.recipients;
   if (Array.isArray(recipients)) {
@@ -196,17 +213,33 @@ function HistoryTimelineContent({
 
   const selectedBroadcastId = selectedBroadcast?.id ?? null;
   const hasPreloadedRecipients = Array.isArray(selectedBroadcast?.recipients);
+  const [recipientPageState, setRecipientPageState] = useState<{
+    broadcastId: string | null;
+    page: number;
+  }>({ broadcastId: null, page: 1 });
+  const recipientPage =
+    recipientPageState.broadcastId === selectedBroadcastId ? recipientPageState.page : 1;
+  const setRecipientPage = useCallback(
+    (updater: number | ((_prev: number) => number)) => {
+      setRecipientPageState((prev) => {
+        const current = prev.broadcastId === selectedBroadcastId ? prev.page : 1;
+        const next = typeof updater === 'function' ? updater(current) : updater;
+        return { broadcastId: selectedBroadcastId, page: Math.max(1, next) };
+      });
+    },
+    [selectedBroadcastId]
+  );
 
   const {
     data: fetchedBroadcastDetail,
     isFetching: loadingBroadcastDetail,
     error: broadcastDetailError,
   } = useQuery<BroadcastHistoryItem | null, Error>({
-    queryKey: ['admin-broadcast-detail', selectedBroadcastId],
+    queryKey: ['admin-broadcast-detail', selectedBroadcastId, recipientPage],
     queryFn: async () => {
       if (!selectedBroadcastId) return null;
       const detail = await apiClient.get<BroadcastHistoryItem>(
-        `/api/admin/broadcast/${encodeURIComponent(selectedBroadcastId)}`
+        `/api/admin/broadcast/${encodeURIComponent(selectedBroadcastId)}?page=${recipientPage}&limit=${RECIPIENTS_PAGE_SIZE}`
       );
       if (
         detail &&
@@ -215,15 +248,29 @@ function HistoryTimelineContent({
         'id' in detail &&
         detail.id === selectedBroadcastId
       ) {
+        const totalRecipientPages = detail.recipientsPagination?.totalPages;
+        if (typeof totalRecipientPages === 'number') {
+          const maxValidPage = Math.max(1, totalRecipientPages);
+          if (recipientPage > maxValidPage) {
+            setRecipientPageState((prev) =>
+              prev.broadcastId === selectedBroadcastId && prev.page > maxValidPage
+                ? { broadcastId: selectedBroadcastId, page: maxValidPage }
+                : prev
+            );
+          }
+        }
         return detail;
       }
       return null;
     },
     enabled: Boolean(selectedBroadcastId),
+    placeholderData: (previousData) =>
+      previousData?.id === selectedBroadcastId ? previousData : undefined,
   });
 
   const resolvedBroadcast = fetchedBroadcastDetail ?? selectedBroadcast;
   const resolvedRecipients = fetchedBroadcastDetail?.recipients ?? selectedBroadcast?.recipients;
+  const recipientsPagination = resolvedBroadcast?.recipientsPagination;
   const showDetailLoading = loadingBroadcastDetail && !hasPreloadedRecipients && !fetchedBroadcastDetail;
   const showDetailError =
     Boolean(broadcastDetailError) && !hasPreloadedRecipients && !fetchedBroadcastDetail;
@@ -564,7 +611,14 @@ function HistoryTimelineContent({
                       </TableCell>
                       <TableCell>
                         <div className="flex gap-2">
-                          <Button size="sm" variant="secondary" onClick={() => setSelectedBroadcast(item)}>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setRecipientPageState({ broadcastId: item.id, page: 1 });
+                              setSelectedBroadcast(item);
+                            }}
+                          >
                             Details
                           </Button>
                           {item.status === 'SCHEDULED' && (
@@ -680,6 +734,7 @@ function HistoryTimelineContent({
         const closeDetailsModal = () => {
           const closingId = resolvedBroadcast.id;
           setSelectedBroadcast(null);
+          setRecipientPageState({ broadcastId: null, page: 1 });
           setRetryOutcomeByBroadcast((prev) => {
             if (!(closingId in prev)) return prev;
             const next = { ...prev };
@@ -818,6 +873,36 @@ function HistoryTimelineContent({
                     </div>
                   ))}
                 </div>
+                {recipientsPagination && recipientsPagination.totalPages > 1 && (
+                  <div
+                    className="mt-2 flex items-center justify-between gap-2 text-xs text-gray-600 dark:text-gray-300"
+                    data-testid="recipient-pagination-controls"
+                  >
+                    <span>
+                      Page {recipientsPagination.page} of {recipientsPagination.totalPages} ({recipientsPagination.total} recipients)
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={recipientPage <= 1 || loadingBroadcastDetail}
+                        onClick={() => setRecipientPage((prev) => Math.max(1, prev - 1))}
+                      >
+                        Previous
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={recipientPage >= recipientsPagination.totalPages || loadingBroadcastDetail}
+                        onClick={() =>
+                          setRecipientPage((prev) => Math.min(recipientsPagination.totalPages, prev + 1))
+                        }
+                      >
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="flex justify-end gap-2 pt-2 border-t">
