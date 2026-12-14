@@ -152,3 +152,75 @@ export function resolveShowcasePath(
   return `${portalBase}${route}`;
 }
 
+/**
+ * Composes a configured site base URL (e.g. `config.baseUrl` or `SITE_BASE_URL`)
+ * with the active `NEXT_PUBLIC_BASE_PATH` without trailing slashes and without
+ * duplicating the subpath when `rawBaseUrl` already ends with it.
+ *
+ * Examples (with `NEXT_PUBLIC_BASE_PATH=/wedding_website/demo`):
+ * - `'https://example.org'` -> `'https://example.org/wedding_website/demo'`
+ * - `'https://example.org/wedding_website/demo/'` -> `'https://example.org/wedding_website/demo'`
+ * Examples (with `NEXT_PUBLIC_BASE_PATH` unset):
+ * - `'https://example.org/'` -> `'https://example.org'`
+ */
+export function resolveSiteBaseUrl(
+  rawBaseUrl: string,
+  basePathOverride?: string,
+): string {
+  const trimmed = rawBaseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) {
+    return trimmed;
+  }
+
+  const basePath =
+    basePathOverride !== undefined
+      ? normalizeBasePath(basePathOverride)
+      : getBasePath();
+
+  if (!basePath) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const normalizedPathname = parsed.pathname.replace(/\/+$/, '');
+    if (normalizedPathname === basePath || normalizedPathname.endsWith(basePath)) {
+      return `${parsed.origin}${normalizedPathname}`;
+    }
+    return `${parsed.origin}${normalizedPathname}${basePath}`;
+  } catch {
+    if (trimmed.endsWith(basePath)) {
+      return trimmed;
+    }
+    return `${trimmed}${basePath}`;
+  }
+}
+
+/**
+ * Resolves a relative path or absolute URL against a configured site base URL
+ * and the active `NEXT_PUBLIC_BASE_PATH`, ensuring the subpath is included
+ * exactly once for root-relative paths while leaving absolute HTTP(S) URLs untouched.
+ */
+export function resolveAbsoluteUrl(
+  rawBaseUrl: string,
+  pathOrUrl: string,
+  basePathOverride?: string,
+): string {
+  const trimmedPath = pathOrUrl.trim();
+  if (/^https?:\/\//i.test(trimmedPath)) {
+    return trimmedPath;
+  }
+
+  const siteBaseUrl = resolveSiteBaseUrl(rawBaseUrl, basePathOverride);
+  if (!trimmedPath || trimmedPath === '/') {
+    return siteBaseUrl;
+  }
+
+  const rootRelative = trimmedPath.startsWith('/') ? trimmedPath : `/${trimmedPath}`;
+  const unprefixedPath = stripBasePath(rootRelative, basePathOverride);
+  if (unprefixedPath === '/') {
+    return siteBaseUrl;
+  }
+  return `${siteBaseUrl}${unprefixedPath}`;
+}
+

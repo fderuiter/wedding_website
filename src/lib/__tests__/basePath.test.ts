@@ -8,6 +8,8 @@ import {
   stripBasePath,
   getShowcasePortalBasePath,
   resolveShowcasePath,
+  resolveSiteBaseUrl,
+  resolveAbsoluteUrl,
 } from '../basePath';
 import { APP_DEFAULTS, STATIC_MOCK_CONFIG } from '../config';
 import { ARCHETYPE_PRESETS } from '../sampleData/archetypes';
@@ -173,6 +175,49 @@ describe('basePath helper utilities', () => {
       expect(resolveShowcasePath('/storybook/', '/wedding_website')).toBe(
         '/wedding_website/storybook/'
       );
+    });
+  });
+
+  describe('resolveSiteBaseUrl & resolveAbsoluteUrl', () => {
+    it('strips trailing slashes and leaves origin untouched when NEXT_PUBLIC_BASE_PATH is unset', () => {
+      delete process.env.NEXT_PUBLIC_BASE_PATH;
+      expect(resolveSiteBaseUrl('https://testsite.com')).toBe('https://testsite.com');
+      expect(resolveSiteBaseUrl('https://testsite.com/')).toBe('https://testsite.com');
+      expect(resolveAbsoluteUrl('https://testsite.com', '/images/sunset-embrace.jpg')).toBe(
+        'https://testsite.com/images/sunset-embrace.jpg'
+      );
+      expect(resolveAbsoluteUrl('https://testsite.com', 'https://cdn.testsite.com/a.jpg')).toBe(
+        'https://cdn.testsite.com/a.jpg'
+      );
+    });
+
+    it('appends active basePath to origin-only SITE_BASE_URL without trailing slash', () => {
+      process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+      expect(resolveSiteBaseUrl('https://pages.testsite.com')).toBe(
+        'https://pages.testsite.com/wedding_website/demo'
+      );
+      expect(resolveAbsoluteUrl('https://pages.testsite.com', '/images/sunset-embrace.jpg')).toBe(
+        'https://pages.testsite.com/wedding_website/demo/images/sunset-embrace.jpg'
+      );
+    });
+
+    it('does not duplicate subpath when SITE_BASE_URL already ends with NEXT_PUBLIC_BASE_PATH', () => {
+      process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+      expect(resolveSiteBaseUrl('https://pages.testsite.com/wedding_website/demo/')).toBe(
+        'https://pages.testsite.com/wedding_website/demo'
+      );
+      expect(
+        resolveAbsoluteUrl(
+          'https://pages.testsite.com/wedding_website/demo',
+          '/images/sunset-embrace.jpg'
+        )
+      ).toBe('https://pages.testsite.com/wedding_website/demo/images/sunset-embrace.jpg');
+      expect(
+        resolveAbsoluteUrl(
+          'https://pages.testsite.com/wedding_website/demo',
+          '/wedding_website/demo/images/sunset-embrace.jpg'
+        )
+      ).toBe('https://pages.testsite.com/wedding_website/demo/images/sunset-embrace.jpg');
     });
   });
 });

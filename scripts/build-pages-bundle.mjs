@@ -61,6 +61,69 @@ export function resolvePagesPrefixes(rawBase) {
 
 const CNAME_CANDIDATE_FILES = ['CNAME', 'public/CNAME', 'docs-portal/public/CNAME'];
 
+function parseRepositoryOwnerAndName(rawRepo) {
+  const trimmed = String(rawRepo ?? '').trim();
+  if (!trimmed) {
+    return { owner: '', repo: '' };
+  }
+  if (trimmed.includes('/')) {
+    const slashIdx = trimmed.indexOf('/');
+    return {
+      owner: trimmed.slice(0, slashIdx).trim(),
+      repo: trimmed.slice(slashIdx + 1).trim(),
+    };
+  }
+  return { owner: '', repo: trimmed };
+}
+
+function readCnameDomain(rootDir) {
+  for (const relPath of CNAME_CANDIDATE_FILES) {
+    const candidatePath = path.join(rootDir, relPath);
+    if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
+      try {
+        const lines = fs.readFileSync(candidatePath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (trimmed && !trimmed.startsWith('#')) {
+            return trimmed;
+          }
+        }
+      } catch {
+        // Ignore unreadable CNAME files
+      }
+      return '';
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes a custom domain, origin, or URL into an HTTP(S) origin without a trailing slash.
+ * Examples:
+ * - 'wedding.example.com' -> 'https://wedding.example.com'
+ * - 'https://fderuiter.github.io/wedding_website/' -> 'https://fderuiter.github.io'
+ */
+export function normalizePagesOrigin(rawOrigin) {
+  const trimmed = String(rawOrigin ?? '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    return new URL(withScheme).origin;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeSiteBaseUrl(rawUrl) {
+  const trimmed = String(rawUrl ?? '').trim();
+  if (!trimmed) {
+    return '';
+  }
+  return trimmed.replace(/\/+$/, '');
+}
+
 /**
  * Resolves the normalized GitHub Pages portal base path (`'/'` or `'/<repo>/'`) from explicit
  * overrides, repository custom-domain `CNAME` files, `<owner>.github.io` naming, GitHub Pages API
@@ -82,23 +145,13 @@ export function resolveRepositoryPagesBasePath(options = {}) {
   }
 
   const rootDir = options.rootDir ? path.resolve(options.rootDir) : defaultRootDir;
-  for (const relPath of CNAME_CANDIDATE_FILES) {
-    const candidatePath = path.join(rootDir, relPath);
-    if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-      return '/';
-    }
+  if (readCnameDomain(rootDir) !== null) {
+    return '/';
   }
 
-  const rawRepo = String(options.repository ?? env.GH_REPO ?? env.GITHUB_REPOSITORY ?? '').trim();
-  let owner = '';
-  let repo = '';
-  if (rawRepo.includes('/')) {
-    const slashIdx = rawRepo.indexOf('/');
-    owner = rawRepo.slice(0, slashIdx).trim();
-    repo = rawRepo.slice(slashIdx + 1).trim();
-  } else {
-    repo = rawRepo;
-  }
+  const { owner, repo } = parseRepositoryOwnerAndName(
+    options.repository ?? env.GH_REPO ?? env.GITHUB_REPOSITORY ?? ''
+  );
 
   if (owner && repo && repo.toLowerCase() === `${owner.toLowerCase()}.github.io`) {
     return '/';
@@ -126,15 +179,105 @@ export function resolveRepositoryPagesBasePath(options = {}) {
 }
 
 /**
+ * Resolves the public GitHub Pages origin (`https://<host>`) using the same precedence as
+ * base-path resolution: explicit `SITE_BASE_URL` / `PAGES_ORIGIN`, `CNAME` file domain,
+ * GitHub Pages API `cname` / `html_url`, and `GH_REPO` / `GITHUB_REPOSITORY` fallback.
+ */
+export function resolveRepositoryPagesOrigin(options = {}) {
+  const env = options.env ?? process.env;
+  const explicitSiteBaseUrl = normalizeSiteBaseUrl(options.siteBaseUrl ?? env.SITE_BASE_URL);
+  if (explicitSiteBaseUrl) {
+    const originFromSiteBaseUrl = normalizePagesOrigin(explicitSiteBaseUrl);
+    if (originFromSiteBaseUrl) {
+      return originFromSiteBaseUrl;
+    }
+  }
+
+  const explicitOrigin = normalizePagesOrigin(options.pagesOrigin ?? env.PAGES_ORIGIN);
+  if (explicitOrigin) {
+    return explicitOrigin;
+  }
+
+  const rootDir = options.rootDir ? path.resolve(options.rootDir) : defaultRootDir;
+  const cnameDomain = readCnameDomain(rootDir);
+  if (cnameDomain) {
+    const cnameOrigin = normalizePagesOrigin(cnameDomain);
+    if (cnameOrigin) {
+      return cnameOrigin;
+    }
+  }
+
+  const pagesApiJson = String(options.pagesApiJson ?? env.PAGES_API_JSON ?? '').trim();
+  if (pagesApiJson) {
+    try {
+      const parsed = JSON.parse(pagesApiJson);
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.cname === 'string' && parsed.cname.trim().length > 0) {
+          const apiCnameOrigin = normalizePagesOrigin(parsed.cname);
+          if (apiCnameOrigin) {
+            return apiCnameOrigin;
+          }
+        }
+        if (typeof parsed.html_url === 'string' && parsed.html_url.trim().length > 0) {
+          const apiHtmlOrigin = normalizePagesOrigin(parsed.html_url);
+          if (apiHtmlOrigin) {
+            return apiHtmlOrigin;
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed Pages API responses and preserve repository fallback
+    }
+  }
+
+  const { owner } = parseRepositoryOwnerAndName(
+    options.repository ?? env.GH_REPO ?? env.GITHUB_REPOSITORY ?? ''
+  );
+  if (owner) {
+    return `https://${owner.toLowerCase()}.github.io`;
+  }
+
+  return '';
+}
+
+/**
+ * Resolves the public `SITE_BASE_URL` for the static-exported Next.js demo (`<origin><demoBasePath>`),
+ * honoring an explicit `SITE_BASE_URL` override when provided.
+ */
+export function resolveDemoSiteBaseUrl(options = {}) {
+  const env = options.env ?? process.env;
+  const explicitSiteBaseUrl = normalizeSiteBaseUrl(options.siteBaseUrl ?? env.SITE_BASE_URL);
+  if (explicitSiteBaseUrl) {
+    return explicitSiteBaseUrl;
+  }
+
+  const origin = resolveRepositoryPagesOrigin(options);
+  if (!origin) {
+    return '';
+  }
+
+  const demoBasePath =
+    options.demoBasePath ??
+    resolveDemoBasePath(
+      options.portalBasePath !== undefined
+        ? options.portalBasePath
+        : resolveRepositoryPagesBasePath(options)
+    );
+  return `${origin}${demoBasePath}`;
+}
+
+/**
  * Formats resolved Pages base paths for `$GITHUB_OUTPUT` (`github`) or JSON (`json`).
  */
 export function formatPagesBasePathsOutput(prefixes, format = 'github') {
+  const demoSiteBaseUrl = prefixes.demoSiteBaseUrl ?? '';
   if (format === 'json') {
     return `${JSON.stringify(
       {
         portal_base_path: prefixes.portalBasePath,
         demo_base_path: prefixes.demoBasePath,
         storybook_base_path: prefixes.storybookBasePath,
+        demo_site_base_url: demoSiteBaseUrl,
       },
       null,
       2
@@ -144,6 +287,7 @@ export function formatPagesBasePathsOutput(prefixes, format = 'github') {
     `portal_base_path=${prefixes.portalBasePath}`,
     `demo_base_path=${prefixes.demoBasePath}`,
     `storybook_base_path=${prefixes.storybookBasePath}`,
+    `demo_site_base_url=${demoSiteBaseUrl}`,
     '',
   ].join('\n');
 }
@@ -157,6 +301,12 @@ export function resolvePagesBundleConfig(options = {}) {
   const portalBasePath = normalizePagesBasePath(rawBase);
   const demoBasePath = resolveDemoBasePath(portalBasePath);
   const storybookBasePath = portalBasePath === '/' ? '/storybook/' : `${portalBasePath}storybook/`;
+  const demoSiteBaseUrl = resolveDemoSiteBaseUrl({
+    ...options,
+    rootDir,
+    portalBasePath,
+    demoBasePath,
+  });
 
   const distDir = path.join(rootDir, 'docs-portal', '.vitepress', 'dist');
   const nextOutDir = path.join(rootDir, 'out');
@@ -170,6 +320,7 @@ export function resolvePagesBundleConfig(options = {}) {
     portalBasePath,
     demoBasePath,
     storybookBasePath,
+    demoSiteBaseUrl,
     distDir,
     nextOutDir,
     storybookOutDir,
@@ -204,6 +355,11 @@ export function buildPagesBundle(options = {}) {
     rootDir: options.rootDir,
     pagesBasePath: options.pagesBasePath ?? env.PAGES_BASE_PATH,
     vitepressBase: options.vitepressBase ?? env.VITEPRESS_BASE,
+    repository: options.repository,
+    pagesApiJson: options.pagesApiJson,
+    pagesOrigin: options.pagesOrigin,
+    siteBaseUrl: options.siteBaseUrl,
+    env,
   });
 
   const keepStageDirs = options.keepStageDirs ?? env.KEEP_STAGE_DIRS === 'true';
@@ -213,6 +369,7 @@ export function buildPagesBundle(options = {}) {
     'Building unified GitHub Pages showcase:\n' +
       `  Portal base:    ${config.portalBasePath}\n` +
       `  Demo base:      ${config.demoBasePath}\n` +
+      (config.demoSiteBaseUrl ? `  Demo site URL:  ${config.demoSiteBaseUrl}\n` : '') +
       `  Storybook base: ${config.storybookBasePath}\n` +
       `  Output bundle:  ${config.distDir}`
   );
@@ -244,6 +401,7 @@ export function buildPagesBundle(options = {}) {
       {
         STATIC_EXPORT: 'true',
         NEXT_PUBLIC_BASE_PATH: config.demoBasePath,
+        ...(config.demoSiteBaseUrl ? { SITE_BASE_URL: config.demoSiteBaseUrl } : {}),
       }
     );
 
@@ -293,6 +451,8 @@ export function parseCliArgs(argv = []) {
     pagesBasePath: undefined,
     repository: undefined,
     pagesApiJson: undefined,
+    pagesOrigin: undefined,
+    siteBaseUrl: undefined,
     rootDir: undefined,
   };
 
@@ -318,6 +478,16 @@ export function parseCliArgs(argv = []) {
       parsed.pagesApiJson = argv[++i];
     } else if (arg.startsWith('--pages-json=')) {
       parsed.pagesApiJson = arg.slice('--pages-json='.length);
+    } else if ((arg === '--origin' || arg === '--pages-origin') && i + 1 < argv.length) {
+      parsed.pagesOrigin = argv[++i];
+    } else if (arg.startsWith('--origin=')) {
+      parsed.pagesOrigin = arg.slice('--origin='.length);
+    } else if (arg.startsWith('--pages-origin=')) {
+      parsed.pagesOrigin = arg.slice('--pages-origin='.length);
+    } else if (arg === '--site-base-url' && i + 1 < argv.length) {
+      parsed.siteBaseUrl = argv[++i];
+    } else if (arg.startsWith('--site-base-url=')) {
+      parsed.siteBaseUrl = arg.slice('--site-base-url='.length);
     } else if (arg === '--root-dir' && i + 1 < argv.length) {
       parsed.rootDir = argv[++i];
     } else if (arg.startsWith('--root-dir=')) {
@@ -340,23 +510,39 @@ export function runPagesCli(argv = process.argv.slice(2), options = {}) {
   const writeStdout = options.writeStdout ?? ((chunk) => process.stdout.write(chunk));
 
   if (cli.resolveOnly) {
-    const portalBase = resolveRepositoryPagesBasePath({
+    const resolveOptions = {
       rootDir: cli.rootDir ?? options.rootDir,
       pagesBasePath: cli.pagesBasePath,
       repository: cli.repository,
       pagesApiJson: cli.pagesApiJson,
+      pagesOrigin: cli.pagesOrigin,
+      siteBaseUrl: cli.siteBaseUrl,
       env,
-    });
+    };
+    const portalBase = resolveRepositoryPagesBasePath(resolveOptions);
     const prefixes = resolvePagesPrefixes(portalBase);
-    const output = formatPagesBasePathsOutput(prefixes, cli.format);
+    const demoSiteBaseUrl = resolveDemoSiteBaseUrl({
+      ...resolveOptions,
+      portalBasePath: prefixes.portalBasePath,
+      demoBasePath: prefixes.demoBasePath,
+    });
+    const resolved = {
+      ...prefixes,
+      demoSiteBaseUrl,
+    };
+    const output = formatPagesBasePathsOutput(resolved, cli.format);
     writeStdout(output);
-    return prefixes;
+    return resolved;
   }
 
   return buildPagesBundle({
     ...options,
     rootDir: cli.rootDir ?? options.rootDir,
     ...(cli.pagesBasePath !== undefined ? { pagesBasePath: cli.pagesBasePath } : {}),
+    ...(cli.repository !== undefined ? { repository: cli.repository } : {}),
+    ...(cli.pagesApiJson !== undefined ? { pagesApiJson: cli.pagesApiJson } : {}),
+    ...(cli.pagesOrigin !== undefined ? { pagesOrigin: cli.pagesOrigin } : {}),
+    ...(cli.siteBaseUrl !== undefined ? { siteBaseUrl: cli.siteBaseUrl } : {}),
     env,
   });
 }

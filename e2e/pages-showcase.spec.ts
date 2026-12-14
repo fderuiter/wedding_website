@@ -295,6 +295,38 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
 
     await page.goto(`${origin}${DEMO_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
     await waitForDemoHydration(page);
+
+    // Verify exported demo HTML metadata & accommodation links never point to example.com
+    const demoIndexHtml = fs.readFileSync(path.join(BUNDLE_DIR, 'demo', 'index.html'), 'utf8');
+    const canonicalHref = await page.locator('link[rel="canonical"]').first().getAttribute('href');
+    const ogUrl = await page.locator('meta[property="og:url"]').first().getAttribute('content');
+    const ogImage = await page.locator('meta[property="og:image"]').first().getAttribute('content');
+    const twitterImage = await page
+      .locator('meta[name="twitter:image"]')
+      .first()
+      .getAttribute('content');
+    for (const metaValue of [canonicalHref, ogUrl, ogImage, twitterImage]) {
+      expect(metaValue).toBeTruthy();
+      expect(metaValue).not.toContain('example.com');
+      expect(metaValue).not.toContain(`${DEMO_BASE_PATH}${DEMO_BASE_PATH}`);
+    }
+    expect(canonicalHref).toMatch(new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/?$`));
+    expect(ogUrl).toMatch(new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/?$`));
+    expect(ogImage).toContain(`${DEMO_BASE_PATH}/images/`);
+    expect(twitterImage).toContain(`${DEMO_BASE_PATH}/images/`);
+    expect(demoIndexHtml).not.toMatch(/href="https?:\/\/example\.com\b/i);
+
+    const projectInfoHtmlPath = path.join(BUNDLE_DIR, 'demo', 'project-info', 'index.html');
+    if (fs.existsSync(projectInfoHtmlPath)) {
+      const projectInfoHtml = fs.readFileSync(projectInfoHtmlPath, 'utf8');
+      expect(projectInfoHtml).not.toMatch(
+        /<(?:link[^>]+rel="canonical"|meta[^>]+(?:property="og:(?:url|image)"|name="twitter:image"))[^>]*example\.com/i
+      );
+      expect(projectInfoHtml).toContain(`${DEMO_BASE_PATH}/project-info`);
+      expect(projectInfoHtml).not.toContain(`${DEMO_BASE_PATH}${DEMO_BASE_PATH}`);
+    }
+
+    await expect(page.locator('a[href*="example.com"]')).toHaveCount(0);
     await expect(page.getByTestId('demo-portal-link')).toHaveCount(0);
     await expect(page.getByTestId('demo-link-docs')).toHaveAttribute(
       'href',

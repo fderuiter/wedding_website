@@ -233,6 +233,7 @@ describe('generateMetadata', () => {
         shortcut: '/wedding_website/demo/assets/favicon.png',
         apple: '/wedding_website/demo/assets/favicon.png',
       });
+      expect(metadata.openGraph?.url).toBe('https://testsite.com/wedding_website/demo');
       expect(metadata.openGraph?.images).toEqual([
         {
           url: 'https://testsite.com/wedding_website/demo/images/sunset-embrace.jpg',
@@ -245,6 +246,55 @@ describe('generateMetadata', () => {
         expect.objectContaining({
           images: ['https://testsite.com/wedding_website/demo/images/sunset-embrace.jpg'],
         })
+      );
+      expect((metadata.metadataBase as URL | null | undefined)?.href).toBe(
+        'https://testsite.com/wedding_website/demo'
+      );
+    } finally {
+      if (originalBasePath === undefined) {
+        delete process.env.NEXT_PUBLIC_BASE_PATH;
+      } else {
+        process.env.NEXT_PUBLIC_BASE_PATH = originalBasePath;
+      }
+    }
+  });
+
+  it('does not duplicate subpath when baseUrl already ends with NEXT_PUBLIC_BASE_PATH', async () => {
+    const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+    const { getAppConfig } = jest.requireMock('@/lib/config') as {
+      getAppConfig: jest.Mock;
+    };
+    getAppConfig.mockResolvedValueOnce({
+      partner1Name: 'TestBride',
+      partner2Name: 'TestGroom',
+      venueName: 'Test Venue',
+      venueCity: 'TestCity',
+      venueState: 'TS',
+      baseUrl: 'https://pages.testsite.com/wedding_website/demo',
+      faviconUrl: '/assets/favicon.png',
+      ogImageUrl: '/images/sunset-embrace.jpg',
+      colorPrimary: '#B91C1C',
+    });
+
+    try {
+      const metadata = await generateMetadata();
+      expect(metadata.openGraph?.url).toBe('https://pages.testsite.com/wedding_website/demo');
+      expect(metadata.openGraph?.images).toEqual([
+        {
+          url: 'https://pages.testsite.com/wedding_website/demo/images/sunset-embrace.jpg',
+          width: 1024,
+          height: 1024,
+          alt: "A photo for TestBride and TestGroom's wedding.",
+        },
+      ]);
+      expect(metadata.twitter).toEqual(
+        expect.objectContaining({
+          images: ['https://pages.testsite.com/wedding_website/demo/images/sunset-embrace.jpg'],
+        })
+      );
+      expect((metadata.metadataBase as URL | null | undefined)?.href).toBe(
+        'https://pages.testsite.com/wedding_website/demo'
       );
     } finally {
       if (originalBasePath === undefined) {
@@ -284,6 +334,45 @@ describe('createPageMetadata', () => {
         canonical: '/project-info',
       },
     });
+  });
+
+  it('keeps relative canonical unprefixed so metadataBase composes NEXT_PUBLIC_BASE_PATH once without duplication', () => {
+    const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+    try {
+      expect(
+        createPageMetadata({
+          title: 'About This Project',
+          description: 'Project architecture overview.',
+          canonical: '/project-info',
+        })
+      ).toEqual({
+        title: 'About This Project',
+        description: 'Project architecture overview.',
+        alternates: {
+          canonical: '/project-info',
+        },
+      });
+      expect(
+        createPageMetadata({
+          title: 'About This Project',
+          description: 'Project architecture overview.',
+          canonical: '/wedding_website/demo/project-info',
+        })
+      ).toEqual({
+        title: 'About This Project',
+        description: 'Project architecture overview.',
+        alternates: {
+          canonical: '/project-info',
+        },
+      });
+    } finally {
+      if (originalBasePath === undefined) {
+        delete process.env.NEXT_PUBLIC_BASE_PATH;
+      } else {
+        process.env.NEXT_PUBLIC_BASE_PATH = originalBasePath;
+      }
+    }
   });
 
   it('adds robots noindex and nofollow directives when noIndex is true', () => {

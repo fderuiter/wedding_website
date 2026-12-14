@@ -5,11 +5,14 @@ import {
   buildPagesBundle,
   formatPagesBasePathsOutput,
   normalizePagesBasePath,
+  normalizePagesOrigin,
   parseCliArgs,
   resolveDemoBasePath,
+  resolveDemoSiteBaseUrl,
   resolvePagesBundleConfig,
   resolvePagesPrefixes,
   resolveRepositoryPagesBasePath,
+  resolveRepositoryPagesOrigin,
   resolveStorybookBasePath,
   runPagesCli,
 } from './build-pages-bundle.mjs';
@@ -148,12 +151,14 @@ describe('build-pages-bundle', () => {
         portalBasePath: '/smith-wedding/',
         demoBasePath: '/smith-wedding/demo',
         storybookBasePath: '/smith-wedding/storybook',
+        demoSiteBaseUrl: 'https://smiths.github.io/smith-wedding/demo',
       });
       expect(stdout).toBe(
         [
           'portal_base_path=/smith-wedding/',
           'demo_base_path=/smith-wedding/demo',
           'storybook_base_path=/smith-wedding/storybook',
+          'demo_site_base_url=https://smiths.github.io/smith-wedding/demo',
           '',
         ].join('\n')
       );
@@ -171,6 +176,7 @@ describe('build-pages-bundle', () => {
         portal_base_path: '/',
         demo_base_path: '/demo',
         storybook_base_path: '/storybook',
+        demo_site_base_url: 'https://fderuiter.github.io/demo',
       });
 
       expect(parseCliArgs(['--resolve-base-paths', '--base-path=/custom', '--format=json'])).toMatchObject({
@@ -183,8 +189,99 @@ describe('build-pages-bundle', () => {
           portalBasePath: '/',
           demoBasePath: '/demo',
           storybookBasePath: '/storybook',
+          demoSiteBaseUrl: 'https://custom.example.org/demo',
         })
-      ).toContain('portal_base_path=/\ndemo_base_path=/demo\nstorybook_base_path=/storybook\n');
+      ).toContain(
+        'portal_base_path=/\ndemo_base_path=/demo\nstorybook_base_path=/storybook\ndemo_site_base_url=https://custom.example.org/demo\n'
+      );
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves public Pages origin and demo_site_base_url with expected precedence', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pages-origin-resolve-'));
+    try {
+      expect(normalizePagesOrigin('wedding.example.org')).toBe('https://wedding.example.org');
+      expect(normalizePagesOrigin('https://smiths.github.io/smith-wedding/')).toBe(
+        'https://smiths.github.io'
+      );
+      expect(normalizePagesOrigin('')).toBe('');
+
+      // 1. Repository fallback (GH_REPO / GITHUB_REPOSITORY)
+      expect(
+        resolveRepositoryPagesOrigin({
+          rootDir: tmpRoot,
+          env: { GITHUB_REPOSITORY: 'Smiths/smith-wedding' },
+        })
+      ).toBe('https://smiths.github.io');
+      expect(
+        resolveDemoSiteBaseUrl({
+          rootDir: tmpRoot,
+          repository: 'fderuiter/wedding_website',
+          env: {},
+        })
+      ).toBe('https://fderuiter.github.io/wedding_website/demo');
+
+      // 2. Pages API html_url and cname override repo fallback
+      expect(
+        resolveDemoSiteBaseUrl({
+          rootDir: tmpRoot,
+          repository: 'smiths/smith-wedding',
+          pagesApiJson: JSON.stringify({
+            cname: null,
+            html_url: 'https://smiths.github.io/smith-wedding/',
+          }),
+          env: {},
+        })
+      ).toBe('https://smiths.github.io/smith-wedding/demo');
+      expect(
+        resolveDemoSiteBaseUrl({
+          rootDir: tmpRoot,
+          repository: 'smiths/smith-wedding',
+          pagesApiJson: JSON.stringify({
+            cname: 'wedding.example.org',
+            html_url: 'https://wedding.example.org/',
+          }),
+          env: {},
+        })
+      ).toBe('https://wedding.example.org/demo');
+
+      // 3. CNAME file overrides Pages API and repo fallback
+      const cnamePath = path.join(tmpRoot, 'CNAME');
+      fs.writeFileSync(cnamePath, 'custom-cname.example.org\n', 'utf8');
+      expect(
+        resolveDemoSiteBaseUrl({
+          rootDir: tmpRoot,
+          repository: 'smiths/smith-wedding',
+          pagesApiJson: JSON.stringify({
+            cname: 'api-cname.example.org',
+            html_url: 'https://api-cname.example.org/',
+          }),
+          env: {},
+        })
+      ).toBe('https://custom-cname.example.org/demo');
+
+      // 4. Explicit PAGES_ORIGIN overrides CNAME file
+      expect(
+        resolveDemoSiteBaseUrl({
+          rootDir: tmpRoot,
+          repository: 'smiths/smith-wedding',
+          env: { PAGES_ORIGIN: 'https://override-origin.example.org/' },
+        })
+      ).toBe('https://override-origin.example.org/demo');
+
+      // 5. Explicit SITE_BASE_URL overrides everything
+      expect(
+        resolveDemoSiteBaseUrl({
+          rootDir: tmpRoot,
+          repository: 'smiths/smith-wedding',
+          env: {
+            PAGES_ORIGIN: 'https://override-origin.example.org',
+            SITE_BASE_URL: 'https://explicit.example.org/custom/demo/',
+          },
+        })
+      ).toBe('https://explicit.example.org/custom/demo');
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -248,7 +345,10 @@ describe('build-pages-bundle', () => {
 
       const result = buildPagesBundle({
         rootDir: tmpRoot,
-        env: { PAGES_BASE_PATH: '/wedding_website/' },
+        env: {
+          PAGES_BASE_PATH: '/wedding_website/',
+          GH_REPO: 'fderuiter/wedding_website',
+        },
         runCommand: mockRunner,
       });
 
@@ -256,6 +356,9 @@ describe('build-pages-bundle', () => {
       expect(recordedCalls[0].env.VITEPRESS_BASE).toBe('/wedding_website/');
       expect(recordedCalls[1].env.STATIC_EXPORT).toBe('true');
       expect(recordedCalls[1].env.NEXT_PUBLIC_BASE_PATH).toBe('/wedding_website/demo');
+      expect(recordedCalls[1].env.SITE_BASE_URL).toBe(
+        'https://fderuiter.github.io/wedding_website/demo'
+      );
       expect(recordedCalls[2].env.NEXT_PUBLIC_BASE_PATH).toBe('/wedding_website/storybook');
 
       expect(fs.existsSync(path.join(result.distDir, 'index.html'))).toBe(true);
