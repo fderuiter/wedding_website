@@ -2082,4 +2082,232 @@ describe('MediaDashboardPage', () => {
       });
     });
   });
+
+  it('renders header error indicator and inline role=alert Retry card in moderation drawer when moderation fetch fails, never showing All caught up, and passes jest-axe', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let shouldFailModeration = true;
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        if (shouldFailModeration) {
+          throw new Error('ECONNREFUSED 127.0.0.1:5432\n    at TCPConnectWrap.afterConnect');
+        }
+        return {
+          photos: [
+            {
+              id: 'pending-recovered-1',
+              url: '/uploads/photos/recovered.jpg',
+              caption: 'Recovered Guest Photo',
+              uploaderName: 'Elena',
+              createdAt: '2026-06-20T22:00:00.000Z',
+            },
+          ],
+          pagination: { page: 1, limit: 50, total: 1, totalPages: 1 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=signed-v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    try {
+      const { container } = render(<MediaDashboardPage />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('pending-error-indicator')).toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('pending-count-badge')).not.toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+
+      const errorCard = await screen.findByTestId('moderation-queue-error');
+      expect(errorCard).toHaveAttribute('role', 'alert');
+      expect(errorCard).toHaveTextContent('Unable to load guest photos waiting for review.');
+      expect(errorCard).not.toHaveTextContent('ECONNREFUSED');
+      expect(screen.getByTestId('pending-photo-counter')).toHaveTextContent('Unavailable');
+      expect(
+        screen.queryByText('All caught up! No guest photos waiting for review.')
+      ).not.toBeInTheDocument();
+      expect(screen.queryByTestId('empty-moderation-queue')).not.toBeInTheDocument();
+
+      const errorAxeResults = await axe(container);
+      expect(errorAxeResults).toHaveNoViolations();
+
+      // Recover on Retry
+      shouldFailModeration = false;
+      fireEvent.click(screen.getByTestId('retry-moderation-queue-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('pending-photo-card-pending-recovered-1')).toBeInTheDocument();
+        expect(screen.queryByTestId('moderation-queue-error')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('pending-error-indicator')).not.toBeInTheDocument();
+        expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('1');
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('shows inline role=alert error card in PhotoUploadQRModal when QR fetch rejects or returns unsigned URL, disables copy/print, recovers on Retry Loading QR, and passes jest-axe', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let qrMode: 'reject' | 'unsigned' | 'signed' = 'reject';
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return { photos: [], pendingCount: 0 };
+      }
+      if (url === '/api/admin/photos/qr') {
+        if (qrMode === 'reject') {
+          throw new Error('PrismaClientKnownRequestError\n    at query');
+        }
+        if (qrMode === 'unsigned') {
+          return {
+            success: true,
+            uploadUrl: 'https://wedding.example.com/photos?tab=guest',
+            tokenVersion: 1,
+            autoApproveGuestPhotos: false,
+          };
+        }
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=recovered-signed-v3',
+          tokenVersion: 3,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    try {
+      const { container } = render(<MediaDashboardPage />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('media-error-announcer')).toHaveTextContent(
+          'Failed to load signed photo QR settings. Please retry.'
+        );
+      });
+      expect(screen.getByTestId('media-error-announcer')).toHaveAttribute('role', 'alert');
+      expect(screen.getByTestId('media-error-announcer')).toHaveAttribute('aria-live', 'assertive');
+      expect(
+        screen.getAllByText('Failed to load signed photo QR settings. Please retry.').length
+      ).toBeGreaterThanOrEqual(2);
+
+      // Open QR modal while errored -> blocks canvas & controls
+      fireEvent.click(screen.getByTestId('open-photo-qr-modal-btn'));
+
+      const qrErrorPanel = await screen.findByTestId('photo-qr-error-panel');
+      expect(qrErrorPanel).toHaveAttribute('role', 'alert');
+      expect(qrErrorPanel).toHaveTextContent('Signed Photo Upload Link Unavailable');
+      expect(screen.queryByLabelText('Guest photo upload QR code')).not.toBeInTheDocument();
+      expect(screen.getByTestId('copy-photo-qr-link-btn')).toBeDisabled();
+      expect(screen.getByTestId('download-photo-qr-png-btn')).toBeDisabled();
+      expect(screen.getByTestId('switch-photo-qr-print-view-btn')).toBeDisabled();
+      expect(screen.getByTestId('rotate-photo-qr-token-btn')).toBeDisabled();
+
+      const modalErrorAxe = await axe(container);
+      expect(modalErrorAxe).toHaveNoViolations();
+
+      // Retry returns unsigned URL -> stays blocked
+      qrMode = 'unsigned';
+      fireEvent.click(screen.getByTestId('retry-load-photo-qr-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('photo-qr-error-panel')).toBeInTheDocument();
+        expect(screen.getByTestId('copy-photo-qr-link-btn')).toBeDisabled();
+        expect(screen.getByTestId('switch-photo-qr-print-view-btn')).toBeDisabled();
+      });
+
+      // Retry returns signed URL -> recovers cleanly
+      qrMode = 'signed';
+      fireEvent.click(screen.getByTestId('retry-load-photo-qr-btn'));
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('photo-qr-error-panel')).not.toBeInTheDocument();
+        expect(screen.getByTestId('photo-qr-signed-url-input')).toHaveValue(
+          'https://wedding.example.com/photos?qr=recovered-signed-v3'
+        );
+        expect(screen.getByLabelText('Guest photo upload QR code')).toBeInTheDocument();
+        expect(screen.getByTestId('copy-photo-qr-link-btn')).not.toBeDisabled();
+        expect(screen.getByTestId('download-photo-qr-png-btn')).not.toBeDisabled();
+        expect(screen.getByTestId('switch-photo-qr-print-view-btn')).not.toBeDisabled();
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('emits visible error toast and assertive LiveStatusRegion alert on auto-approve and QR token rotation failures while keeping UI state synced to server', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return { photos: [], pendingCount: 0 };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=signed-v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    mockPost.mockRejectedValue(
+      new Error('TypeError: Cannot read properties of undefined\n    at rotateQr (route.ts:42)')
+    );
+
+    try {
+      const { container } = render(<MediaDashboardPage />);
+
+      const toggle = await screen.findByTestId('auto-approve-guest-photos-toggle');
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+      // Auto-approve toggle failure
+      fireEvent.click(toggle);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('media-error-announcer')).toHaveTextContent(
+          'Unable to update auto-approval setting. Please try again.'
+        );
+      });
+      expect(toggle).toHaveAttribute('aria-checked', 'false');
+      expect(
+        screen.getAllByText('Unable to update auto-approval setting. Please try again.').length
+      ).toBeGreaterThanOrEqual(2);
+      expect(container).not.toHaveTextContent('TypeError:');
+
+      // QR token rotation failure
+      fireEvent.click(screen.getByTestId('open-photo-qr-modal-btn'));
+      await waitFor(() => {
+        expect(screen.getByTestId('photo-qr-version-badge')).toHaveTextContent('Token v1');
+      });
+
+      fireEvent.click(screen.getByTestId('rotate-photo-qr-token-btn'));
+      const confirmBtn = await screen.findByRole('button', { name: 'Confirm' });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('media-error-announcer')).toHaveTextContent(
+          'Unable to rotate the guest photo QR link. Please try again.'
+        );
+      });
+      expect(screen.getByTestId('photo-qr-version-badge')).toHaveTextContent('Token v1');
+      expect(
+        screen.getAllByText('Unable to rotate the guest photo QR link. Please try again.').length
+      ).toBeGreaterThanOrEqual(2);
+
+      const results = await axe(container);
+      expect(results).toHaveNoViolations();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

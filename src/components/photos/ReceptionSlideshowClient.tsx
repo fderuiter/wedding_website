@@ -300,10 +300,15 @@ export function ReceptionSlideshowClient({
     ]
   );
 
+  const fallbackSlideshowUploadUrl = useMemo(() => {
+    const photosPath = withBasePath('/photos?tab=guest');
+    return clientOrigin ? `${clientOrigin}${photosPath}` : photosPath;
+  }, [clientOrigin]);
+
   const resolvedUploadUrl =
-    hasOriginMismatch && effectiveOriginSource === 'configured'
+    (hasOriginMismatch && effectiveOriginSource === 'configured'
       ? resolvedConfiguredUrl
-      : resolvedActiveUrl;
+      : resolvedActiveUrl) || fallbackSlideshowUploadUrl;
 
   // Helper to determine whether an element is an interactive control in the slideshow
   const isInteractiveControl = useCallback((node: Node | null): boolean => {

@@ -13,6 +13,20 @@ export interface ResolvedDualOriginQrUrls {
   configuredOrigin: string;
   activeOrigin: string;
   hasOriginMismatch: boolean;
+  hasSignedToken: boolean;
+}
+
+export function hasSignedQrToken(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl, 'http://placeholder.invalid');
+    const token = parsed.searchParams.get('qr');
+    return typeof token === 'string' && token.trim().length > 0;
+  } catch {
+    return false;
+  }
 }
 
 export function extractUrlOrigin(rawUrl: string | null | undefined): string {
@@ -32,7 +46,7 @@ export function swapUrlOrigin(rawUrl: string, nextOrigin: string): string {
     return rawUrl;
   }
   if (!rawUrl) {
-    return `${cleanOrigin}${withBasePath('/photos?tab=guest')}`;
+    return '';
   }
   if (rawUrl.startsWith('/')) {
     return `${cleanOrigin}${withBasePath(rawUrl)}`;
@@ -67,6 +81,7 @@ export function extractQrUrlOriginKey(rawUrl: string | null | undefined): string
 /**
  * Resolves configured and active QR upload URLs against the current browser origin,
  * aligning `resolvedActiveUrl` with `browserOrigin` whenever a protocol/host mismatch exists.
+ * Never fabricates an unsigned fallback URL when signing data is absent.
  */
 export function resolveDualOriginQrUrls({
   uploadUrl,
@@ -74,39 +89,44 @@ export function resolveDualOriginQrUrls({
   activeUploadUrl,
   browserOrigin = '',
 }: DualOriginQrInput): ResolvedDualOriginQrUrls {
-  const rawConfigured = configuredUploadUrl || uploadUrl || '';
+  const rawConfigured = (configuredUploadUrl || uploadUrl || '').trim();
+  const rawActive = (activeUploadUrl || '').trim();
 
-  let normalizedConfigured: string;
-  if (!rawConfigured) {
-    const photosPath = withBasePath('/photos?tab=guest');
-    normalizedConfigured = browserOrigin ? `${browserOrigin}${photosPath}` : photosPath;
-  } else if (rawConfigured.startsWith('/')) {
-    const prefixed = withBasePath(rawConfigured);
-    normalizedConfigured = browserOrigin ? `${browserOrigin}${prefixed}` : prefixed;
-  } else {
-    normalizedConfigured = rawConfigured;
+  let normalizedConfigured = '';
+  if (rawConfigured) {
+    if (rawConfigured.startsWith('/')) {
+      const prefixed = withBasePath(rawConfigured);
+      normalizedConfigured = browserOrigin ? `${browserOrigin}${prefixed}` : prefixed;
+    } else {
+      normalizedConfigured = rawConfigured;
+    }
   }
 
-  let normalizedActive: string;
-  if (activeUploadUrl) {
-    if (activeUploadUrl.startsWith('/')) {
-      const prefixed = withBasePath(activeUploadUrl);
+  let normalizedActive = '';
+  if (rawActive) {
+    if (rawActive.startsWith('/')) {
+      const prefixed = withBasePath(rawActive);
       normalizedActive = browserOrigin ? `${browserOrigin}${prefixed}` : prefixed;
     } else {
-      normalizedActive = activeUploadUrl;
+      normalizedActive = rawActive;
     }
-  } else if (browserOrigin) {
-    normalizedActive = swapUrlOrigin(normalizedConfigured, browserOrigin);
-  } else {
-    normalizedActive = normalizedConfigured;
+  } else if (normalizedConfigured) {
+    normalizedActive = browserOrigin
+      ? swapUrlOrigin(normalizedConfigured, browserOrigin)
+      : normalizedConfigured;
   }
 
   const cfgOrigin = extractUrlOrigin(normalizedConfigured);
-  const actOrigin = browserOrigin || extractUrlOrigin(normalizedActive);
+  const actOrigin = normalizedActive
+    ? browserOrigin || extractUrlOrigin(normalizedActive)
+    : '';
   const alignedActiveUrl =
-    browserOrigin && extractUrlOrigin(normalizedActive) !== browserOrigin
+    normalizedActive && browserOrigin && extractUrlOrigin(normalizedActive) !== browserOrigin
       ? swapUrlOrigin(normalizedActive, browserOrigin)
       : normalizedActive;
+
+  const hasSignedToken =
+    hasSignedQrToken(normalizedConfigured) || hasSignedQrToken(alignedActiveUrl);
 
   return {
     resolvedConfiguredUrl: normalizedConfigured,
@@ -114,5 +134,6 @@ export function resolveDualOriginQrUrls({
     configuredOrigin: cfgOrigin,
     activeOrigin: actOrigin,
     hasOriginMismatch: Boolean(cfgOrigin && actOrigin && cfgOrigin !== actOrigin),
+    hasSignedToken,
   };
 }
