@@ -16,7 +16,7 @@ export interface PhotoTileProps {
   isAdmin: boolean;
   isSelected: boolean;
   isPriority: boolean;
-  onOpenLightbox: (index: number, element: HTMLElement) => void;
+  onOpenLightbox: (photo: NormalizedPhotoItem, element: HTMLElement) => void;
   onToggleSelect: (url: string) => void;
 }
 
@@ -53,19 +53,19 @@ export const PhotoTile = React.memo(function PhotoTile({
 
   const handleOpenClick = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
-      onOpenLightbox(index, e.currentTarget);
+      onOpenLightbox(photo, e.currentTarget);
     },
-    [index, onOpenLightbox]
+    [photo, onOpenLightbox]
   );
 
   const handleOpenKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLButtonElement>) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        onOpenLightbox(index, e.currentTarget);
+        onOpenLightbox(photo, e.currentTarget);
       }
     },
-    [index, onOpenLightbox]
+    [photo, onOpenLightbox]
   );
 
   const stopPropagation = useCallback((e: React.MouseEvent) => {

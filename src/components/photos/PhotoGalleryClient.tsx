@@ -1035,10 +1035,6 @@ export function PhotoGalleryClient({
     [photos]
   );
   const visiblePhotos = activeTab === 'curated' ? curatedPhotos : guestPhotos;
-  const visiblePhotosRef = useRef<NormalizedPhotoItem[]>(visiblePhotos);
-  useEffect(() => {
-    visiblePhotosRef.current = visiblePhotos;
-  }, [visiblePhotos]);
 
   const useServerCounts = !hasDraftOverride && !isDemoMode && !demoOverrides && serverCounts !== null;
   const curatedCount = useServerCounts
@@ -1059,9 +1055,7 @@ export function PhotoGalleryClient({
   const isAllSelectedInView = visiblePhotos.length > 0 && visibleSelectedCount === visiblePhotos.length;
 
   const openLightbox = useCallback(
-    (index: number, element?: HTMLElement) => {
-      const targetPhoto = visiblePhotosRef.current[index];
-      if (!targetPhoto) return;
+    (targetPhoto: PhotoSlideAnchor, element?: HTMLElement) => {
       const anchor: PhotoSlideAnchor = {
         ...(targetPhoto.id ? { id: targetPhoto.id } : {}),
         url: targetPhoto.url,
@@ -1165,6 +1159,7 @@ export function PhotoGalleryClient({
     if (tab === 'guest') {
       setHasActivatedGuestTab(true);
     }
+    activeTabRef.current = tab;
     setActiveTab(tab);
     lightboxStore.setAnchor(null);
   };
@@ -1181,6 +1176,7 @@ export function PhotoGalleryClient({
 
   const handleReturnToUploads = useCallback(() => {
     setHasActivatedGuestTab(true);
+    activeTabRef.current = 'guest';
     setActiveTab('guest');
     lightboxStore.setAnchor(null);
     requestFocusHandoff(
