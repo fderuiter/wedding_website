@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { z } from 'zod';
 import {
   FormGroup,
   Label,
@@ -14,23 +13,14 @@ import { Button } from '@/components/ui/Button';
 import { Container } from '@/components/ui/Layout';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { GuestHelpTrigger } from '@/components/guest/GuestHelpModal';
-import { PublicAddressCollectSchema } from '@/features/registry';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { withBasePath } from '@/lib/basePath';
+import {
+  validatePublicAddressCollectInput,
+  type PublicAddressFieldKey,
+} from '@/utils/publicAddressValidation';
 
-type AddressFieldKey =
-  | 'guestName'
-  | 'householdName'
-  | 'email'
-  | 'phone'
-  | 'dietaryNotes'
-  | 'addressLine1'
-  | 'addressLine2'
-  | 'city'
-  | 'state'
-  | 'zipCode'
-  | 'country'
-  | 'notes';
+type AddressFieldKey = PublicAddressFieldKey;
 
 interface ChildMemberFormItem {
   id: string;
@@ -211,17 +201,11 @@ export default function GuestAddressCollectPage() {
     };
 
     if (!formData.website.trim()) {
-      const parseResult = PublicAddressCollectSchema.safeParse(rawPayload);
-      if (!parseResult.success) {
-        const mappedErrors = extractFieldErrors(z.formatError(parseResult.error));
-        const errorEntries = Object.values(mappedErrors).filter(Boolean);
-        setFieldErrors(mappedErrors);
-        if (errorEntries.length > 1) {
-          setErrorMessage('Please correct the highlighted fields before submitting.');
-        } else if (errorEntries.length === 0) {
-          setErrorMessage(
-            parseResult.error.issues[0]?.message || 'Please check your address details.'
-          );
+      const validation = validatePublicAddressCollectInput(rawPayload);
+      if (!validation.valid) {
+        setFieldErrors(validation.fieldErrors);
+        if (validation.rootError) {
+          setErrorMessage(validation.rootError);
         }
         setInvalidFocusTick((prev) => prev + 1);
         return;
