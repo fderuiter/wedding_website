@@ -14,15 +14,50 @@ interface CaptureTarget {
   name: string;
   route: string;
   waitForSelector?: string;
+  waitForDetachedSelector?: string;
+  scrollToSelector?: string;
+  scrollOffsetY?: number;
+  settleMs?: number;
+  disableAnimations?: boolean;
+  skipNetworkIdle?: boolean;
 }
 
 const THEMES: readonly ColorTheme[] = ['light', 'dark'];
+const DEFAULT_CAPTURE_FIXED_TIME = '2026-06-15T12:30:15.000Z';
 
 const CAPTURE_TARGETS: readonly CaptureTarget[] = [
   { name: 'preview-home', route: '/' },
-  { name: 'preview-registry', route: '/registry/' },
+  {
+    name: 'preview-registry',
+    route: '/registry/',
+    waitForSelector: 'nav[aria-label="Registry Filters"]',
+    scrollToSelector: 'nav[aria-label="Registry Filters"]',
+    scrollOffsetY: -68,
+  },
   { name: 'preview-admin', route: '/admin/dashboard/' },
+  { name: 'preview-seating', route: '/admin/dashboard/seating-chart/' },
+  {
+    name: 'preview-3d-scene',
+    route: '/heart/',
+    waitForSelector: 'canvas',
+    waitForDetachedSelector: '[data-testid="heart-loading-overlay"]',
+    settleMs: 100,
+    disableAnimations: false,
+    skipNetworkIdle: true,
+  },
+  { name: 'preview-rsvp', route: '/guest/' },
 ];
+
+function resolveCaptureFixedTime(): Date {
+  const raw = process.env.CAPTURE_FIXED_TIME?.trim() || DEFAULT_CAPTURE_FIXED_TIME;
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(
+      `Invalid CAPTURE_FIXED_TIME value "${raw}". Provide a valid ISO-8601 date string.`
+    );
+  }
+  return parsed;
+}
 
 const VIEWPORT = { width: 1280, height: 800 } as const;
 const REPO_ROOT = process.cwd();
@@ -98,97 +133,142 @@ async function startLocalStaticServer(
   return { server, origin: `http://127.0.0.1:${addr.port}` };
 }
 
-async function waitForPageSettled(page: Page, theme: ColorTheme): Promise<void> {
+async function waitForPageSettled(
+  page: Page,
+  theme: ColorTheme,
+  settleMs = 450,
+  skipNetworkIdle = false
+): Promise<void> {
   await page.waitForLoadState('domcontentloaded');
-  await page.waitForLoadState('networkidle').catch(() => {
-    // Allow static demo pages with background polls to settle cleanly
-  });
+  if (!skipNetworkIdle) {
+    await page.waitForLoadState('networkidle', { timeout: 3_000 }).catch(() => {
+      // Allow static demo pages with background polls to settle cleanly
+    });
+  }
+  await page
+    .addStyleTag({
+      content:
+        '[data-testid="demo-toolbar"], [aria-label="Interactive Demo Controls"], [aria-label="Interactive showcase controls"] { display: none !important; }',
+    })
+    .catch(() => {
+      // Ignore if document head is not ready
+    });
   await page.evaluate(async (expectedTheme) => {
     window.localStorage.setItem('theme_mode', expectedTheme);
     document.cookie = `theme_mode=${expectedTheme}; path=/; SameSite=Lax`;
     document.documentElement.classList.toggle('dark', expectedTheme === 'dark');
-    // Hide the floating interactive showcase bar so screenshots highlight the product UI cleanly
-    const demoBar = document.querySelector('[aria-label="Interactive showcase controls"], [data-testid="demo-toolbar"]');
-    if (demoBar instanceof HTMLElement) {
-      demoBar.style.display = 'none';
-    } else {
-      for (const el of Array.from(document.querySelectorAll('div, aside, section, footer'))) {
-        if (
-          el instanceof HTMLElement &&
-          el.textContent?.includes('INTERACTIVE SHOWCASE') &&
-          window.getComputedStyle(el).position === 'fixed'
-        ) {
-          el.style.display = 'none';
-        }
-      }
-    }
     if (document.fonts && document.fonts.ready) {
       await document.fonts.ready;
     }
   }, theme);
-  await page.waitForTimeout(450);
+  await page.waitForTimeout(settleMs);
+}
+
+async function applyTargetScroll(page: Page, target: CaptureTarget): Promise<void> {
+  if (!target.scrollToSelector && target.scrollOffsetY === undefined) {
+    return;
+  }
+
+  await page.evaluate(
+    ({ selector, offsetY }) => {
+      let targetY = offsetY ?? 0;
+      if (selector) {
+        const el = document.querySelector(selector);
+        if (el) {
+          const rect = el.getBoundingClientRect();
+          targetY = rect.top + window.scrollY + (offsetY ?? 0);
+        }
+      }
+      window.scrollTo({ top: Math.max(0, targetY), behavior: 'instant' });
+    },
+    { selector: target.scrollToSelector, offsetY: target.scrollOffsetY }
+  );
+  await page.waitForTimeout(250);
 }
 
 async function captureThemeScreenshots(
-  browser: Browser,
+  launchBrowser: () => Promise<Browser>,
   origin: string,
-  basePath: string
+  basePath: string,
+  fixedTime: Date
 ): Promise<void> {
   fs.mkdirSync(ASSETS_DIR, { recursive: true });
 
   for (const theme of THEMES) {
-    const context = await browser.newContext({
-      viewport: VIEWPORT,
-      colorScheme: theme,
-      reducedMotion: 'reduce',
-      deviceScaleFactor: 1,
-    });
-
-    await context.addCookies([
-      {
-        name: 'theme_mode',
-        value: theme,
-        url: origin,
-        sameSite: 'Lax',
-      },
-    ]);
-
-    await context.addInitScript((initialTheme: ColorTheme) => {
-      window.localStorage.setItem('theme_mode', initialTheme);
-      document.cookie = `theme_mode=${initialTheme}; path=/; SameSite=Lax`;
-      document.documentElement.classList.toggle('dark', initialTheme === 'dark');
-    }, theme);
-
-    const page = await context.newPage();
-
-    for (const target of CAPTURE_TARGETS) {
-      const normalizedRoute = target.route.startsWith('/') ? target.route : `/${target.route}`;
-      const targetUrl = `${origin}${basePath}${normalizedRoute}`;
-      console.log(`Capturing [${theme}] ${targetUrl} -> ${target.name}-${theme}.png`);
-
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
-      await waitForPageSettled(page, theme);
-
-      if (target.waitForSelector) {
-        await page.waitForSelector(target.waitForSelector, { timeout: 15_000 });
-      }
-
-      const rawBuffer = await page.screenshot({
-        type: 'png',
-        fullPage: false,
-        animations: 'disabled',
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({
+        viewport: VIEWPORT,
+        colorScheme: theme,
+        reducedMotion: 'reduce',
+        deviceScaleFactor: 1,
       });
 
-      const outPath = path.join(ASSETS_DIR, `${target.name}-${theme}.png`);
-      await sharp(rawBuffer)
-        .png({ compressionLevel: 9, palette: true, quality: 90 })
-        .toFile(outPath);
+      await context.addCookies([
+        {
+          name: 'theme_mode',
+          value: theme,
+          url: origin,
+          sameSite: 'Lax',
+        },
+      ]);
 
-      const stat = fs.statSync(outPath);
-      console.log(`  Saved ${path.relative(REPO_ROOT, outPath)} (${Math.round(stat.size / 1024)} KB)`);
+      await context.addInitScript((initialTheme: ColorTheme) => {
+        window.localStorage.setItem('theme_mode', initialTheme);
+        document.cookie = `theme_mode=${initialTheme}; path=/; SameSite=Lax`;
+        document.documentElement.classList.toggle('dark', initialTheme === 'dark');
+      }, theme);
+
+      for (const target of CAPTURE_TARGETS) {
+        const normalizedRoute = target.route.startsWith('/') ? target.route : `/${target.route}`;
+        const targetUrl = `${origin}${basePath}${normalizedRoute}`;
+        console.log(`Capturing [${theme}] ${targetUrl} -> ${target.name}-${theme}.png`);
+
+        const page = await context.newPage();
+        try {
+          await page.clock.setFixedTime(fixedTime);
+          await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+          await waitForPageSettled(page, theme, target.settleMs ?? 450, target.skipNetworkIdle);
+
+          if (target.waitForSelector) {
+            await page.waitForSelector(target.waitForSelector, { timeout: 15_000 });
+          }
+          if (target.waitForDetachedSelector) {
+            await page
+              .waitForSelector(target.waitForDetachedSelector, { state: 'detached', timeout: 15_000 })
+              .catch(() => {
+                // Proceed if loading overlay is already absent or replaced by fallback
+              });
+            await page.waitForTimeout(100);
+          }
+
+          await applyTargetScroll(page, target);
+
+          const rawBuffer = await page.screenshot({
+            type: 'png',
+            fullPage: false,
+            animations: target.disableAnimations === false ? 'allow' : 'disabled',
+            timeout: 45_000,
+          });
+
+          const outPath = path.join(ASSETS_DIR, `${target.name}-${theme}.png`);
+          await sharp(rawBuffer)
+            .png({ compressionLevel: 9, palette: true, quality: 90 })
+            .toFile(outPath);
+
+          const stat = fs.statSync(outPath);
+          console.log(
+            `  Saved ${path.relative(REPO_ROOT, outPath)} (${Math.round(stat.size / 1024)} KB)`
+          );
+        } finally {
+          await page.close();
+        }
+      }
+
+      await context.close();
+    } finally {
+      await browser.close();
     }
-
-    await context.close();
   }
 }
 
@@ -229,25 +309,29 @@ async function main(): Promise<void> {
     origin = started.origin;
   }
 
+  const fixedTime = resolveCaptureFixedTime();
+  console.log(`Freezing browser clock at ${fixedTime.toISOString()}`);
+
   const executablePath = resolveChromiumExecutable();
-  const browser = await chromium.launch({
-    headless: true,
-    ...(executablePath ? { executablePath } : {}),
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-gpu',
-      '--disable-dev-shm-usage',
-      '--disk-cache-size=1',
-    ],
-  });
+  const launchBrowser = (): Promise<Browser> =>
+    chromium.launch({
+      headless: true,
+      ...(executablePath ? { executablePath } : {}),
+      args: [
+        '--no-sandbox',
+        '--disable-setuid-sandbox',
+        '--enable-webgl',
+        '--enable-unsafe-swiftshader',
+        '--disable-dev-shm-usage',
+        '--disk-cache-size=1',
+      ],
+    });
 
   try {
-    await captureThemeScreenshots(browser, origin, effectiveBasePath);
+    await captureThemeScreenshots(launchBrowser, origin, effectiveBasePath, fixedTime);
     await renderSocialPreviewPng();
     console.log('README visual assets capture complete.');
   } finally {
-    await browser.close();
     if (server) {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
