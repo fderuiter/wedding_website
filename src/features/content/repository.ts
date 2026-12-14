@@ -7,7 +7,13 @@ import type {
   PendingPhotosOptions,
   PaginatedPendingPhotosResult,
   GetNodesByTypeOptions,
+  GetPublicPhotosOptions,
 } from './types';
+import {
+  PHOTOS_MAX_PAGE_LIMIT,
+  decodePhotoCursor,
+  type PhotoCategoryCounts,
+} from '@/utils/photoPagination';
 import { ContentNodeSchema, PhotoNodeSchema, PhotoDataSchema, AppConfigSchema, ContentNodeDTO, AppConfigDTO } from './schemas';
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
@@ -233,19 +239,31 @@ export class ContentRepository implements IContentRepository {
     return nodes.map((n: any) => parseStoredContentNode(n));
   }
 
-  async getPublicPhotos(options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]> {
+  async getPublicPhotos(options?: GetPublicPhotosOptions): Promise<ContentNodeDTO[]> {
     let take: number | undefined;
     if (options?.limit !== undefined) {
       const limit = Math.floor(Number(options.limit));
       if (!isNaN(limit) && limit > 0) {
-        take = limit > 100 ? 100 : limit;
+        const clamped = limit > PHOTOS_MAX_PAGE_LIMIT ? PHOTOS_MAX_PAGE_LIMIT : limit;
+        take = options.peekNext ? clamped + 1 : clamped;
       }
     }
+
+    const category =
+      options?.category === 'curated' || options?.category === 'guest'
+        ? options.category
+        : undefined;
+    const decodedCursor = options?.cursor ? decodePhotoCursor(options.cursor) : null;
 
     if (isStaticExportBuild()) {
       let photos = buildArchetypeSeedData('classic').publicPhotos.map((node) =>
         parseStoredPhotoNode(node)
       );
+      if (category === 'guest') {
+        photos = photos.filter((node) => Boolean(node.tags?.includes('guest-upload')));
+      } else if (category === 'curated') {
+        photos = photos.filter((node) => !node.tags?.includes('guest-upload'));
+      }
       if (options?.since) {
         const sinceDate = options.since instanceof Date ? options.since : new Date(options.since);
         if (!isNaN(sinceDate.getTime())) {
@@ -253,6 +271,17 @@ export class ContentRepository implements IContentRepository {
             (node) => (node.updatedAt ?? node.createdAt).getTime() > sinceDate.getTime()
           );
         }
+      }
+      photos.sort((a, b) => {
+        const diff = b.createdAt.getTime() - a.createdAt.getTime();
+        return diff !== 0 ? diff : a.id === b.id ? 0 : b.id > a.id ? 1 : -1;
+      });
+      if (decodedCursor) {
+        const cursorMs = decodedCursor.createdAt.getTime();
+        photos = photos.filter((node) => {
+          const nodeMs = node.createdAt.getTime();
+          return nodeMs < cursorMs || (nodeMs === cursorMs && node.id < decodedCursor.id);
+        });
       }
       if (take !== undefined) {
         photos = photos.slice(0, take);
@@ -277,10 +306,19 @@ export class ContentRepository implements IContentRepository {
       const sinceClause = sinceDate
         ? Prisma.sql`AND cn."updatedAt" > ${sinceDate}`
         : Prisma.empty;
+      const categoryClause =
+        category === 'guest'
+          ? Prisma.sql`AND COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)`
+          : category === 'curated'
+            ? Prisma.sql`AND NOT COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)`
+            : Prisma.empty;
+      const cursorClause = decodedCursor
+        ? Prisma.sql`AND (cn."createdAt" < ${decodedCursor.createdAt} OR (cn."createdAt" = ${decodedCursor.createdAt} AND cn."id" < ${decodedCursor.id}))`
+        : Prisma.empty;
       const orderByClause =
         sinceDate && take === undefined
           ? Prisma.sql`ORDER BY cn."updatedAt" DESC`
-          : Prisma.sql`ORDER BY cn."createdAt" DESC`;
+          : Prisma.sql`ORDER BY cn."createdAt" DESC, cn."id" DESC`;
       const limitClause = take !== undefined
         ? Prisma.sql`LIMIT ${take}`
         : Prisma.empty;
@@ -295,6 +333,8 @@ export class ContentRepository implements IContentRepository {
           AND cn."data"->'status' = '"APPROVED"'::jsonb
           AND cn."data"->'isVisible' = 'true'::jsonb
           ${sinceClause}
+          ${categoryClause}
+          ${cursorClause}
           AND (
             COALESCE(jsonb_typeof(cn."data"->'mediaId') <> 'string', true)
             OR (cn."data"->>'mediaId') = ''
@@ -333,6 +373,21 @@ export class ContentRepository implements IContentRepository {
       { data: { path: ['status'], equals: 'APPROVED' } },
       { data: { path: ['isVisible'], equals: true } },
     ];
+
+    if (category === 'guest') {
+      andFilters.push({ tags: { has: 'guest-upload' } });
+    } else if (category === 'curated') {
+      andFilters.push({ NOT: { tags: { has: 'guest-upload' } } });
+    }
+
+    if (decodedCursor) {
+      andFilters.push({
+        OR: [
+          { createdAt: { lt: decodedCursor.createdAt } },
+          { AND: [{ createdAt: decodedCursor.createdAt }, { id: { lt: decodedCursor.id } }] },
+        ],
+      });
+    }
 
     if (take !== undefined && this.client.media?.findMany) {
       const boundMedia = await this.client.media.findMany({
@@ -380,7 +435,10 @@ export class ContentRepository implements IContentRepository {
 
     const queryArgs: any = {
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy:
+        decodedCursor || options?.peekNext || take !== undefined
+          ? [{ createdAt: 'desc' }, { id: 'desc' }]
+          : { createdAt: 'desc' },
     };
 
     if (take !== undefined) {
@@ -570,13 +628,88 @@ export class ContentRepository implements IContentRepository {
     return validNodes.map((node) => node.id);
   }
 
+  async getPublicPhotoCounts(): Promise<PhotoCategoryCounts> {
+    if (isStaticExportBuild()) {
+      const publicPhotos = buildArchetypeSeedData('classic').publicPhotos;
+      let curated = 0;
+      let guest = 0;
+      for (const node of publicPhotos) {
+        if (node.tags?.includes('guest-upload')) {
+          guest += 1;
+        } else {
+          curated += 1;
+        }
+      }
+      return { curated, guest };
+    }
+
+    if (typeof this.client?.$queryRaw === 'function') {
+      const contentNodeTable = Prisma.raw(qualifyPostgresTable('ContentNode'));
+      const weddingPartyMemberTable = Prisma.raw(qualifyPostgresTable('WeddingPartyMember'));
+      const attractionTable = Prisma.raw(qualifyPostgresTable('Attraction'));
+      const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
+
+      const rows = await this.client.$queryRaw(Prisma.sql`
+        SELECT
+          COUNT(*) FILTER (WHERE NOT COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false))::int AS "curated",
+          COUNT(*) FILTER (WHERE COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false))::int AS "guest"
+        FROM ${contentNodeTable} AS cn
+        WHERE cn."type" = 'Photo'
+          AND jsonb_typeof(cn."data") = 'object'
+          AND (cn."data"->>'status') = 'APPROVED'
+          AND (cn."data"->>'isVisible') = 'true'
+          AND cn."data"->'status' = '"APPROVED"'::jsonb
+          AND cn."data"->'isVisible' = 'true'::jsonb
+          AND (
+            COALESCE(jsonb_typeof(cn."data"->'mediaId') <> 'string', true)
+            OR (cn."data"->>'mediaId') = ''
+            OR COALESCE(cn."data"->'publishToGallery' = 'true'::jsonb, false)
+            OR COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false)
+            OR (
+              NOT EXISTS (
+                SELECT 1
+                FROM ${weddingPartyMemberTable} AS wpm
+                WHERE wpm."photoId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${attractionTable} AS a
+                WHERE a."imageId" = (cn."data"->>'mediaId')
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM ${registryItemTable} AS ri
+                WHERE ri."imageId" = (cn."data"->>'mediaId')
+              )
+            )
+          )
+      `);
+
+      const row = Array.isArray(rows) ? (rows[0] as { curated?: unknown; guest?: unknown } | undefined) : undefined;
+      return {
+        curated: Math.max(0, Number(row?.curated ?? 0) || 0),
+        guest: Math.max(0, Number(row?.guest ?? 0) || 0),
+      };
+    }
+
+    const snapshot = await this.getActivePublicPhotoSnapshot();
+    return snapshot.counts ?? { curated: snapshot.activeIds.length, guest: 0 };
+  }
+
   async getActivePublicPhotoSnapshot(): Promise<ActivePublicPhotoSnapshot> {
     if (isStaticExportBuild()) {
       const publicPhotos = buildArchetypeSeedData('classic').publicPhotos;
       let maxMs = -Infinity;
       const activeIds: string[] = [];
+      let curated = 0;
+      let guest = 0;
       for (const node of publicPhotos) {
         activeIds.push(node.id);
+        if (node.tags?.includes('guest-upload')) {
+          guest += 1;
+        } else {
+          curated += 1;
+        }
         const ts = node.updatedAt ?? node.createdAt;
         if (ts) {
           const ms = new Date(ts).getTime();
@@ -588,6 +721,7 @@ export class ContentRepository implements IContentRepository {
       return {
         activeIds,
         maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+        counts: { curated, guest },
       };
     }
 
@@ -598,7 +732,10 @@ export class ContentRepository implements IContentRepository {
       const registryItemTable = Prisma.raw(qualifyPostgresTable('RegistryItem'));
 
       const rows = await this.client.$queryRaw(Prisma.sql`
-        SELECT cn."id", cn."updatedAt"
+        SELECT
+          cn."id",
+          cn."updatedAt",
+          COALESCE('guest-upload' = ANY(COALESCE(cn."tags", ARRAY[]::text[])), false) AS "isGuestUpload"
         FROM ${contentNodeTable} AS cn
         WHERE cn."type" = 'Photo'
           AND jsonb_typeof(cn."data") = 'object'
@@ -633,14 +770,21 @@ export class ContentRepository implements IContentRepository {
       `);
 
       if (!Array.isArray(rows)) {
-        return { activeIds: [], maxUpdatedAt: null };
+        return { activeIds: [], maxUpdatedAt: null, counts: { curated: 0, guest: 0 } };
       }
 
       const activeIds: string[] = [];
       let maxMs = -Infinity;
-      for (const row of rows as Array<{ id?: unknown; updatedAt?: unknown }>) {
+      let curated = 0;
+      let guest = 0;
+      for (const row of rows as Array<{ id?: unknown; updatedAt?: unknown; isGuestUpload?: unknown }>) {
         if (typeof row?.id === 'string' && row.id.length > 0) {
           activeIds.push(row.id);
+          if (row.isGuestUpload === true) {
+            guest += 1;
+          } else {
+            curated += 1;
+          }
           if (row.updatedAt !== undefined && row.updatedAt !== null) {
             const ms =
               row.updatedAt instanceof Date
@@ -656,11 +800,12 @@ export class ContentRepository implements IContentRepository {
       return {
         activeIds,
         maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+        counts: { curated, guest },
       };
     }
 
     if (typeof this.client?.contentNode?.findMany !== 'function') {
-      return { activeIds: [], maxUpdatedAt: null };
+      return { activeIds: [], maxUpdatedAt: null, counts: { curated: 0, guest: 0 } };
     }
 
     const nodes = await this.client.contentNode.findMany({
@@ -681,7 +826,7 @@ export class ContentRepository implements IContentRepository {
     });
 
     if (!Array.isArray(nodes) || nodes.length === 0) {
-      return { activeIds: [], maxUpdatedAt: null };
+      return { activeIds: [], maxUpdatedAt: null, counts: { curated: 0, guest: 0 } };
     }
 
     const validNodes = nodes.filter(
@@ -705,7 +850,7 @@ export class ContentRepository implements IContentRepository {
     );
 
     if (validNodes.length === 0) {
-      return { activeIds: [], maxUpdatedAt: null };
+      return { activeIds: [], maxUpdatedAt: null, counts: { curated: 0, guest: 0 } };
     }
 
     const candidateMediaIds = Array.from(
@@ -751,8 +896,16 @@ export class ContentRepository implements IContentRepository {
 
     let maxMs = -Infinity;
     const activeIds: string[] = [];
+    let curated = 0;
+    let guest = 0;
     for (const node of retainedNodes) {
       activeIds.push(node.id);
+      const tags = Array.isArray(node.tags) ? node.tags : [];
+      if (tags.includes('guest-upload')) {
+        guest += 1;
+      } else {
+        curated += 1;
+      }
       if (node.updatedAt) {
         const ms =
           node.updatedAt instanceof Date
@@ -767,6 +920,7 @@ export class ContentRepository implements IContentRepository {
     return {
       activeIds,
       maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+      counts: { curated, guest },
     };
   }
 

@@ -1,4 +1,5 @@
 import { ContentNodeDTO, AppConfigDTO } from './schemas';
+import type { PhotoCategoryCounts, PhotoCategoryFilter } from '@/utils/photoPagination';
 
 export interface PendingPhotosOptions {
   page?: number;
@@ -16,11 +17,18 @@ export interface PaginatedPendingPhotosResult {
 export interface ActivePublicPhotoSnapshot {
   activeIds: string[];
   maxUpdatedAt: Date | null;
+  counts?: PhotoCategoryCounts;
 }
 
 export interface GetNodesByTypeOptions {
   since?: Date | string;
   limit?: number;
+}
+
+export interface GetPublicPhotosOptions extends GetNodesByTypeOptions {
+  cursor?: string;
+  category?: PhotoCategoryFilter;
+  peekNext?: boolean;
 }
 
 interface PhotoModerationMetadataOverride {
@@ -34,7 +42,8 @@ export interface IContentRepository {
   getFeatures(configIdOrSubdomain?: string): Promise<any[]>;
   updateFeatures(features: any[], author?: string, configIdOrSubdomain?: string): Promise<AppConfigDTO>;
   getNodesByType(type: string, options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]>;
-  getPublicPhotos?(options?: GetNodesByTypeOptions): Promise<ContentNodeDTO[]>;
+  getPublicPhotos?(options?: GetPublicPhotosOptions): Promise<ContentNodeDTO[]>;
+  getPublicPhotoCounts?(): Promise<PhotoCategoryCounts>;
   getActivePublicPhotoIds?(): Promise<string[]>;
   getActivePublicPhotoSnapshot?(): Promise<ActivePublicPhotoSnapshot>;
   getNodeById?(id: string): Promise<ContentNodeDTO | null>;

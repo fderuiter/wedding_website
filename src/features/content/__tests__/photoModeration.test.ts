@@ -9,6 +9,7 @@ describe('Photo Moderation Service & Visibility Rules', () => {
       Required<IContentRepository>,
       | 'getPendingPhotos'
       | 'getPublicPhotos'
+      | 'getPublicPhotoCounts'
       | 'getActivePublicPhotoIds'
       | 'getActivePublicPhotoSnapshot'
       | 'approvePhotosBatch'
@@ -17,6 +18,7 @@ describe('Photo Moderation Service & Visibility Rules', () => {
   > & {
     getPendingPhotos?: jest.Mock;
     getPublicPhotos?: jest.Mock;
+    getPublicPhotoCounts?: jest.Mock;
     getActivePublicPhotoIds?: jest.Mock;
     getActivePublicPhotoSnapshot?: jest.Mock;
     approvePhotosBatch?: jest.Mock;

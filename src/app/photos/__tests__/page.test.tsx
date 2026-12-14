@@ -370,4 +370,99 @@ describe('PhotosPage', () => {
       dynamicSearchParams.catch(() => {});
     }
   });
+
+  it('fetches only the first page of the active tab and passes exact category counts when 500 approved photos exist', async () => {
+    const mockGetPublicPhotoCounts = jest.fn().mockResolvedValue({ curated: 320, guest: 180 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+
+    try {
+      const twentyFiveCurated = Array.from({ length: 25 }, (_, i) => ({
+        id: `curated-${i + 1}`,
+        type: 'Photo',
+        tags: ['gallery', 'curated'],
+        data: {
+          url: `/uploads/curated-${i + 1}.jpg`,
+          title: `Curated ${i + 1}`,
+          status: 'APPROVED',
+          isVisible: true,
+        },
+        createdAt: new Date(Date.UTC(2026, 5, 20, 18, 0, 50 - i)),
+        updatedAt: new Date(Date.UTC(2026, 5, 20, 18, 0, 50 - i)),
+      }));
+      (contentService.getPublicPhotos as jest.Mock).mockResolvedValueOnce(twentyFiveCurated);
+
+      const pageElement = await PhotosPage();
+      render(pageElement);
+
+      expect(mockGetPublicPhotoCounts).toHaveBeenCalledTimes(1);
+      expect(contentService.getPublicPhotos).toHaveBeenCalledWith({
+        category: 'curated',
+        limit: 24,
+        peekNext: true,
+      });
+
+      const passedProps = (PhotoGalleryClient as jest.Mock).mock.calls[0][0];
+      expect(passedProps.initialPhotos).toHaveLength(24);
+      expect(passedProps.defaultTab).toBe('curated');
+      expect(passedProps.initialCounts).toEqual({ curated: 320, guest: 180 });
+      expect(passedProps.initialPagination).toEqual({
+        curated: {
+          nextCursor: expect.any(String),
+          hasMore: true,
+          loaded: true,
+        },
+        guest: {
+          nextCursor: null,
+          hasMore: true,
+          loaded: false,
+        },
+      });
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('marks otherTab as loaded when initialCounts[otherTab] is 0 and sets defaultTab hasMore to false when cursor cannot be encoded', async () => {
+    const mockGetPublicPhotoCounts = jest.fn().mockResolvedValue({ curated: 25, guest: 0 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+
+    try {
+      const twentyFiveCurated = Array.from({ length: 25 }, (_, i) => ({
+        id: `curated-${i + 1}`,
+        type: 'Photo',
+        tags: ['gallery', 'curated'],
+        data: {
+          url: `/uploads/curated-${i + 1}.jpg`,
+          title: `Curated ${i + 1}`,
+          status: 'APPROVED',
+          isVisible: true,
+        },
+        // Make the 24th item (index 23) have an invalid createdAt so encodePhotoCursor returns null
+        createdAt: i === 23 ? new Date('invalid') : new Date(Date.UTC(2026, 5, 20, 18, 0, 50 - i)),
+        updatedAt: new Date(Date.UTC(2026, 5, 20, 18, 0, 50 - i)),
+      }));
+      (contentService.getPublicPhotos as jest.Mock).mockResolvedValueOnce(twentyFiveCurated);
+
+      const pageElement = await PhotosPage();
+      render(pageElement);
+
+      const passedProps = (PhotoGalleryClient as jest.Mock).mock.calls[0][0];
+      expect(passedProps.initialPagination).toEqual({
+        curated: {
+          nextCursor: null,
+          hasMore: false,
+          loaded: true,
+        },
+        guest: {
+          nextCursor: null,
+          hasMore: false,
+          loaded: true,
+        },
+      });
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
 });

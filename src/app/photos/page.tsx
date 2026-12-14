@@ -22,8 +22,14 @@ import {
 } from '@/core/auth/photoUploadToken';
 
 import {
+  PHOTOS_INITIAL_PAGE_LIMIT,
+  encodePhotoCursor,
+  type PhotoCategoryCounts,
+} from '@/utils/photoPagination';
+import {
   PhotoCategory,
   PhotoGalleryClient,
+  type PhotoTabPaginationState,
   PublicPhotoItem,
 } from '@/components/photos/PhotoGalleryClient';
 
@@ -122,10 +128,72 @@ export default async function PhotosPage(props?: PhotosPageProps) {
     }
   }
 
-  const photoNodes = await withPageQuery(
-    () => contentService.getPublicPhotos(),
-    [] as ContentNodeDTO[]
-  );
+  const rawRequestedTab = Array.isArray(resolvedSearchParams?.tab)
+    ? resolvedSearchParams?.tab[0]
+    : resolvedSearchParams?.tab;
+  const requestedTab: PhotoCategory | undefined =
+    rawRequestedTab === 'guest' || rawRequestedTab === 'curated'
+      ? rawRequestedTab
+      : undefined;
+
+  const serviceWithCounts = contentService as unknown as {
+    getPublicPhotoCounts?: () => Promise<PhotoCategoryCounts>;
+  };
+  const hasCountQuery = typeof serviceWithCounts.getPublicPhotoCounts === 'function';
+
+  let initialCounts: PhotoCategoryCounts | undefined;
+  let defaultTab: PhotoCategory;
+  let rawPhotoNodes: ContentNodeDTO[];
+
+  if (hasCountQuery) {
+    initialCounts = await withPageQuery(
+      () => serviceWithCounts.getPublicPhotoCounts!(),
+      { curated: 0, guest: 0 }
+    );
+    defaultTab =
+      requestedTab ??
+      (isPhotoScopedVisitor
+        ? 'guest'
+        : initialCounts.curated > 0 || initialCounts.guest === 0
+          ? 'curated'
+          : 'guest');
+    rawPhotoNodes = await withPageQuery(
+      () =>
+        contentService.getPublicPhotos({
+          category: defaultTab,
+          limit: PHOTOS_INITIAL_PAGE_LIMIT,
+          peekNext: true,
+        }),
+      [] as ContentNodeDTO[]
+    );
+  } else {
+    rawPhotoNodes = await withPageQuery(
+      () =>
+        contentService.getPublicPhotos({
+          ...(requestedTab ? { category: requestedTab } : isPhotoScopedVisitor ? { category: 'guest' } : {}),
+          limit: PHOTOS_INITIAL_PAGE_LIMIT,
+          peekNext: true,
+        }),
+      [] as ContentNodeDTO[]
+    );
+    const hasCuratedNode = rawPhotoNodes.some((n) => !n.tags?.includes('guest-upload'));
+    defaultTab =
+      requestedTab ??
+      (isPhotoScopedVisitor
+        ? 'guest'
+        : hasCuratedNode || rawPhotoNodes.length === 0
+          ? 'curated'
+          : 'guest');
+  }
+
+  const hasMoreInitialTab = rawPhotoNodes.length > PHOTOS_INITIAL_PAGE_LIMIT;
+  const photoNodes = hasMoreInitialTab
+    ? rawPhotoNodes.slice(0, PHOTOS_INITIAL_PAGE_LIMIT)
+    : rawPhotoNodes;
+  const initialNextCursor =
+    hasMoreInitialTab && photoNodes.length > 0
+      ? encodePhotoCursor(photoNodes[photoNodes.length - 1])
+      : null;
 
   const initialPhotos: PublicPhotoItem[] = photoNodes
     .map((n): PublicPhotoItem | null => {
@@ -183,22 +251,30 @@ export default async function PhotosPage(props?: PhotosPageProps) {
     })
     .filter((item): item is PublicPhotoItem => item !== null);
 
-  const rawRequestedTab = Array.isArray(resolvedSearchParams?.tab)
-    ? resolvedSearchParams?.tab[0]
-    : resolvedSearchParams?.tab;
-  const requestedTab: PhotoCategory | undefined =
-    rawRequestedTab === 'guest' || rawRequestedTab === 'curated'
-      ? rawRequestedTab
-      : undefined;
-
-  const hasCuratedPhotos = initialPhotos.some((p) => p.category === 'curated');
-  const defaultTab: PhotoCategory =
-    requestedTab ??
-    (isPhotoScopedVisitor
-      ? 'guest'
-      : hasCuratedPhotos || initialPhotos.length === 0
-        ? 'curated'
-        : 'guest');
+  const otherTab: PhotoCategory = defaultTab === 'curated' ? 'guest' : 'curated';
+  const initialPagination: Partial<Record<PhotoCategory, PhotoTabPaginationState>> | undefined =
+    initialCounts
+      ? {
+        [defaultTab]: {
+          nextCursor: initialNextCursor,
+          hasMore: hasMoreInitialTab && Boolean(initialNextCursor),
+          loaded: true,
+        },
+        [otherTab]: {
+          nextCursor: null,
+          hasMore: initialCounts[otherTab] > 0,
+          loaded: initialCounts[otherTab] === 0,
+        },
+      }
+      : hasMoreInitialTab && Boolean(initialNextCursor)
+        ? {
+          [defaultTab]: {
+            nextCursor: initialNextCursor,
+            hasMore: true,
+            loaded: true,
+          },
+        }
+        : undefined;
   const defaultUploaderName = guestSession?.guestName?.trim() || undefined;
   const albumUrl = config.photoAlbumUrl?.trim() || '';
 
@@ -220,6 +296,8 @@ export default async function PhotosPage(props?: PhotosPageProps) {
             defaultTab={defaultTab}
             isAdmin={isAdmin}
             {...(defaultUploaderName ? { defaultUploaderName } : {})}
+            {...(initialCounts ? { initialCounts } : {})}
+            {...(initialPagination ? { initialPagination } : {})}
           />
         </div>
       </ErrorBoundary>

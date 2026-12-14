@@ -49,20 +49,28 @@ export function extractFilenameAsAlt(url?: string): string | undefined {
   }
 }
 
-export function MediaImage({ media, fallbackUrl, fallbackAlt, alt, src, onError, ...props }: MediaImageProps) {
+export const MediaImage = React.memo(function MediaImage({
+  media,
+  fallbackUrl,
+  fallbackAlt,
+  alt,
+  src,
+  onError,
+  ...props
+}: MediaImageProps) {
   const [hasError, setHasError] = useState(false);
-  
+
   const originalUrl = media?.url || fallbackUrl || (typeof src === 'string' ? src : undefined);
-  
+
   let safeOriginalUrl: string | undefined = undefined;
   if (originalUrl) {
     const trimmed = originalUrl.trim();
-    
+
     // Strict allowlist validation
     const isHttp = trimmed.startsWith('http://') || trimmed.startsWith('https://');
     const isSafeRelative = trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\');
     const isDataImage = trimmed.startsWith('data:image/');
-    
+
     if (isHttp || isSafeRelative || isDataImage) {
       safeOriginalUrl = trimmed;
     }
@@ -70,37 +78,33 @@ export function MediaImage({ media, fallbackUrl, fallbackAlt, alt, src, onError,
 
   const systemFallback = fallbackUrl || '/images/placeholder.png';
   const rawUrl = hasError ? systemFallback : (safeOriginalUrl || systemFallback);
-  
+
   if (!rawUrl) {
     return null; // Nothing to render
   }
   const url = withBasePath(rawUrl);
-  
+
   let finalAlt = '';
   if (media?.isDecorative) {
     finalAlt = '';
-  } else {
-    const extractedFilenameAlt = extractFilenameAsAlt(originalUrl);
-
-    if (media) {
-      finalAlt = (media.altText && media.altText.trim() !== '')
-        ? media.altText
-        : (alt !== undefined)
-          ? alt
-          : (fallbackAlt && fallbackAlt.trim() !== '')
-            ? fallbackAlt
-            : (extractedFilenameAlt || 'Unlabelled image');
+  } else if (media) {
+    if (media.altText && media.altText.trim() !== '') {
+      finalAlt = media.altText;
+    } else if (alt !== undefined) {
+      finalAlt = alt;
+    } else if (fallbackAlt && fallbackAlt.trim() !== '') {
+      finalAlt = fallbackAlt;
     } else {
-      if (alt !== undefined) {
-        finalAlt = alt;
-      } else if (fallbackAlt && fallbackAlt.trim() !== '') {
-        finalAlt = fallbackAlt;
-      } else {
-        finalAlt = extractedFilenameAlt || 'Unlabelled image';
-      }
+      finalAlt = extractFilenameAsAlt(originalUrl) || 'Unlabelled image';
     }
+  } else if (alt !== undefined) {
+    finalAlt = alt;
+  } else if (fallbackAlt && fallbackAlt.trim() !== '') {
+    finalAlt = fallbackAlt;
+  } else {
+    finalAlt = extractFilenameAsAlt(originalUrl) || 'Unlabelled image';
   }
-  
+
   const handleError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
     if (!hasError) {
       setHasError(true);
@@ -109,10 +113,10 @@ export function MediaImage({ media, fallbackUrl, fallbackAlt, alt, src, onError,
       onError(e);
     }
   };
-  
+
   return (
     <picture className="contents">
       <img src={url} alt={finalAlt} onError={handleError} {...props} />
     </picture>
   );
-}
+});

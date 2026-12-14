@@ -525,6 +525,50 @@ describe('High-Throughput Safe Backup Import & Audit Pruning Utilities', () => {
         dateNowSpy.mockRestore();
       }
     });
+
+    it('assigns a consistent batch createdAt timestamp even if Date.now() ticks mid-batch while keeping UUIDv7 IDs strictly monotonic', async () => {
+      let currentMs = 1_796_250_100_000;
+      const dateNowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+        currentMs += 1;
+        return currentMs;
+      });
+
+      try {
+        await jest.isolateModulesAsync(async () => {
+          const isolatedAudit = await import('@/lib/audit');
+          const batchPayloads: any[] = [];
+          const realDelegateClient = {
+            snapshotVersion: {
+              async createMany(args: any) {
+                batchPayloads.push(...args.data);
+                return { count: args.data.length };
+              },
+            },
+          };
+
+          await isolatedAudit.createBatchAuditSnapshots(
+            'InvitationCode',
+            [
+              { id: 'inv-2', code: 'PAR002' },
+              { id: 'inv-1', code: 'PAR001' },
+              { id: 'inv-3', code: 'PAR003' },
+            ],
+            'ParityAuthor',
+            realDelegateClient,
+            { skipPrune: true }
+          );
+
+          expect(batchPayloads).toHaveLength(3);
+          const firstTs = batchPayloads[0].createdAt.getTime();
+          expect(batchPayloads[1].createdAt.getTime()).toBe(firstTs);
+          expect(batchPayloads[2].createdAt.getTime()).toBe(firstTs);
+          expect(batchPayloads[1].id > batchPayloads[0].id).toBe(true);
+          expect(batchPayloads[2].id > batchPayloads[1].id).toBe(true);
+        });
+      } finally {
+        dateNowSpy.mockRestore();
+      }
+    });
   });
 
   describe('generateMonotonicSnapshotMetadata', () => {

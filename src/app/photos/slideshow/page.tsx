@@ -16,6 +16,7 @@ import {
   resolveRequestHost,
   resolveRequestProtocol,
 } from '@/utils/hostValidation';
+import { SLIDESHOW_INITIAL_PHOTO_LIMIT } from '@/utils/photoPagination';
 import { ReceptionSlideshowClient, SlideshowPhoto } from '@/components/photos/ReceptionSlideshowClient';
 
 export const metadata: Metadata = {
@@ -44,7 +45,7 @@ export default async function PhotosSlideshowPage() {
   }
 
   const photoNodes = await withPageQuery(
-    () => contentService.getPublicPhotos(),
+    () => contentService.getPublicPhotos({ limit: SLIDESHOW_INITIAL_PHOTO_LIMIT }),
     [] as ContentNodeDTO[]
   );
 

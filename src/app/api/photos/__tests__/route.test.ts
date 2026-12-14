@@ -424,4 +424,140 @@ describe('GET /api/photos', () => {
         .getActivePublicPhotoSnapshot;
     }
   });
+
+  it('supports cursor, limit, and category pagination with nextCursor, hasMore, and per-category counts', async () => {
+    const mockGetCounts = jest.fn().mockResolvedValue({ curated: 3, guest: 2 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetCounts }).getPublicPhotoCounts =
+      mockGetCounts;
+
+    try {
+      const t3 = new Date('2026-06-20T18:03:00.000Z');
+      const t2 = new Date('2026-06-20T18:02:00.000Z');
+      const t1 = new Date('2026-06-20T18:01:00.000Z');
+
+      // Page 1: limit=2 returns 3 rows (peekNext: true), so hasMore=true and nextCursor encodes photo-2
+      mockGetPublicPhotos.mockResolvedValueOnce([
+        {
+          id: 'curated-3',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: t3,
+          updatedAt: t3,
+          data: { url: '/uploads/c3.jpg', title: 'C3', status: 'APPROVED', isVisible: true },
+        },
+        {
+          id: 'curated-2',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: t2,
+          updatedAt: t2,
+          data: { url: '/uploads/c2.jpg', title: 'C2', status: 'APPROVED', isVisible: true },
+        },
+        {
+          id: 'curated-1',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: t1,
+          updatedAt: t1,
+          data: { url: '/uploads/c1.jpg', title: 'C1', status: 'APPROVED', isVisible: true },
+        },
+      ] as any);
+
+      const page1Res = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=2&includeQr=false')
+      );
+      expect(page1Res.status).toBe(200);
+      const page1Json = await page1Res.json();
+      expect(page1Json.photos).toHaveLength(2);
+      expect(page1Json.photos.map((p: { id: string }) => p.id)).toEqual(['curated-3', 'curated-2']);
+      expect(page1Json.hasMore).toBe(true);
+      expect(typeof page1Json.nextCursor).toBe('string');
+      expect(page1Json.counts).toEqual({ curated: 3, guest: 2 });
+      expect(mockGetPublicPhotos).toHaveBeenCalledWith({
+        category: 'curated',
+        limit: 2,
+        peekNext: true,
+      });
+
+      // Page 2 using nextCursor returns the final photo with hasMore=false and nextCursor=null
+      mockGetPublicPhotos.mockResolvedValueOnce([
+        {
+          id: 'curated-1',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: t1,
+          updatedAt: t1,
+          data: { url: '/uploads/c1.jpg', title: 'C1', status: 'APPROVED', isVisible: true },
+        },
+      ] as any);
+
+      const page2Res = await GET(
+        new NextRequest(
+          `http://localhost:3000/api/photos?category=curated&limit=2&cursor=${encodeURIComponent(page1Json.nextCursor)}&includeQr=false`
+        )
+      );
+      expect(page2Res.status).toBe(200);
+      const page2Json = await page2Res.json();
+      expect(page2Json.photos.map((p: { id: string }) => p.id)).toEqual(['curated-1']);
+      expect(page2Json.hasMore).toBe(false);
+      expect(page2Json.nextCursor).toBeNull();
+      expect(page2Json.counts).toEqual({ curated: 3, guest: 2 });
+      expect(mockGetPublicPhotos).toHaveBeenLastCalledWith({
+        category: 'curated',
+        cursor: page1Json.nextCursor,
+        limit: 2,
+        peekNext: true,
+      });
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('returns 400 for invalid category, limit, or cursor query parameters', async () => {
+    const badCategory = await GET(new NextRequest('http://localhost/api/photos?category=invalid'));
+    expect(badCategory.status).toBe(400);
+
+    const badLimit = await GET(new NextRequest('http://localhost/api/photos?limit=0'));
+    expect(badLimit.status).toBe(400);
+
+    const badCursor = await GET(new NextRequest('http://localhost/api/photos?cursor=not-a-valid-cursor'));
+    expect(badCursor.status).toBe(400);
+  });
+
+  it('derives hasMore as false when encodePhotoCursor returns null for the last item on the page', async () => {
+    const mockGetCounts = jest.fn().mockResolvedValue({ curated: 2, guest: 0 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetCounts }).getPublicPhotoCounts =
+      mockGetCounts;
+
+    try {
+      mockGetPublicPhotos.mockResolvedValueOnce([
+        {
+          id: '',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: new Date('2026-06-20T18:03:00.000Z'),
+          updatedAt: new Date('2026-06-20T18:03:00.000Z'),
+          data: { url: '/uploads/c1.jpg', title: 'C1', status: 'APPROVED', isVisible: true },
+        },
+        {
+          id: 'curated-2',
+          type: 'Photo',
+          tags: ['gallery'],
+          createdAt: new Date('2026-06-20T18:02:00.000Z'),
+          updatedAt: new Date('2026-06-20T18:02:00.000Z'),
+          data: { url: '/uploads/c2.jpg', title: 'C2', status: 'APPROVED', isVisible: true },
+        },
+      ] as any);
+
+      const res = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=1&includeQr=false')
+      );
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.nextCursor).toBeNull();
+      expect(json.hasMore).toBe(false);
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
 });

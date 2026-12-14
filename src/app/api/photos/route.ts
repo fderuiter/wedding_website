@@ -16,6 +16,14 @@ import {
   getOrLoadPhotoPollSnapshot,
   type PhotoPollSnapshot,
 } from '@/lib/photoPollSnapshotCache';
+import {
+  PHOTOS_INITIAL_PAGE_LIMIT,
+  PHOTOS_MAX_PAGE_LIMIT,
+  decodePhotoCursor,
+  encodePhotoCursor,
+  type PhotoCategoryCounts,
+  type PhotoCategoryFilter,
+} from '@/utils/photoPagination';
 
 function computePhotosEtag(params: {
   activeIdsHash: string;
@@ -23,6 +31,7 @@ function computePhotosEtag(params: {
   includeQr: boolean;
   tokenVersion?: number;
   qrOriginKey?: string;
+  paginationKey?: string;
 }): string {
   const hash = crypto.createHash('sha256');
   hash.update(params.activeIdsHash);
@@ -35,6 +44,10 @@ function computePhotosEtag(params: {
     hash.update(String(params.tokenVersion ?? 1));
     hash.update('|');
     hash.update(params.qrOriginKey ?? '');
+  }
+  if (params.paginationKey) {
+    hash.update('|');
+    hash.update(params.paginationKey);
   }
   return `W/"${hash.digest('hex').slice(0, 24)}"`;
 }
@@ -69,6 +82,7 @@ function loadCachedPhotoPollSnapshot(): Promise<PhotoPollSnapshot> {
       getActivePublicPhotoSnapshot?: () => Promise<{
         activeIds: string[];
         maxUpdatedAt: Date | null;
+        counts?: PhotoCategoryCounts;
       }>;
       getActivePublicPhotoIds?: () => Promise<string[]>;
     };
@@ -77,6 +91,7 @@ function loadCachedPhotoPollSnapshot(): Promise<PhotoPollSnapshot> {
       const rawSnapshot = await service.getActivePublicPhotoSnapshot();
       return buildPhotoPollSnapshot(rawSnapshot.activeIds, rawSnapshot.maxUpdatedAt, {
         hasMaxUpdatedAt: true,
+        ...(rawSnapshot.counts ? { counts: rawSnapshot.counts } : {}),
       });
     }
 
@@ -86,14 +101,21 @@ function loadCachedPhotoPollSnapshot(): Promise<PhotoPollSnapshot> {
     }
 
     const allNodes = await contentService.getPublicPhotos();
-    const ids = Array.isArray(allNodes)
-      ? allNodes
-        .filter((n) => Boolean((n.data as { url?: string } | undefined)?.url))
-        .map((n) => n.id)
-      : [];
+    const ids: string[] = [];
+    let curated = 0;
+    let guest = 0;
     let maxMs = -Infinity;
     if (Array.isArray(allNodes)) {
       for (const n of allNodes) {
+        const hasUrl = Boolean((n.data as { url?: string } | undefined)?.url);
+        if (hasUrl) {
+          ids.push(n.id);
+          if (n.tags?.includes('guest-upload')) {
+            guest += 1;
+          } else {
+            curated += 1;
+          }
+        }
         const ts = n.updatedAt ?? n.createdAt;
         if (ts) {
           const ms = new Date(ts).getTime();
@@ -105,8 +127,26 @@ function loadCachedPhotoPollSnapshot(): Promise<PhotoPollSnapshot> {
     }
     return buildPhotoPollSnapshot(ids, maxMs > -Infinity ? new Date(maxMs) : null, {
       hasMaxUpdatedAt: true,
+      counts: { curated, guest },
     });
   });
+}
+
+function countPhotoNodesByCategory(
+  nodes: readonly { tags?: string[]; data?: unknown }[]
+): PhotoCategoryCounts {
+  let curated = 0;
+  let guest = 0;
+  for (const node of nodes) {
+    const data = node.data as { url?: string } | undefined;
+    if (!data?.url) continue;
+    if (node.tags?.includes('guest-upload')) {
+      guest += 1;
+    } else {
+      curated += 1;
+    }
+  }
+  return { curated, guest };
 }
 
 /**
@@ -128,8 +168,11 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const sinceParam = searchParams.get('since');
   const includeQrParam = searchParams.get('includeQr');
   const includeQr = includeQrParam?.trim().toLowerCase() !== 'false';
-  let sinceDate: Date | undefined;
+  const cursorParam = searchParams.get('cursor');
+  const limitParam = searchParams.get('limit');
+  const categoryParam = searchParams.get('category');
 
+  let sinceDate: Date | undefined;
   if (sinceParam) {
     const parsed = new Date(sinceParam);
     if (isNaN(parsed.getTime())) {
@@ -137,6 +180,35 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     }
     sinceDate = parsed;
   }
+
+  let category: PhotoCategoryFilter | undefined;
+  if (categoryParam !== null && categoryParam.trim() !== '') {
+    const normalizedCategory = categoryParam.trim().toLowerCase();
+    if (normalizedCategory !== 'curated' && normalizedCategory !== 'guest') {
+      throw new ApiError(400, 'Invalid "category" parameter. Must be "curated" or "guest".');
+    }
+    category = normalizedCategory;
+  }
+
+  let parsedLimit: number | undefined;
+  if (limitParam !== null && limitParam.trim() !== '') {
+    const rawNumber = Number(limitParam);
+    if (!Number.isInteger(rawNumber) || rawNumber < 1) {
+      throw new ApiError(400, 'Invalid "limit" parameter. Must be a positive integer.');
+    }
+    parsedLimit = Math.min(rawNumber, PHOTOS_MAX_PAGE_LIMIT);
+  }
+
+  let validatedCursor: string | undefined;
+  if (cursorParam !== null && cursorParam.trim() !== '') {
+    if (!decodePhotoCursor(cursorParam)) {
+      throw new ApiError(400, 'Invalid "cursor" parameter.');
+    }
+    validatedCursor = cursorParam.trim();
+  }
+
+  const isPaginatedRequest =
+    validatedCursor !== undefined || parsedLimit !== undefined || category !== undefined;
 
   const tokenVersion = includeQr
     ? typeof config.guestPhotoQrTokenVersion === 'number' &&
@@ -154,8 +226,73 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   let nodes: Awaited<ReturnType<typeof contentService.getPublicPhotos>>;
   let activeIds: string[] | undefined;
   let etag: string;
+  let nextCursor: string | null = null;
+  let hasMore = false;
+  let counts: PhotoCategoryCounts | undefined;
 
-  if (sinceDate || ifNoneMatch) {
+  if (isPaginatedRequest && !sinceDate) {
+    const effectiveLimit = parsedLimit ?? PHOTOS_INITIAL_PAGE_LIMIT;
+    const serviceWithCounts = contentService as unknown as {
+      getPublicPhotoCounts?: () => Promise<PhotoCategoryCounts>;
+    };
+
+    const [rawNodes, fetchedCounts] = await Promise.all([
+      contentService.getPublicPhotos({
+        ...(validatedCursor ? { cursor: validatedCursor } : {}),
+        ...(category ? { category } : {}),
+        limit: effectiveLimit,
+        peekNext: true,
+      }),
+      typeof serviceWithCounts.getPublicPhotoCounts === 'function'
+        ? serviceWithCounts.getPublicPhotoCounts()
+        : Promise.resolve(undefined),
+    ]);
+
+    const hasExtraRow = rawNodes.length > effectiveLimit;
+    nodes = hasExtraRow ? rawNodes.slice(0, effectiveLimit) : rawNodes;
+    nextCursor =
+      hasExtraRow && nodes.length > 0 ? encodePhotoCursor(nodes[nodes.length - 1]) : null;
+    hasMore = Boolean(nextCursor);
+    counts = fetchedCounts ?? countPhotoNodesByCategory(nodes);
+
+    const nodeIds: string[] = [];
+    let maxMs = -Infinity;
+    for (const node of nodes) {
+      const data = node.data as { url?: string } | undefined;
+      if (!data?.url) continue;
+      nodeIds.push(node.id);
+      const ts = node.updatedAt ?? node.createdAt;
+      if (ts) {
+        const ms = new Date(ts).getTime();
+        if (!Number.isNaN(ms) && ms > maxMs) {
+          maxMs = ms;
+        }
+      }
+    }
+    const derivedSnapshot = buildPhotoPollSnapshot(
+      nodeIds,
+      maxMs > -Infinity ? new Date(maxMs) : null,
+      { hasMaxUpdatedAt: true, counts }
+    );
+    etag = computePhotosEtag({
+      activeIdsHash: derivedSnapshot.activeIdsHash,
+      maxUpdatedAtIso: derivedSnapshot.maxUpdatedAtIso,
+      includeQr,
+      tokenVersion: resolvedTokenVersion,
+      qrOriginKey,
+      paginationKey: `cat=${category ?? 'all'}&lim=${effectiveLimit}&cur=${validatedCursor ?? ''}&c=${counts.curated}&g=${counts.guest}`,
+    });
+
+    if (ifNoneMatchMatches(ifNoneMatch, etag)) {
+      return new NextResponse(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          'Cache-Control': 'no-cache',
+        },
+      });
+    }
+  } else if (sinceDate || ifNoneMatch) {
     const snapshot = await loadCachedPhotoPollSnapshot();
     etag = computePhotosEtag({
       activeIdsHash: snapshot.activeIdsHash,
@@ -186,13 +323,20 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         ? []
         : await contentService.getPublicPhotos({ since: sinceDate });
       activeIds = [...snapshot.activeIds];
+      if (snapshot.counts) {
+        counts = { curated: snapshot.counts.curated, guest: snapshot.counts.guest };
+      }
     } else {
       nodes = await contentService.getPublicPhotos();
       activeIds = undefined;
+      counts = snapshot.counts
+        ? { curated: snapshot.counts.curated, guest: snapshot.counts.guest }
+        : countPhotoNodesByCategory(nodes);
     }
   } else {
     nodes = await contentService.getPublicPhotos();
     activeIds = undefined;
+    counts = countPhotoNodesByCategory(nodes);
     const nodeIds: string[] = [];
     let maxMs = -Infinity;
     for (const node of nodes) {
@@ -210,7 +354,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     const derivedSnapshot = buildPhotoPollSnapshot(
       nodeIds,
       maxMs > -Infinity ? new Date(maxMs) : null,
-      { hasMaxUpdatedAt: true }
+      { hasMaxUpdatedAt: true, counts }
     );
     etag = computePhotosEtag({
       activeIdsHash: derivedSnapshot.activeIdsHash,
@@ -273,6 +417,9 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       {
         success: true,
         photos,
+        nextCursor,
+        hasMore,
+        ...(counts !== undefined ? { counts } : {}),
         ...(activeIds !== undefined ? { activeIds } : {}),
       },
       { headers: responseHeaders }
@@ -306,6 +453,9 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     {
       success: true,
       photos,
+      nextCursor,
+      hasMore,
+      ...(counts !== undefined ? { counts } : {}),
       ...(activeIds !== undefined ? { activeIds } : {}),
       uploadUrl,
       activeUploadUrl,

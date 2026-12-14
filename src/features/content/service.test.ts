@@ -152,5 +152,80 @@ describe('ContentService', () => {
       const result = await service.getPublicPhotos();
       expect(result.map((r) => r.id)).toEqual(['n-party-published']);
     });
+
+    it('supports category, cursor, and limit filtering in fallback mode and computes category counts', async () => {
+      const t3 = new Date('2026-06-20T18:03:00.000Z');
+      const t2 = new Date('2026-06-20T18:02:00.000Z');
+      const t1 = new Date('2026-06-20T18:01:00.000Z');
+      const { encodePhotoCursor } = await import('@/utils/photoPagination');
+
+      jest.spyOn(mockRepo, 'getNodesByType').mockResolvedValue([
+        {
+          id: 'curated-3',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/c3.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: t3,
+          updatedAt: t3,
+        },
+        {
+          id: 'guest-2',
+          type: 'Photo',
+          tags: ['gallery', 'guest-upload'],
+          data: { url: '/g2.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: t2,
+          updatedAt: t2,
+        },
+        {
+          id: 'curated-1',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/c1.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: t1,
+          updatedAt: t1,
+        },
+      ] as any);
+
+      const page1 = await service.getPublicPhotos({ category: 'curated', limit: 1, peekNext: true });
+      expect(page1.map((n) => n.id)).toEqual(['curated-3', 'curated-1']);
+
+      const cursor = encodePhotoCursor({ id: 'curated-3', createdAt: t3 })!;
+      const page2 = await service.getPublicPhotos({ category: 'curated', cursor, limit: 1 });
+      expect(page2.map((n) => n.id)).toEqual(['curated-1']);
+
+      const counts = await service.getPublicPhotoCounts();
+      expect(counts).toEqual({ curated: 2, guest: 1 });
+    });
+
+    it('uses code-unit comparison for id tie-breakers in fallback mode so mixed-case IDs sharing createdAt paginate without skips', async () => {
+      const sharedCreatedAt = new Date('2026-06-20T18:00:00.000Z');
+      const { encodePhotoCursor } = await import('@/utils/photoPagination');
+
+      jest.spyOn(mockRepo, 'getNodesByType').mockResolvedValue([
+        {
+          id: 'B',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/B.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: sharedCreatedAt,
+          updatedAt: sharedCreatedAt,
+        },
+        {
+          id: 'a',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/a.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: sharedCreatedAt,
+          updatedAt: sharedCreatedAt,
+        },
+      ] as any);
+
+      const page1 = await service.getPublicPhotos({ limit: 1, peekNext: true });
+      expect(page1.map((n) => n.id)).toEqual(['a', 'B']);
+
+      const cursor = encodePhotoCursor({ id: 'a', createdAt: sharedCreatedAt })!;
+      const page2 = await service.getPublicPhotos({ cursor, limit: 1 });
+      expect(page2.map((n) => n.id)).toEqual(['B']);
+    });
   });
 });

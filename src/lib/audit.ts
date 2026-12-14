@@ -143,6 +143,7 @@ export async function createBatchAuditSnapshots(
 
   const normalizedType = normalizeEntityType(entityType);
   const assignMonotonicId = !isMockDelegateFn(client.snapshotVersion?.createMany);
+  const batchNowMs = assignMonotonicId ? Date.now() : 0;
 
   const snapshots = records.map((record) => {
     const entityId = record.id || record.entityId;
@@ -151,7 +152,7 @@ export async function createBatchAuditSnapshots(
         ? record.data
         : record;
     return {
-      ...(assignMonotonicId ? generateMonotonicSnapshotMetadata() : {}),
+      ...(assignMonotonicId ? generateMonotonicSnapshotMetadata(batchNowMs) : {}),
       entityType: normalizedType,
       entityId,
       data,

@@ -2469,4 +2469,59 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(oversizedLimitRes?.headers.get('X-Has-Next-Page')).toBe('false');
     expect(oversizedLimitRes?.headers.get('X-Next-Cursor')).toBeNull();
   });
+
+  it('orders GET /api/photos ties by code-unit id DESC to match cursor filtering without skips', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+    const sharedCreatedAt = '2026-06-20T18:00:00.000Z';
+
+    store.mutate((draft) => {
+      draft.contentNode = [
+        {
+          id: 'photo-B',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: '/uploads/photo-B.jpg',
+            title: 'Photo B',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: sharedCreatedAt,
+          updatedAt: sharedCreatedAt,
+        },
+        {
+          id: 'photo-a',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: {
+            url: '/uploads/photo-a.jpg',
+            title: 'Photo a',
+            status: 'APPROVED',
+            isVisible: true,
+          },
+          createdAt: sharedCreatedAt,
+          updatedAt: sharedCreatedAt,
+        },
+      ];
+    });
+
+    const page1Res = await router(
+      'http://localhost:3000/api/photos?category=curated&limit=1&includeQr=false',
+    );
+    expect(page1Res?.status).toBe(200);
+    const page1 = await page1Res!.json();
+    expect(page1.photos.map((p: { id: string }) => p.id)).toEqual(['photo-a']);
+    expect(page1.hasMore).toBe(true);
+    expect(typeof page1.nextCursor).toBe('string');
+
+    const page2Res = await router(
+      `http://localhost:3000/api/photos?category=curated&limit=1&cursor=${encodeURIComponent(page1.nextCursor)}&includeQr=false`,
+    );
+    expect(page2Res?.status).toBe(200);
+    const page2 = await page2Res!.json();
+    expect(page2.photos.map((p: { id: string }) => p.id)).toEqual(['photo-B']);
+    expect(page2.hasMore).toBe(false);
+    expect(page2.nextCursor).toBeNull();
+  });
 });

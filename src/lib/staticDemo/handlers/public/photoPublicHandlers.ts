@@ -1,4 +1,10 @@
 import { withBasePath } from '@/lib/basePath';
+import {
+  PHOTOS_INITIAL_PAGE_LIMIT,
+  PHOTOS_MAX_PAGE_LIMIT,
+  decodePhotoCursor,
+  encodePhotoCursor,
+} from '@/utils/photoPagination';
 import { validateSingleGuestPhotoFile } from '@/utils/validationPrimitives';
 import { getActiveAppConfig, toPhotoDto } from '../../dtoMappers';
 import {
@@ -37,31 +43,48 @@ export async function handlePhotoPublicRoutes(
     }
 
     const categoryFilter = searchParams.get('category')?.trim().toLowerCase();
+    const cursorParam = searchParams.get('cursor')?.trim();
+    const decodedCursor = cursorParam ? decodePhotoCursor(cursorParam) : null;
+    if (cursorParam && !decodedCursor) {
+      return errorJson(400, 'Invalid "cursor" parameter.');
+    }
     const hasExplicitPagination =
-      searchParams.has('page') || searchParams.has('limit');
+      searchParams.has('page') || searchParams.has('limit') || Boolean(cursorParam) || Boolean(categoryFilter && categoryFilter !== 'all');
     const page = Math.max(1, parseInt(searchParams.get('page') || '1', 10) || 1);
 
-    const allPhotos = snapshot.contentNode
+    const allApprovedPhotos = snapshot.contentNode
       .filter((node) => {
         if (node.type.toUpperCase() !== 'PHOTO') return false;
         const st = String(node.data?.status ?? 'APPROVED').toUpperCase();
         if (st === 'PENDING' || st === 'REJECTED') return false;
         if (node.data?.isVisible === false) return false;
-        if (categoryFilter && categoryFilter !== 'all') {
-          const cat = String(node.data?.category ?? 'curated').toLowerCase();
-          return cat === categoryFilter;
-        }
         return true;
       })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .sort((a, b) => {
+        const diff = b.createdAt.localeCompare(a.createdAt);
+        return diff !== 0 ? diff : a.id === b.id ? 0 : b.id > a.id ? 1 : -1;
+      })
       .map((node) => toPhotoDto(snapshot, node));
+
+    const counts = {
+      curated: allApprovedPhotos.filter((p) => !p.isGuestUpload).length,
+      guest: allApprovedPhotos.filter((p) => Boolean(p.isGuestUpload)).length,
+    };
+
+    const allPhotos =
+      categoryFilter && categoryFilter !== 'all'
+        ? allApprovedPhotos.filter((photo) => {
+          const cat = photo.isGuestUpload ? 'guest' : 'curated';
+          return cat === categoryFilter;
+        })
+        : allApprovedPhotos;
 
     const activeIds =
       sinceTime !== undefined
-        ? allPhotos.map((photo) => String(photo.id))
+        ? allApprovedPhotos.map((photo) => String(photo.id))
         : undefined;
 
-    const matchedPhotos =
+    let matchedPhotos =
       sinceTime !== undefined
         ? allPhotos.filter((photo) => {
           const rawTimestamp =
@@ -75,25 +98,60 @@ export async function handlePhotoPublicRoutes(
         })
         : allPhotos;
 
+    if (decodedCursor && sinceTime === undefined) {
+      const cursorMs = decodedCursor.createdAt.getTime();
+      matchedPhotos = matchedPhotos.filter((photo) => {
+        const createdMs =
+          typeof photo.createdAt === 'string' ? new Date(photo.createdAt).getTime() : NaN;
+        if (Number.isNaN(createdMs)) return false;
+        return (
+          createdMs < cursorMs ||
+          (createdMs === cursorMs && String(photo.id) < decodedCursor.id)
+        );
+      });
+    }
+
     const total = matchedPhotos.length;
+    const rawLimitParam = searchParams.get('limit');
+    const defaultLimit = cursorParam || categoryFilter ? PHOTOS_INITIAL_PAGE_LIMIT : 50;
     const limit = hasExplicitPagination
-      ? Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50))
+      ? Math.min(
+        PHOTOS_MAX_PAGE_LIMIT,
+        Math.max(1, parseInt(rawLimitParam || String(defaultLimit), 10) || defaultLimit)
+      )
       : Math.max(1, total);
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const paged = hasExplicitPagination
-      ? matchedPhotos.slice((page - 1) * limit, page * limit)
+      ? decodedCursor
+        ? matchedPhotos.slice(0, limit)
+        : matchedPhotos.slice((page - 1) * limit, page * limit)
       : matchedPhotos;
+    const hasMore = hasExplicitPagination
+      ? decodedCursor
+        ? matchedPhotos.length > limit
+        : page < totalPages
+      : false;
+    const lastPaged = paged[paged.length - 1];
+    const nextCursor =
+      hasMore && lastPaged
+        ? encodePhotoCursor({
+          id: String(lastPaged.id ?? ''),
+          createdAt: typeof lastPaged.createdAt === 'string' ? lastPaged.createdAt : null,
+        })
+        : null;
 
     const basePayload = {
       success: true,
       data: paged,
       photos: paged,
       ...(activeIds !== undefined ? { activeIds } : {}),
+      counts,
+      nextCursor,
       total,
       page,
       limit,
       totalPages,
-      hasMore: page < totalPages,
+      hasMore,
     };
 
     if (!includeQr) {
