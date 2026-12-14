@@ -510,8 +510,14 @@ export function PhotoGalleryClient({
     })
   );
   const tabPaginationRef = useRef(tabPagination);
-  const [loadingTab, setLoadingTab] = useState<PhotoCategory | null>(null);
-  const isLoadingMoreRef = useRef(false);
+  const [loadingTabs, setLoadingTabs] = useState<Record<PhotoCategory, boolean>>({
+    curated: false,
+    guest: false,
+  });
+  const loadingTabsRef = useRef<Record<PhotoCategory, boolean>>({
+    curated: false,
+    guest: false,
+  });
 
   const initialLatestTimestamp = useMemo(
     () => getMaxPhotoTimestamp(initialPhotos),
@@ -679,7 +685,7 @@ export function PhotoGalleryClient({
       if (isDemoMode || demoOverrides || hasDraftOverride) {
         return;
       }
-      if (isLoadingMoreRef.current) {
+      if (loadingTabsRef.current[tab]) {
         return;
       }
       const currentState = tabPaginationRef.current[tab];
@@ -687,8 +693,8 @@ export function PhotoGalleryClient({
         return;
       }
 
-      isLoadingMoreRef.current = true;
-      setLoadingTab(tab);
+      loadingTabsRef.current[tab] = true;
+      setLoadingTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
       try {
         const params = new URLSearchParams({
           category: tab,
@@ -767,8 +773,8 @@ export function PhotoGalleryClient({
       } catch {
         // Preserve already-loaded photos on transient network errors
       } finally {
-        isLoadingMoreRef.current = false;
-        setLoadingTab(null);
+        loadingTabsRef.current[tab] = false;
+        setLoadingTabs((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
       }
     },
     [demoOverrides, hasDraftOverride, isDemoMode]
@@ -1096,35 +1102,32 @@ export function PhotoGalleryClient({
       0
     );
     const uploadedId = uploaded.nodeId || uploaded.id;
-    let didInsert = false;
-    setPhotos((prev) => {
-      if (prev.some((p) => (uploadedId && p.id === uploadedId) || p.url === uploadedUrl)) {
-        return prev;
-      }
-      didInsert = true;
-      const next: NormalizedPhotoItem[] = [
-        {
-          id: uploadedId,
-          ...(uploaded.id ? { mediaId: uploaded.id } : {}),
-          url: uploadedUrl,
-          title: resolvedTitle,
-          ...(explicitAltText ? { altText: explicitAltText } : {}),
-          ...(caption ? { caption } : {}),
-          ...(uploaderName ? { uploaderName } : {}),
-          isGuestUpload: true,
-          category: 'guest',
-          downloadHref: download.href,
-          downloadFilename: download.filename,
-        },
-        ...prev,
-      ];
-      localPhotosRef.current = next;
-      photosRef.current = next;
-      return next;
-    });
-    if (didInsert) {
-      setServerCounts((prev) => (prev ? { ...prev, guest: prev.guest + 1 } : prev));
+    const prev = localPhotosRef.current;
+    if (prev.some((p) => (uploadedId && p.id === uploadedId) || p.url === uploadedUrl)) {
+      return;
     }
+    const next: NormalizedPhotoItem[] = [
+      {
+        id: uploadedId,
+        ...(uploaded.id ? { mediaId: uploaded.id } : {}),
+        url: uploadedUrl,
+        title: resolvedTitle,
+        ...(explicitAltText ? { altText: explicitAltText } : {}),
+        ...(caption ? { caption } : {}),
+        ...(uploaderName ? { uploaderName } : {}),
+        isGuestUpload: true,
+        category: 'guest',
+        downloadHref: download.href,
+        downloadFilename: download.filename,
+      },
+      ...prev,
+    ];
+    localPhotosRef.current = next;
+    photosRef.current = next;
+    setPhotos(next);
+    setServerCounts((prevCounts) =>
+      prevCounts ? { ...prevCounts, guest: prevCounts.guest + 1 } : prevCounts
+    );
   }, []);
 
   const toggleSelect = useCallback((url: string) => {
@@ -1435,16 +1438,16 @@ export function PhotoGalleryClient({
                     type="button"
                     variant="outline"
                     onClick={handleLoadMoreCurrentTab}
-                    disabled={loadingTab === 'curated'}
+                    disabled={loadingTabs.curated}
                     data-testid="load-more-photos-btn"
                     aria-label="Load more curated photos"
                   >
-                    {loadingTab === 'curated' ? 'Loading more photos...' : 'Load More Photos'}
+                    {loadingTabs.curated ? 'Loading more photos...' : 'Load More Photos'}
                   </Button>
                 </div>
               )}
             </>
-          ) : loadingTab === 'curated' ? (
+          ) : loadingTabs.curated ? (
             <div
               role="status"
               aria-live="polite"
@@ -1544,16 +1547,16 @@ export function PhotoGalleryClient({
                       type="button"
                       variant="outline"
                       onClick={handleLoadMoreCurrentTab}
-                      disabled={loadingTab === 'guest'}
+                      disabled={loadingTabs.guest}
                       data-testid="load-more-photos-btn"
                       aria-label="Load more guest photos"
                     >
-                      {loadingTab === 'guest' ? 'Loading more photos...' : 'Load More Photos'}
+                      {loadingTabs.guest ? 'Loading more photos...' : 'Load More Photos'}
                     </Button>
                   </div>
                 )}
               </>
-            ) : loadingTab === 'guest' ? (
+            ) : loadingTabs.guest ? (
               <div
                 role="status"
                 aria-live="polite"

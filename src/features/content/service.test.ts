@@ -196,5 +196,36 @@ describe('ContentService', () => {
       const counts = await service.getPublicPhotoCounts();
       expect(counts).toEqual({ curated: 2, guest: 1 });
     });
+
+    it('uses code-unit comparison for id tie-breakers in fallback mode so mixed-case IDs sharing createdAt paginate without skips', async () => {
+      const sharedCreatedAt = new Date('2026-06-20T18:00:00.000Z');
+      const { encodePhotoCursor } = await import('@/utils/photoPagination');
+
+      jest.spyOn(mockRepo, 'getNodesByType').mockResolvedValue([
+        {
+          id: 'B',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/B.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: sharedCreatedAt,
+          updatedAt: sharedCreatedAt,
+        },
+        {
+          id: 'a',
+          type: 'Photo',
+          tags: ['gallery'],
+          data: { url: '/a.jpg', status: 'APPROVED', isVisible: true },
+          createdAt: sharedCreatedAt,
+          updatedAt: sharedCreatedAt,
+        },
+      ] as any);
+
+      const page1 = await service.getPublicPhotos({ limit: 1, peekNext: true });
+      expect(page1.map((n) => n.id)).toEqual(['a', 'B']);
+
+      const cursor = encodePhotoCursor({ id: 'a', createdAt: sharedCreatedAt })!;
+      const page2 = await service.getPublicPhotos({ cursor, limit: 1 });
+      expect(page2.map((n) => n.id)).toEqual(['B']);
+    });
   });
 });

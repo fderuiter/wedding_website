@@ -248,10 +248,11 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         : Promise.resolve(undefined),
     ]);
 
-    hasMore = rawNodes.length > effectiveLimit;
-    nodes = hasMore ? rawNodes.slice(0, effectiveLimit) : rawNodes;
+    const hasExtraRow = rawNodes.length > effectiveLimit;
+    nodes = hasExtraRow ? rawNodes.slice(0, effectiveLimit) : rawNodes;
     nextCursor =
-      hasMore && nodes.length > 0 ? encodePhotoCursor(nodes[nodes.length - 1]) : null;
+      hasExtraRow && nodes.length > 0 ? encodePhotoCursor(nodes[nodes.length - 1]) : null;
+    hasMore = Boolean(nextCursor);
     counts = fetchedCounts ?? countPhotoNodesByCategory(nodes);
 
     const nodeIds: string[] = [];

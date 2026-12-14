@@ -327,7 +327,7 @@ describe('ContentRepository.getPublicPhotos', () => {
           },
         ],
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 100,
     });
   });
@@ -840,6 +840,100 @@ describe('ContentRepository.approvePhotosBatch & rejectPhotosBatch', () => {
     } finally {
       deleteSpy.mockRestore();
       resetStorageProvider();
+    }
+  });
+
+  it('uses deterministic (createdAt DESC, id DESC) orderBy on page 1 when peekNext or limit is passed without cursor', async () => {
+    const mockClient = {
+      contentNode: {
+        findMany: jest.fn().mockResolvedValueOnce([]),
+      },
+      media: {
+        findMany: jest.fn().mockResolvedValueOnce([]),
+      },
+    };
+    const repo = new ContentRepository(mockClient);
+
+    await repo.getPublicPhotos({ limit: 2, peekNext: true });
+
+    expect(mockClient.contentNode.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 3,
+      })
+    );
+  });
+
+  it('returns counts: { curated: 0, guest: 0 } from getActivePublicPhotoSnapshot when all returned nodes are invalid', async () => {
+    const mockClient = {
+      contentNode: {
+        findMany: jest.fn().mockResolvedValueOnce([
+          { id: '', tags: [], data: { url: '/a.jpg' }, updatedAt: new Date() },
+          { id: 'bad-data', tags: [], data: null, updatedAt: new Date() },
+        ]),
+      },
+    };
+    const repo = new ContentRepository(mockClient);
+
+    const snapshot = await repo.getActivePublicPhotoSnapshot();
+    expect(snapshot).toEqual({
+      activeIds: [],
+      maxUpdatedAt: null,
+      counts: { curated: 0, guest: 0 },
+    });
+  });
+
+  it('always sorts static export public photos by (createdAt DESC, id DESC) using code-unit comparison to match cursor filtering', async () => {
+    const prevStaticExport = process.env.STATIC_EXPORT;
+    process.env.STATIC_EXPORT = 'true';
+    const { encodePhotoCursor } = await import('@/utils/photoPagination');
+    const sharedCreatedAt = new Date('2026-06-20T18:00:00.000Z');
+
+    try {
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('@/lib/sampleData/builder', () => ({
+          ...jest.requireActual('@/lib/sampleData/builder'),
+          buildArchetypeSeedData: jest.fn().mockReturnValue({
+            publicPhotos: [
+              {
+                id: 'B',
+                type: 'Photo',
+                tags: ['gallery'],
+                data: { url: '/uploads/B.jpg', status: 'APPROVED', isVisible: true },
+                createdAt: sharedCreatedAt,
+                updatedAt: sharedCreatedAt,
+              },
+              {
+                id: 'a',
+                type: 'Photo',
+                tags: ['gallery'],
+                data: { url: '/uploads/a.jpg', status: 'APPROVED', isVisible: true },
+                createdAt: sharedCreatedAt,
+                updatedAt: sharedCreatedAt,
+              },
+            ],
+          }),
+        }));
+
+        const { ContentRepository: IsolatedContentRepository } = await import('../repository');
+        const repo = new IsolatedContentRepository({});
+
+        // Page 1 (no cursor): code-unit DESC places 'a' (97) before 'B' (66)
+        const page1 = await repo.getPublicPhotos({ limit: 1, peekNext: true });
+        expect(page1.map((n) => n.id)).toEqual(['a', 'B']);
+
+        // Page 2 with cursor from 'a': code-unit < returns 'B' with zero skips or duplicates
+        const cursor = encodePhotoCursor({ id: 'a', createdAt: sharedCreatedAt })!;
+        const page2 = await repo.getPublicPhotos({ cursor, limit: 1 });
+        expect(page2.map((n) => n.id)).toEqual(['B']);
+      });
+    } finally {
+      jest.dontMock('@/lib/sampleData/builder');
+      if (prevStaticExport === undefined) {
+        delete process.env.STATIC_EXPORT;
+      } else {
+        process.env.STATIC_EXPORT = prevStaticExport;
+      }
     }
   });
 });

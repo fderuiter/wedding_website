@@ -125,7 +125,7 @@ export class ContentService {
       })
       .sort((a, b) => {
         const diff = b.createdAt.getTime() - a.createdAt.getTime();
-        return diff !== 0 ? diff : b.id.localeCompare(a.id);
+        return diff !== 0 ? diff : a.id === b.id ? 0 : b.id > a.id ? 1 : -1;
       });
 
     if (decodedCursor) {

@@ -257,16 +257,16 @@ export default async function PhotosPage(props?: PhotosPageProps) {
       ? {
         [defaultTab]: {
           nextCursor: initialNextCursor,
-          hasMore: hasMoreInitialTab,
+          hasMore: hasMoreInitialTab && Boolean(initialNextCursor),
           loaded: true,
         },
         [otherTab]: {
           nextCursor: null,
           hasMore: initialCounts[otherTab] > 0,
-          loaded: false,
+          loaded: initialCounts[otherTab] === 0,
         },
       }
-      : hasMoreInitialTab
+      : hasMoreInitialTab && Boolean(initialNextCursor)
         ? {
           [defaultTab]: {
             nextCursor: initialNextCursor,

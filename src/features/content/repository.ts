@@ -272,11 +272,11 @@ export class ContentRepository implements IContentRepository {
           );
         }
       }
+      photos.sort((a, b) => {
+        const diff = b.createdAt.getTime() - a.createdAt.getTime();
+        return diff !== 0 ? diff : a.id === b.id ? 0 : b.id > a.id ? 1 : -1;
+      });
       if (decodedCursor) {
-        photos.sort((a, b) => {
-          const diff = b.createdAt.getTime() - a.createdAt.getTime();
-          return diff !== 0 ? diff : b.id.localeCompare(a.id);
-        });
         const cursorMs = decodedCursor.createdAt.getTime();
         photos = photos.filter((node) => {
           const nodeMs = node.createdAt.getTime();
@@ -435,7 +435,10 @@ export class ContentRepository implements IContentRepository {
 
     const queryArgs: any = {
       where,
-      orderBy: decodedCursor ? [{ createdAt: 'desc' }, { id: 'desc' }] : { createdAt: 'desc' },
+      orderBy:
+        decodedCursor || options?.peekNext || take !== undefined
+          ? [{ createdAt: 'desc' }, { id: 'desc' }]
+          : { createdAt: 'desc' },
     };
 
     if (take !== undefined) {
@@ -847,7 +850,7 @@ export class ContentRepository implements IContentRepository {
     );
 
     if (validNodes.length === 0) {
-      return { activeIds: [], maxUpdatedAt: null };
+      return { activeIds: [], maxUpdatedAt: null, counts: { curated: 0, guest: 0 } };
     }
 
     const candidateMediaIds = Array.from(

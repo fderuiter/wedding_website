@@ -2528,5 +2528,188 @@ describe('PhotoGalleryClient', () => {
         jest.useRealTimers();
       }
     });
+
+    it('increments serverCounts.guest on auto-approved upload and deduplicates repeat uploads', async () => {
+      (global.fetch as jest.Mock)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'media-auto-1',
+                nodeId: 'node-auto-1',
+                url: '/uploads/guest-auto-1.jpg',
+                altText: 'Sparkler Dance',
+                status: 'APPROVED',
+                isVisible: true,
+              },
+            ],
+          }),
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'media-auto-1',
+                nodeId: 'node-auto-1',
+                url: '/uploads/guest-auto-1.jpg',
+                altText: 'Sparkler Dance',
+                status: 'APPROVED',
+                isVisible: true,
+              },
+            ],
+          }),
+        });
+
+      render(
+        <PhotoGalleryClient
+          defaultTab="guest"
+          initialPhotos={[
+            {
+              id: 'guest-existing-1',
+              url: '/uploads/guest-existing-1.jpg',
+              title: 'Existing Guest',
+              category: 'guest',
+              isGuestUpload: true,
+            },
+          ]}
+          initialCounts={{ curated: 2, guest: 5 }}
+          initialPagination={{
+            curated: { nextCursor: null, hasMore: true, loaded: false },
+            guest: { nextCursor: 'guest-cursor-1', hasMore: true, loaded: true },
+          }}
+        />
+      );
+
+      expect(screen.getByTestId('tab-guest')).toHaveTextContent('5');
+
+      const fileInput = screen.getByTestId('guest-photo-file-input');
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['img1'], 'sparkler.jpg', { type: 'image/jpeg' })] },
+      });
+      fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('tab-guest')).toHaveTextContent('6');
+      });
+
+      // Duplicate upload with same nodeId/url must not double-increment serverCounts.guest
+      fireEvent.change(fileInput, {
+        target: { files: [new File(['img1-dup'], 'sparkler-dup.jpg', { type: 'image/jpeg' })] },
+      });
+      fireEvent.click(screen.getByTestId('confirm-upload-btn'));
+
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledTimes(2);
+      });
+      expect(screen.getByTestId('tab-guest')).toHaveTextContent('6');
+    });
+
+    it('tracks in-flight pagination per tab so switching to an unloaded tab while another tab is loading does not strand it empty', async () => {
+      let resolveCuratedLoadMore!: (value: Response) => void;
+      const curatedDeferred = new Promise<Response>((resolve) => {
+        resolveCuratedLoadMore = resolve;
+      });
+
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation((input) => {
+        const url = String(input);
+        if (url.includes('category=curated')) {
+          return curatedDeferred;
+        }
+        if (url.includes('category=guest')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              success: true,
+              photos: [
+                {
+                  id: 'guest-1',
+                  url: '/uploads/g1.jpg',
+                  title: 'Guest One',
+                  isGuestUpload: true,
+                  createdAt: '2026-06-20T19:00:00.000Z',
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+              counts: { curated: 4, guest: 1 },
+            }),
+          } as unknown as Response);
+        }
+        return Promise.reject(new Error(`Unexpected fetch URL: ${url}`));
+      });
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={[
+              {
+                id: 'curated-1',
+                url: '/uploads/c1.jpg',
+                title: 'Curated 1',
+                category: 'curated',
+                createdAt: '2026-06-20T18:03:00.000Z',
+              },
+            ]}
+            initialCounts={{ curated: 4, guest: 1 }}
+            initialPagination={{
+              curated: { nextCursor: 'cursor-c1', hasMore: true, loaded: true },
+              guest: { nextCursor: null, hasMore: true, loaded: false },
+            }}
+          />
+        );
+
+        // Trigger load-more on curated (remains in-flight)
+        fireEvent.click(screen.getByTestId('load-more-photos-btn'));
+        expect(fetchSpy).toHaveBeenCalledWith(
+          '/api/photos?category=curated&limit=24&includeQr=false&cursor=cursor-c1',
+          expect.objectContaining({ cache: 'no-store' })
+        );
+
+        // Immediately switch to unloaded guest tab while curated fetch is still pending
+        fireEvent.click(screen.getByTestId('tab-guest'));
+
+        // Guest tab must fetch and render immediately without waiting for or being blocked by curated
+        await waitFor(() => {
+          expect(screen.getByTestId('guest-photos-grid')).toBeInTheDocument();
+        });
+        expect(screen.getByRole('button', { name: /View Guest One/i })).toBeInTheDocument();
+        expect(fetchSpy).toHaveBeenCalledWith(
+          '/api/photos?category=guest&limit=24&includeQr=false',
+          expect.objectContaining({ cache: 'no-store' })
+        );
+
+        // Resolve the in-flight curated request cleanly
+        await act(async () => {
+          resolveCuratedLoadMore({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              success: true,
+              photos: [
+                {
+                  id: 'curated-2',
+                  url: '/uploads/c2.jpg',
+                  title: 'Curated 2',
+                  createdAt: '2026-06-20T18:02:00.000Z',
+                },
+              ],
+              nextCursor: null,
+              hasMore: false,
+              counts: { curated: 2, guest: 1 },
+            }),
+          } as unknown as Response);
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
   });
 });
