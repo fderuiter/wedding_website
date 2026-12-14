@@ -43,6 +43,17 @@ const ADDRESS_FIELD_KEYS: ReadonlyArray<AddressFieldKey> = [
   'notes',
 ];
 
+const PARTNER_FIELD_KEYS = ['fullName', 'email', 'phone', 'dietaryNotes'] as const;
+const CHILD_FIELD_KEYS = ['fullName', 'dietaryNotes'] as const;
+
+function extractErrorsList(node: unknown): string[] {
+  if (!node || typeof node !== 'object') return [];
+  const errs = (node as { _errors?: unknown })._errors;
+  return Array.isArray(errs)
+    ? errs.filter((m: unknown): m is string => typeof m === 'string' && Boolean(m.trim()))
+    : [];
+}
+
 function extractFieldErrors(details: unknown): Partial<Record<AddressFieldKey, string>> {
   if (!details || typeof details !== 'object') return {};
   const record = details as Record<string, unknown>;
@@ -71,6 +82,26 @@ function extractFieldErrors(details: unknown): Partial<Record<AddressFieldKey, s
   }
   assignIfValid('phone', record.mobile);
   assignIfValid('phone', record.phoneNumber);
+
+  if (record.partner && typeof record.partner === 'object' && !Array.isArray(record.partner)) {
+    const partnerRecord = record.partner as Record<string, unknown>;
+    for (const field of PARTNER_FIELD_KEYS) {
+      assignIfValid(`partner.${field}`, partnerRecord[field]);
+    }
+  }
+
+  if (record.children && typeof record.children === 'object') {
+    const childrenRecord = record.children as Record<string, unknown>;
+    for (const [rawIdx, childEntry] of Object.entries(childrenRecord)) {
+      if (!/^\d+$/.test(rawIdx)) continue;
+      if (!childEntry || typeof childEntry !== 'object' || Array.isArray(childEntry)) continue;
+      const idx = Number(rawIdx);
+      const childRecord = childEntry as Record<string, unknown>;
+      for (const field of CHILD_FIELD_KEYS) {
+        assignIfValid(`children.${idx}.${field}`, childRecord[field]);
+      }
+    }
+  }
 
   return mapped;
 }
@@ -117,11 +148,7 @@ export default function GuestAddressCollectPage() {
     focusFirstInvalidControl(formRef.current);
   }, [invalidFocusTick]);
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
-    if (isSubmitting || isSubmittingRef.current) return;
-    const { name, value } = e.target;
-    const field = name as AddressFieldKey;
-    setFormData((prev) => ({ ...prev, [name]: value }));
+  const clearFieldError = (field: AddressFieldKey) => {
     if (fieldErrors[field]) {
       const nextFieldErrors = { ...fieldErrors };
       delete nextFieldErrors[field];
@@ -132,6 +159,36 @@ export default function GuestAddressCollectPage() {
     } else if (errorMessage && Object.keys(fieldErrors).length === 0) {
       setErrorMessage(null);
     }
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+    if (isSubmitting || isSubmittingRef.current) return;
+    const { name, value } = e.target;
+    const field = name as AddressFieldKey;
+    setFormData((prev) => ({ ...prev, [name]: value }));
+    clearFieldError(field);
+  };
+
+  const handlePartnerFieldChange = (
+    field: (typeof PARTNER_FIELD_KEYS)[number],
+    value: string
+  ) => {
+    if (isSubmitting || isSubmittingRef.current) return;
+    setPartnerData((prev) => ({ ...prev, [field]: value }));
+    clearFieldError(`partner.${field}`);
+  };
+
+  const handleChildFieldChange = (
+    childId: string,
+    idx: number,
+    field: (typeof CHILD_FIELD_KEYS)[number],
+    value: string
+  ) => {
+    if (isSubmitting || isSubmittingRef.current) return;
+    setChildrenList((prev) =>
+      prev.map((item) => (item.id === childId ? { ...item, [field]: value } : item))
+    );
+    clearFieldError(`children.${idx}.${field}`);
   };
 
   const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
@@ -151,20 +208,6 @@ export default function GuestAddressCollectPage() {
           partnerData.phone.trim() ||
           partnerData.dietaryNotes.trim()
       );
-
-    if (showPartner && hasPartnerValues && !partnerData.fullName.trim()) {
-      setErrorMessage('Please enter your partner or spouse’s full name, or remove the partner section.');
-      requestFocusHandoff('#partner-fullName');
-      return;
-    }
-
-    for (let idx = 0; idx < childrenList.length; idx++) {
-      if (!childrenList[idx].fullName.trim()) {
-        setErrorMessage(`Please enter a full name for Child #${idx + 1}, or remove the row.`);
-        requestFocusHandoff(`#child-fullName-${childrenList[idx].id}`);
-        return;
-      }
-    }
 
     const rawPayload = {
       guestName: formData.guestName.trim(),
@@ -201,11 +244,49 @@ export default function GuestAddressCollectPage() {
     };
 
     if (!formData.website.trim()) {
-      const validation = validatePublicAddressCollectInput(rawPayload);
-      if (!validation.valid) {
-        setFieldErrors(validation.fieldErrors);
-        if (validation.rootError) {
-          setErrorMessage(validation.rootError);
+      const manualErrors: Partial<Record<AddressFieldKey, string>> = {};
+      if (showPartner && hasPartnerValues && !partnerData.fullName.trim()) {
+        manualErrors['partner.fullName'] =
+          'Please enter your partner or spouse’s full name, or remove the partner section.';
+      }
+      for (let idx = 0; idx < childrenList.length; idx++) {
+        if (!childrenList[idx].fullName.trim()) {
+          manualErrors[`children.${idx}.fullName`] =
+            `Please enter a full name for Child #${idx + 1}, or remove the row.`;
+        }
+      }
+
+      const validationInput =
+        showPartner && hasPartnerValues && !partnerData.fullName.trim()
+          ? {
+            ...rawPayload,
+            partner: {
+              fullName: '',
+              email: partnerData.email.trim() || undefined,
+              phone: partnerData.phone.trim() || undefined,
+              dietaryNotes: partnerData.dietaryNotes.trim() || undefined,
+            },
+          }
+          : rawPayload;
+
+      const validation = validatePublicAddressCollectInput(validationInput);
+      const mergedFieldErrors: Partial<Record<AddressFieldKey, string>> = {
+        ...validation.fieldErrors,
+        ...manualErrors,
+      };
+      const mergedCount = Object.keys(mergedFieldErrors).length;
+
+      if (!validation.valid || mergedCount > 0) {
+        setFieldErrors(mergedFieldErrors);
+        const arrayLevelError =
+          validation.rootError &&
+          validation.rootError !== 'Please correct the highlighted fields before submitting.'
+            ? validation.rootError
+            : null;
+        if (arrayLevelError) {
+          setErrorMessage(arrayLevelError);
+        } else if (mergedCount > 1) {
+          setErrorMessage('Please correct the highlighted fields before submitting.');
         }
         setInvalidFocusTick((prev) => prev + 1);
         return;
@@ -228,9 +309,15 @@ export default function GuestAddressCollectPage() {
 
       if (!response.ok || !data.success) {
         const mappedErrors = extractFieldErrors(data?.details);
-        const rootErrors = Array.isArray(data?.details?._errors)
-          ? data.details._errors.filter((m: unknown): m is string => typeof m === 'string' && Boolean(m.trim()))
-          : [];
+        const detailsRecord =
+          data?.details && typeof data.details === 'object'
+            ? (data.details as Record<string, unknown>)
+            : undefined;
+        const rootErrors = [
+          ...extractErrorsList(data?.details),
+          ...extractErrorsList(detailsRecord?.children),
+          ...extractErrorsList(detailsRecord?.partner),
+        ];
         const mappedCount = Object.keys(mappedErrors).length;
 
         if (mappedCount > 0) {
@@ -246,6 +333,12 @@ export default function GuestAddressCollectPage() {
             );
           }
           setInvalidFocusTick((prev) => prev + 1);
+          return;
+        }
+
+        if (rootErrors.length > 0) {
+          setErrorMessage(rootErrors[0]);
+          requestFocusHandoff('input[name="guestName"]');
           return;
         }
 
@@ -550,6 +643,14 @@ export default function GuestAddressCollectPage() {
                       onClick={() => {
                         setShowPartner(false);
                         setPartnerData({ fullName: '', email: '', phone: '', dietaryNotes: '' });
+                        const nextFieldErrors = { ...fieldErrors };
+                        for (const field of PARTNER_FIELD_KEYS) {
+                          delete nextFieldErrors[`partner.${field}`];
+                        }
+                        setFieldErrors(nextFieldErrors);
+                        if (Object.keys(nextFieldErrors).length === 0 && errorMessage) {
+                          setErrorMessage(null);
+                        }
                         setStatusAnnouncement('Partner or spouse section removed.');
                         requestFocusHandoff('[data-testid="collect-add-partner-button"]');
                       }}
@@ -558,7 +659,10 @@ export default function GuestAddressCollectPage() {
                     </Button>
                   </div>
 
-                  <FormGroup busy={isSubmitting}>
+                  <FormGroup
+                    busy={isSubmitting}
+                    state={fieldErrors['partner.fullName'] ? 'error' : 'default'}
+                  >
                     <Label htmlFor="partner-fullName">Partner Full Name</Label>
                     <Input
                       id="partner-fullName"
@@ -566,16 +670,25 @@ export default function GuestAddressCollectPage() {
                       sizeVariant="compact"
                       placeholder="e.g. Alex Doe"
                       value={partnerData.fullName}
-                      onChange={(e) =>
-                        setPartnerData((prev) => ({ ...prev, fullName: e.target.value }))
-                      }
+                      onChange={(e) => handlePartnerFieldChange('fullName', e.target.value)}
                       busy={isSubmitting}
                       maxLength={100}
                     />
+                    {fieldErrors['partner.fullName'] && (
+                      <FormMessage
+                        id="partner-fullName-error"
+                        role={errorMessage ? 'none' : undefined}
+                      >
+                        {fieldErrors['partner.fullName']}
+                      </FormMessage>
+                    )}
                   </FormGroup>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <FormGroup busy={isSubmitting}>
+                    <FormGroup
+                      busy={isSubmitting}
+                      state={fieldErrors['partner.email'] ? 'error' : 'default'}
+                    >
                       <Label htmlFor="partner-email">Partner Email (Optional)</Label>
                       <Input
                         id="partner-email"
@@ -583,14 +696,23 @@ export default function GuestAddressCollectPage() {
                         sizeVariant="compact"
                         placeholder="alex@example.com"
                         value={partnerData.email}
-                        onChange={(e) =>
-                          setPartnerData((prev) => ({ ...prev, email: e.target.value }))
-                        }
+                        onChange={(e) => handlePartnerFieldChange('email', e.target.value)}
                         busy={isSubmitting}
                       />
+                      {fieldErrors['partner.email'] && (
+                        <FormMessage
+                          id="partner-email-error"
+                          role={errorMessage ? 'none' : undefined}
+                        >
+                          {fieldErrors['partner.email']}
+                        </FormMessage>
+                      )}
                     </FormGroup>
 
-                    <FormGroup busy={isSubmitting}>
+                    <FormGroup
+                      busy={isSubmitting}
+                      state={fieldErrors['partner.phone'] ? 'error' : 'default'}
+                    >
                       <Label htmlFor="partner-phone">Partner Phone (Optional)</Label>
                       <Input
                         id="partner-phone"
@@ -598,16 +720,25 @@ export default function GuestAddressCollectPage() {
                         sizeVariant="compact"
                         placeholder="+1 (555) 987-6543"
                         value={partnerData.phone}
-                        onChange={(e) =>
-                          setPartnerData((prev) => ({ ...prev, phone: e.target.value }))
-                        }
+                        onChange={(e) => handlePartnerFieldChange('phone', e.target.value)}
                         busy={isSubmitting}
                         maxLength={30}
                       />
+                      {fieldErrors['partner.phone'] && (
+                        <FormMessage
+                          id="partner-phone-error"
+                          role={errorMessage ? 'none' : undefined}
+                        >
+                          {fieldErrors['partner.phone']}
+                        </FormMessage>
+                      )}
                     </FormGroup>
                   </div>
 
-                  <FormGroup busy={isSubmitting}>
+                  <FormGroup
+                    busy={isSubmitting}
+                    state={fieldErrors['partner.dietaryNotes'] ? 'error' : 'default'}
+                  >
                     <Label htmlFor="partner-dietaryNotes">
                       Partner Standing Allergies (Optional)
                     </Label>
@@ -617,12 +748,18 @@ export default function GuestAddressCollectPage() {
                       sizeVariant="compact"
                       placeholder="e.g. Tree nut allergy"
                       value={partnerData.dietaryNotes}
-                      onChange={(e) =>
-                        setPartnerData((prev) => ({ ...prev, dietaryNotes: e.target.value }))
-                      }
+                      onChange={(e) => handlePartnerFieldChange('dietaryNotes', e.target.value)}
                       busy={isSubmitting}
                       maxLength={500}
                     />
+                    {fieldErrors['partner.dietaryNotes'] && (
+                      <FormMessage
+                        id="partner-dietaryNotes-error"
+                        role={errorMessage ? 'none' : undefined}
+                      >
+                        {fieldErrors['partner.dietaryNotes']}
+                      </FormMessage>
+                    )}
                   </FormGroup>
                 </div>
               )}
@@ -648,6 +785,38 @@ export default function GuestAddressCollectPage() {
                           onClick={() => {
                             const nextLength = childrenList.length - 1;
                             setChildrenList((prev) => prev.filter((item) => item.id !== child.id));
+                            const nextFieldErrors: Partial<Record<AddressFieldKey, string>> = {};
+                            for (const [key, msg] of Object.entries(fieldErrors) as Array<
+                              [AddressFieldKey, string | undefined]
+                            >) {
+                              if (!msg) continue;
+                              const match = /^children\.(\d+)\.(fullName|dietaryNotes)$/.exec(key);
+                              if (!match) {
+                                nextFieldErrors[key] = msg;
+                                continue;
+                              }
+                              const errIdx = Number(match[1]);
+                              const errField = match[2] as (typeof CHILD_FIELD_KEYS)[number];
+                              if (errIdx === idx) {
+                                continue;
+                              }
+                              if (errIdx > idx) {
+                                const shiftedMessage =
+                                  errField === 'fullName' &&
+                                  msg ===
+                                    `Please enter a full name for Child #${errIdx + 1}, or remove the row.`
+                                    ? `Please enter a full name for Child #${errIdx}, or remove the row.`
+                                    : msg;
+                                nextFieldErrors[`children.${errIdx - 1}.${errField}`] =
+                                  shiftedMessage;
+                              } else {
+                                nextFieldErrors[key] = msg;
+                              }
+                            }
+                            setFieldErrors(nextFieldErrors);
+                            if (Object.keys(nextFieldErrors).length === 0 && errorMessage) {
+                              setErrorMessage(null);
+                            }
                             setStatusAnnouncement(`Removed Child #${idx + 1}.`);
                             if (nextLength > 0) {
                               const successorIdx = Math.min(idx, nextLength - 1);
@@ -665,7 +834,10 @@ export default function GuestAddressCollectPage() {
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <FormGroup busy={isSubmitting}>
+                        <FormGroup
+                          busy={isSubmitting}
+                          state={fieldErrors[`children.${idx}.fullName`] ? 'error' : 'default'}
+                        >
                           <Label htmlFor={`child-fullName-${child.id}`}>
                             {`Child #${idx + 1} Full Name`}
                           </Label>
@@ -676,20 +848,25 @@ export default function GuestAddressCollectPage() {
                             placeholder="e.g. Leo Doe"
                             value={child.fullName}
                             onChange={(e) =>
-                              setChildrenList((prev) =>
-                                prev.map((item) =>
-                                  item.id === child.id
-                                    ? { ...item, fullName: e.target.value }
-                                    : item
-                                )
-                              )
+                              handleChildFieldChange(child.id, idx, 'fullName', e.target.value)
                             }
                             busy={isSubmitting}
                             maxLength={100}
                           />
+                          {fieldErrors[`children.${idx}.fullName`] && (
+                            <FormMessage
+                              id={`child-fullName-${child.id}-error`}
+                              role={errorMessage ? 'none' : undefined}
+                            >
+                              {fieldErrors[`children.${idx}.fullName`]}
+                            </FormMessage>
+                          )}
                         </FormGroup>
 
-                        <FormGroup busy={isSubmitting}>
+                        <FormGroup
+                          busy={isSubmitting}
+                          state={fieldErrors[`children.${idx}.dietaryNotes`] ? 'error' : 'default'}
+                        >
                           <Label htmlFor={`child-dietary-${child.id}`}>
                             {`Child #${idx + 1} Standing Allergies (Optional)`}
                           </Label>
@@ -700,17 +877,19 @@ export default function GuestAddressCollectPage() {
                             placeholder="e.g. Dairy-Free, Kids meal"
                             value={child.dietaryNotes}
                             onChange={(e) =>
-                              setChildrenList((prev) =>
-                                prev.map((item) =>
-                                  item.id === child.id
-                                    ? { ...item, dietaryNotes: e.target.value }
-                                    : item
-                                )
-                              )
+                              handleChildFieldChange(child.id, idx, 'dietaryNotes', e.target.value)
                             }
                             busy={isSubmitting}
                             maxLength={500}
                           />
+                          {fieldErrors[`children.${idx}.dietaryNotes`] && (
+                            <FormMessage
+                              id={`child-dietary-${child.id}-error`}
+                              role={errorMessage ? 'none' : undefined}
+                            >
+                              {fieldErrors[`children.${idx}.dietaryNotes`]}
+                            </FormMessage>
+                          )}
                         </FormGroup>
                       </div>
                     </div>

@@ -34,7 +34,13 @@ export type PublicAddressFieldKey =
   | 'state'
   | 'zipCode'
   | 'country'
-  | 'notes';
+  | 'notes'
+  | 'partner.fullName'
+  | 'partner.email'
+  | 'partner.phone'
+  | 'partner.dietaryNotes'
+  | `children.${number}.fullName`
+  | `children.${number}.dietaryNotes`;
 
 interface PublicPartnerCollectInput {
   fullName?: string | null;
@@ -169,6 +175,7 @@ export function validatePublicAddressCollectInput(
 ): PublicAddressValidationResult {
   const fieldErrors: Partial<Record<PublicAddressFieldKey, string>> = {};
   let firstError: string | null = null;
+  let arrayLevelError: string | null = null;
 
   const recordFieldError = (key: PublicAddressFieldKey, message: string | null) => {
     if (!message) return;
@@ -180,8 +187,11 @@ export function validatePublicAddressCollectInput(
     }
   };
 
-  const recordNestedError = (message: string | null) => {
+  const recordArrayError = (message: string | null) => {
     if (!message) return;
+    if (arrayLevelError === null) {
+      arrayLevelError = message;
+    }
     if (firstError === null) {
       firstError = message;
     }
@@ -227,12 +237,14 @@ export function validatePublicAddressCollectInput(
   );
 
   if (input.partner !== undefined && input.partner !== null) {
-    recordNestedError(
+    recordFieldError(
+      'partner.fullName',
       validateOptionalPublicText(input.partner.fullName, GUEST_NAME_MAX_LENGTH, 'Member name'),
     );
-    recordNestedError(validateOptionalNullableEmail(input.partner.email));
-    recordNestedError(validateOptionalPartnerPhone(input.partner.phone));
-    recordNestedError(
+    recordFieldError('partner.email', validateOptionalNullableEmail(input.partner.email));
+    recordFieldError('partner.phone', validateOptionalPartnerPhone(input.partner.phone));
+    recordFieldError(
+      'partner.dietaryNotes',
       validateOptionalPublicText(
         input.partner.dietaryNotes,
         DIETARY_NOTES_MAX_LENGTH,
@@ -243,22 +255,26 @@ export function validatePublicAddressCollectInput(
 
   if (input.children !== undefined && input.children !== null) {
     if (!Array.isArray(input.children)) {
-      recordNestedError('Please check your address details.');
+      recordArrayError('Please check your address details.');
     } else {
       if (input.children.length > MAX_CHILDREN_PER_SUBMISSION) {
-        recordNestedError(`Maximum of ${MAX_CHILDREN_PER_SUBMISSION} children per submission.`);
-      }
-      for (const child of input.children) {
-        recordNestedError(
-          validateRequiredPublicText(child?.fullName, GUEST_NAME_MAX_LENGTH, 'Guest name'),
-        );
-        recordNestedError(
-          validateOptionalPublicText(
-            child?.dietaryNotes,
-            DIETARY_NOTES_MAX_LENGTH,
-            'Dietary notes',
-          ),
-        );
+        recordArrayError(`Maximum of ${MAX_CHILDREN_PER_SUBMISSION} children per submission.`);
+      } else {
+        for (let idx = 0; idx < input.children.length; idx++) {
+          const child = input.children[idx];
+          recordFieldError(
+            `children.${idx}.fullName`,
+            validateRequiredPublicText(child?.fullName, GUEST_NAME_MAX_LENGTH, 'Guest name'),
+          );
+          recordFieldError(
+            `children.${idx}.dietaryNotes`,
+            validateOptionalPublicText(
+              child?.dietaryNotes,
+              DIETARY_NOTES_MAX_LENGTH,
+              'Dietary notes',
+            ),
+          );
+        }
       }
     }
   }
@@ -274,7 +290,9 @@ export function validatePublicAddressCollectInput(
 
   const fieldErrorCount = Object.keys(fieldErrors).length;
   let rootError: string | null = null;
-  if (fieldErrorCount > 1) {
+  if (arrayLevelError !== null) {
+    rootError = arrayLevelError;
+  } else if (fieldErrorCount > 1) {
     rootError = 'Please correct the highlighted fields before submitting.';
   } else if (fieldErrorCount === 0) {
     rootError = firstError || 'Please check your address details.';

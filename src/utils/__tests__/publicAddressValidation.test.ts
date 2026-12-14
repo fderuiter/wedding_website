@@ -28,17 +28,47 @@ const TOP_LEVEL_KEYS: ReadonlyArray<PublicAddressFieldKey> = [
   'notes',
 ];
 
+const PARTNER_KEYS = ['fullName', 'email', 'phone', 'dietaryNotes'] as const;
+const CHILD_KEYS = ['fullName', 'dietaryNotes'] as const;
+
 function extractSchemaFieldErrors(
   error: z.ZodError,
 ): Partial<Record<PublicAddressFieldKey, string>> {
-  const formatted = z.formatError(error) as Record<string, { _errors?: string[] } | undefined>;
+  const formatted = z.formatError(error) as Record<string, unknown>;
   const mapped: Partial<Record<PublicAddressFieldKey, string>> = {};
   for (const key of TOP_LEVEL_KEYS) {
-    const first = formatted[key]?._errors?.[0];
+    const entry = formatted[key] as { _errors?: string[] } | undefined;
+    const first = entry?._errors?.[0];
     if (first) {
       mapped[key] = first;
     }
   }
+
+  const partnerFormatted = formatted.partner as Record<string, { _errors?: string[] } | undefined> | undefined;
+  if (partnerFormatted && typeof partnerFormatted === 'object') {
+    for (const key of PARTNER_KEYS) {
+      const first = partnerFormatted[key]?._errors?.[0];
+      if (first) {
+        mapped[`partner.${key}`] = first;
+      }
+    }
+  }
+
+  const childrenFormatted = formatted.children as Record<string, unknown> | undefined;
+  if (childrenFormatted && typeof childrenFormatted === 'object') {
+    for (const [rawIdx, entry] of Object.entries(childrenFormatted)) {
+      if (!/^\d+$/.test(rawIdx) || !entry || typeof entry !== 'object') continue;
+      const idx = Number(rawIdx);
+      const childEntry = entry as Record<string, { _errors?: string[] } | undefined>;
+      for (const key of CHILD_KEYS) {
+        const first = childEntry[key]?._errors?.[0];
+        if (first) {
+          mapped[`children.${idx}.${key}`] = first;
+        }
+      }
+    }
+  }
+
   return mapped;
 }
 
@@ -52,8 +82,14 @@ function expectSchemaParity(payload: Record<string, unknown>) {
     const expectedFieldErrors = extractSchemaFieldErrors(schemaResult.error);
     expect(helperResult.fieldErrors).toEqual(expectedFieldErrors);
 
+    const formatted = z.formatError(schemaResult.error) as {
+      children?: { _errors?: string[] };
+    };
+    const arrayLevelError = formatted.children?._errors?.[0] ?? null;
     const fieldCount = Object.keys(expectedFieldErrors).length;
-    if (fieldCount > 1) {
+    if (arrayLevelError) {
+      expect(helperResult.rootError).toBe(arrayLevelError);
+    } else if (fieldCount > 1) {
       expect(helperResult.rootError).toBe(
         'Please correct the highlighted fields before submitting.',
       );
@@ -175,7 +211,7 @@ describe('validatePublicAddressCollectInput parity with PublicAddressCollectSche
     expectSchemaParity({ ...VALID_BASE_INPUT, phone: '1'.repeat(31) });
   });
 
-  it('validates optional partner fields and surfaces rootError when only partner is invalid', () => {
+  it('validates optional partner fields into nested fieldErrors with single-vs-multi rootError semantics', () => {
     expectSchemaParity({
       ...VALID_BASE_INPUT,
       partner: { fullName: 'Alex <Doe>' },
@@ -196,9 +232,20 @@ describe('validatePublicAddressCollectInput parity with PublicAddressCollectSche
       ...VALID_BASE_INPUT,
       partner: { fullName: 'Alex Doe', dietaryNotes: 'No <nuts>' },
     });
+    // Multiple partner errors -> summary rootError
+    expectSchemaParity({
+      ...VALID_BASE_INPUT,
+      partner: { fullName: 'Alex Doe', email: 'bad-email', phone: '123' },
+    });
+    // Combined top-level + partner error -> summary rootError
+    expectSchemaParity({
+      ...VALID_BASE_INPUT,
+      email: 'not-an-email',
+      partner: { fullName: 'Alex Doe', phone: '123' },
+    });
   });
 
-  it('validates optional children array and surfaces rootError when only children are invalid', () => {
+  it('validates optional children array into indexed fieldErrors and keeps array-level errors in rootError', () => {
     expectSchemaParity({
       ...VALID_BASE_INPUT,
       children: [{ fullName: '' }],
@@ -211,9 +258,27 @@ describe('validatePublicAddressCollectInput parity with PublicAddressCollectSche
       ...VALID_BASE_INPUT,
       children: [{ fullName: 'Leo Doe', dietaryNotes: 'a'.repeat(501) }],
     });
+    // Multiple child errors across indices -> summary rootError
+    expectSchemaParity({
+      ...VALID_BASE_INPUT,
+      children: [
+        { fullName: 'Leo <Doe>' },
+        { fullName: 'Maya Doe', dietaryNotes: 'No <dairy>' },
+      ],
+    });
+    // Array-level > 15 children error alone -> array-level rootError
     expectSchemaParity({
       ...VALID_BASE_INPUT,
       children: Array.from({ length: 16 }, (_, idx) => ({ fullName: `Child ${idx + 1}` })),
+    });
+    // Array-level > 15 children error combined with field errors -> array-level rootError + fieldErrors
+    expectSchemaParity({
+      ...VALID_BASE_INPUT,
+      email: 'bad-email',
+      children: [
+        { fullName: 'Child <1>' },
+        ...Array.from({ length: 15 }, (_, idx) => ({ fullName: `Child ${idx + 2}` })),
+      ],
     });
   });
 });
