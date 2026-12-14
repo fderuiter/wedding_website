@@ -913,8 +913,9 @@ export default function InvitationCodesDashboardPage() {
 
   const handleSaveGuest = async (id: string, payload: Partial<InvitationCodeDTO>) => {
     try {
-      await update(id, payload);
+      const updated = await update(id, payload);
       addToast('Guest details updated successfully.', 'success');
+      return updated;
     } catch (e: unknown) {
       addToast(
         e instanceof Error && e.message ? e.message : 'Failed to update guest details.',
