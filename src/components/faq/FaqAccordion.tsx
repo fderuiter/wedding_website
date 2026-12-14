@@ -115,6 +115,7 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [openItemIds, setOpenItemIds] = useState<Record<string, boolean>>({});
+  const [searchOpenOverrides, setSearchOpenOverrides] = useState<Record<string, boolean>>({});
 
   const buttonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
 
@@ -178,11 +179,26 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
   const isSearchActive = searchQuery.trim().length > 0;
 
   const isItemOpen = useCallback((id: string) => {
-    if (isSearchActive) return true;
-    return !!openItemIds[id];
-  }, [isSearchActive, openItemIds]);
+    if (isSearchActive) return searchOpenOverrides[id] ?? true;
+    return Boolean(openItemIds[id]);
+  }, [isSearchActive, openItemIds, searchOpenOverrides]);
+
+  const handleSearchChange = (nextQuery: string) => {
+    if (nextQuery.trim() !== searchQuery.trim()) {
+      setSearchOpenOverrides({});
+    }
+    setSearchQuery(nextQuery);
+  };
 
   const toggleItem = (id: string) => {
+    if (isSearchActive) {
+      setSearchOpenOverrides(prev => ({
+        ...prev,
+        [id]: !(prev[id] ?? true),
+      }));
+      return;
+    }
+
     setOpenItemIds(prev => ({
       ...prev,
       [id]: !prev[id],
@@ -190,19 +206,45 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
   };
 
   const handleExpandAll = () => {
-    const newMap: Record<string, boolean> = { ...openItemIds };
-    visibleFaqs.forEach(faq => {
-      newMap[faq.id] = true;
+    if (isSearchActive) {
+      setSearchOpenOverrides(prev => {
+        const newMap: Record<string, boolean> = { ...prev };
+        visibleFaqs.forEach(faq => {
+          newMap[faq.id] = true;
+        });
+        return newMap;
+      });
+      return;
+    }
+
+    setOpenItemIds(prev => {
+      const newMap: Record<string, boolean> = { ...prev };
+      visibleFaqs.forEach(faq => {
+        newMap[faq.id] = true;
+      });
+      return newMap;
     });
-    setOpenItemIds(newMap);
   };
 
   const handleCollapseAll = () => {
-    const newMap: Record<string, boolean> = { ...openItemIds };
-    visibleFaqs.forEach(faq => {
-      newMap[faq.id] = false;
+    if (isSearchActive) {
+      setSearchOpenOverrides(prev => {
+        const newMap: Record<string, boolean> = { ...prev };
+        visibleFaqs.forEach(faq => {
+          newMap[faq.id] = false;
+        });
+        return newMap;
+      });
+      return;
+    }
+
+    setOpenItemIds(prev => {
+      const newMap: Record<string, boolean> = { ...prev };
+      visibleFaqs.forEach(faq => {
+        newMap[faq.id] = false;
+      });
+      return newMap;
     });
-    setOpenItemIds(newMap);
   };
 
   // Keyboard navigation across accordion headers
@@ -263,14 +305,14 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
                 type="search"
                 placeholder="Search FAQs by question, answer, or topic..."
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => handleSearchChange(e.target.value)}
                 className="w-full pr-10"
                 aria-label="Search FAQs"
               />
               {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => handleSearchChange('')}
                   className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-gray-600 dark:hover:text-gray-200 text-sm focus:outline-none focus:ring-2 focus:ring-primary rounded p-1"
                   aria-label="Clear search query"
                 >
@@ -430,7 +472,7 @@ const FaqAccordion: React.FC<FaqAccordionProps> = ({ faqs, className = '' }) => 
                   size="sm"
                   className="mt-4"
                   onClick={() => {
-                    setSearchQuery('');
+                    handleSearchChange('');
                     setSelectedCategories([]);
                   }}
                 >
