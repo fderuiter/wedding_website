@@ -10,6 +10,7 @@ import { m, Variants } from 'framer-motion';
 import { MotionProvider } from '@/components/ui/MotionProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Overlay } from '@/components/ui/Overlay';
+import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
 import { useGuestLoginMachine } from '@/hooks/useGuestLoginMachine';
 import { withBasePath } from '@/lib/basePath';
@@ -196,51 +197,35 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
         </div>
 
         {canUseNameLookup && (
-          <div
-            role="tablist"
+          <SegmentedTabs<'code' | 'name'>
             aria-label="Guest sign-in method"
-            className="grid grid-cols-2 rounded-xl bg-gray-100 dark:bg-gray-900/70 p-1"
-          >
-            <button
-              id="login-tab-code"
-              type="button"
-              role="tab"
-              aria-selected={activeMode === 'code'}
-              aria-controls="login-panel-code"
-              onClick={() => {
-                setLoginMode('code');
-                setNameError('');
+            layout="stretch"
+            showActiveIcon={false}
+            value={activeMode}
+            onChange={(nextMode) => {
+              setLoginMode(nextMode);
+              setNameError('');
+              if (nextMode === 'code') {
                 setRequiresVerifier(false);
                 setVerifierMessage('');
                 setVerifier('');
-              }}
-              className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                activeMode === 'code'
-                  ? 'bg-white dark:bg-gray-800 font-semibold text-gray-900 dark:text-gray-100 shadow-sm'
-                  : 'font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100'
-              }`}
-            >
-              Passcode / Code
-            </button>
-            <button
-              id="login-tab-name"
-              type="button"
-              role="tab"
-              aria-selected={activeMode === 'name'}
-              aria-controls="login-panel-name"
-              onClick={() => {
-                setLoginMode('name');
-                setNameError('');
-              }}
-              className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                activeMode === 'name'
-                  ? 'bg-white dark:bg-gray-800 font-semibold text-gray-900 dark:text-gray-100 shadow-sm'
-                  : 'font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100'
-              }`}
-            >
-              Find by Name
-            </button>
-          </div>
+              }
+            }}
+            tabs={[
+              {
+                value: 'code',
+                id: 'login-tab-code',
+                panelId: 'login-panel-code',
+                label: 'Passcode / Code',
+              },
+              {
+                value: 'name',
+                id: 'login-tab-name',
+                panelId: 'login-panel-name',
+                label: 'Find by Name',
+              },
+            ]}
+          />
         )}
 
         {activeMode === 'name' && canUseNameLookup ? (

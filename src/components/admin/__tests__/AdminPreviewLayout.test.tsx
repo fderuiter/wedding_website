@@ -634,4 +634,76 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
     expect(editorTab).toHaveAttribute('aria-selected', 'true');
     expect(rightPane).toHaveClass('hidden');
   });
+
+  it('supports arrow, Home, and End keyboard navigation with roving tabIndex on mobile tabs and exposes tabpanel roles without extra wrapper tab stops', async () => {
+    const { container } = render(
+      <ToastProvider>
+        <AdminPreviewLayout
+          previewUrl="/things-to-do"
+          draftType="attractions"
+          draftData={[]}
+        >
+          <MockStudioEditor />
+        </AdminPreviewLayout>
+      </ToastProvider>
+    );
+
+    const mobileTabs = screen.getByTestId('studio-mobile-tabs');
+    expect(mobileTabs).toHaveAttribute('role', 'tablist');
+    expect(mobileTabs).toHaveClass('md:hidden');
+
+    const editorTab = within(mobileTabs).getByTestId('studio-mobile-tab-editor');
+    const previewTab = within(mobileTabs).getByTestId('studio-mobile-tab-preview');
+    const leftPane = screen.getByTestId('studio-left-pane');
+    const rightPane = screen.getByTestId('studio-right-pane');
+
+    expect(editorTab).toHaveAttribute('id', 'studio-mobile-tab-editor');
+    expect(editorTab).toHaveAttribute('aria-controls', 'studio-left-pane');
+    expect(editorTab).toHaveAttribute('aria-selected', 'true');
+    expect(editorTab).toHaveAttribute('tabIndex', '0');
+
+    expect(previewTab).toHaveAttribute('id', 'studio-mobile-tab-preview');
+    expect(previewTab).toHaveAttribute('aria-controls', 'studio-right-pane');
+    expect(previewTab).toHaveAttribute('aria-selected', 'false');
+    expect(previewTab).toHaveAttribute('tabIndex', '-1');
+
+    expect(leftPane).toHaveAttribute('role', 'tabpanel');
+    expect(leftPane).toHaveAttribute('aria-labelledby', 'studio-mobile-tab-editor');
+    expect(leftPane).not.toHaveAttribute('tabIndex');
+
+    expect(rightPane).toHaveAttribute('role', 'tabpanel');
+    expect(rightPane).toHaveAttribute('aria-labelledby', 'studio-mobile-tab-preview');
+    expect(rightPane).not.toHaveAttribute('tabIndex');
+
+    editorTab.focus();
+    fireEvent.keyDown(editorTab, { key: 'ArrowRight' });
+    expect(previewTab).toHaveFocus();
+    expect(previewTab).toHaveAttribute('aria-selected', 'true');
+    expect(previewTab).toHaveAttribute('tabIndex', '0');
+    expect(editorTab).toHaveAttribute('tabIndex', '-1');
+
+    fireEvent.keyDown(previewTab, { key: 'ArrowLeft' });
+    expect(editorTab).toHaveFocus();
+    expect(editorTab).toHaveAttribute('aria-selected', 'true');
+    expect(editorTab).toHaveAttribute('tabIndex', '0');
+    expect(previewTab).toHaveAttribute('tabIndex', '-1');
+
+    fireEvent.keyDown(editorTab, { key: 'ArrowDown' });
+    expect(previewTab).toHaveFocus();
+    expect(previewTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(previewTab, { key: 'ArrowUp' });
+    expect(editorTab).toHaveFocus();
+    expect(editorTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(editorTab, { key: 'End' });
+    expect(previewTab).toHaveFocus();
+    expect(previewTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(previewTab, { key: 'Home' });
+    expect(editorTab).toHaveFocus();
+    expect(editorTab).toHaveAttribute('aria-selected', 'true');
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

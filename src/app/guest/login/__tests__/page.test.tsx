@@ -682,15 +682,80 @@ describe('Guest Login Page with Unified Sign-In and Help Drawer', () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('hides Find by Name tab on /guest/login when rsvpAccessMode is CODE_ONLY', () => {
-    render(
+  it('hides Find by Name tab on /guest/login when rsvpAccessMode is CODE_ONLY and omits tabpanel role', async () => {
+    const { container } = render(
       <ThemeProvider config={{ rsvpAccessMode: 'CODE_ONLY' }}>
         <GuestLoginClient />
       </ThemeProvider>
     );
 
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(screen.queryByRole('tab', { name: /Find by Name/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
+    const codePanel = container.querySelector('#login-panel-code');
+    expect(codePanel).toBeInTheDocument();
+    expect(codePanel).not.toHaveAttribute('role');
+    expect(codePanel).not.toHaveAttribute('aria-labelledby');
     expect(screen.getByLabelText(/passcode or invitation code/i)).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('supports arrow, Home, and End keyboard navigation with roving tabIndex on /guest/login tabs', async () => {
+    const { container } = render(
+      <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP' }}>
+        <GuestLoginClient />
+      </ThemeProvider>
+    );
+
+    const codeTab = screen.getByRole('tab', { name: /Passcode \/ Code/i });
+    const nameTab = screen.getByRole('tab', { name: /Find by Name/i });
+
+    expect(codeTab).toHaveAttribute('id', 'login-tab-code');
+    expect(codeTab).toHaveAttribute('aria-controls', 'login-panel-code');
+    expect(codeTab).toHaveAttribute('aria-selected', 'true');
+    expect(codeTab).toHaveAttribute('tabIndex', '0');
+
+    expect(nameTab).toHaveAttribute('id', 'login-tab-name');
+    expect(nameTab).toHaveAttribute('aria-controls', 'login-panel-name');
+    expect(nameTab).toHaveAttribute('aria-selected', 'false');
+    expect(nameTab).toHaveAttribute('tabIndex', '-1');
+
+    const initialPanel = screen.getByRole('tabpanel');
+    expect(initialPanel).toHaveAttribute('id', 'login-panel-code');
+    expect(initialPanel).toHaveAttribute('aria-labelledby', 'login-tab-code');
+
+    codeTab.focus();
+    fireEvent.keyDown(codeTab, { key: 'ArrowRight' });
+    expect(nameTab).toHaveFocus();
+    expect(nameTab).toHaveAttribute('aria-selected', 'true');
+    expect(nameTab).toHaveAttribute('tabIndex', '0');
+    expect(codeTab).toHaveAttribute('tabIndex', '-1');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'login-panel-name');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'login-tab-name');
+
+    fireEvent.keyDown(nameTab, { key: 'ArrowLeft' });
+    expect(codeTab).toHaveFocus();
+    expect(codeTab).toHaveAttribute('aria-selected', 'true');
+    expect(codeTab).toHaveAttribute('tabIndex', '0');
+    expect(nameTab).toHaveAttribute('tabIndex', '-1');
+
+    fireEvent.keyDown(codeTab, { key: 'ArrowDown' });
+    expect(nameTab).toHaveFocus();
+    expect(nameTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(nameTab, { key: 'ArrowUp' });
+    expect(codeTab).toHaveFocus();
+    expect(codeTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(codeTab, { key: 'End' });
+    expect(nameTab).toHaveFocus();
+    expect(nameTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(nameTab, { key: 'Home' });
+    expect(codeTab).toHaveFocus();
+    expect(codeTab).toHaveAttribute('aria-selected', 'true');
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 
   it('validates non-empty verifier locally without sending an HTTP request and opens guest-help-drawer from login-panel-name', async () => {

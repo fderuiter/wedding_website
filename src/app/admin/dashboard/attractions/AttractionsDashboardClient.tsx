@@ -14,6 +14,7 @@ import { AdminViewState } from '@/components/admin/AdminViewState';
 import { AttractionEditorForm, AttractionCard } from '@/components/admin/AttractionEditor';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Input, Label, Textarea } from '@/components/ui/forms';
+import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 
@@ -265,48 +266,32 @@ function AttractionsDashboardContent({
           </div>
         </div>
 
-        <div
-          role="tablist"
+        <SegmentedTabs<StudioTab>
           aria-label="Attractions Studio sections"
-          className="flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-700 pb-3 mb-8"
-        >
-          <button
-            id="attractions-tab-places"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'places'}
-            aria-controls="attractions-panel-places"
-            onClick={() => setActiveTab('places')}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-              activeTab === 'places'
-                ? 'bg-gray-900 text-white border-gray-900 dark:bg-gray-100 dark:text-gray-900 dark:border-gray-100'
-                : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-700 dark:hover:bg-gray-700'
-            }`}
-          >
-            Hotels &amp; Attractions ({attractions.length})
-          </button>
-          <button
-            id="attractions-tab-travel"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'travel'}
-            aria-controls="attractions-panel-travel"
-            onClick={() => setActiveTab('travel')}
-            className={`px-4 py-2 text-sm font-semibold rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-              activeTab === 'travel'
-                ? 'bg-gray-900 text-white border-gray-900 dark:bg-gray-100 dark:text-gray-900 dark:border-gray-100'
-                : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-700 dark:hover:bg-gray-700'
-            }`}
-          >
-            Travel Advice &amp; Logistics ({logisticsNodes.length})
-          </button>
-        </div>
+          variant="outline"
+          value={activeTab}
+          onChange={setActiveTab}
+          className="mb-8"
+          tabs={[
+            {
+              value: 'places',
+              id: 'attractions-tab-places',
+              panelId: 'attractions-panel-places',
+              label: `Hotels & Attractions (${attractions.length})`,
+            },
+            {
+              value: 'travel',
+              id: 'attractions-tab-travel',
+              panelId: 'attractions-panel-travel',
+              label: `Travel Advice & Logistics (${logisticsNodes.length})`,
+            },
+          ]}
+        />
 
         {activeTab === 'places' && (
-          <div
+          <SegmentedTabPanel
             id="attractions-panel-places"
-            role="tabpanel"
-            aria-labelledby="attractions-tab-places"
+            tabId="attractions-tab-places"
           >
             {isEditing && (
               <AdminEditorContainer title={`${currentAttraction.id ? 'Edit' : 'Create'} Attraction`}>
@@ -338,14 +323,13 @@ function AttractionsDashboardContent({
               ))}
               {attractions.length === 0 && <p className="text-gray-500 dark:text-gray-400">No attractions found.</p>}
             </div>
-          </div>
+          </SegmentedTabPanel>
         )}
 
         {activeTab === 'travel' && (
-          <div
+          <SegmentedTabPanel
             id="attractions-panel-travel"
-            role="tabpanel"
-            aria-labelledby="attractions-tab-travel"
+            tabId="attractions-tab-travel"
             className="space-y-8 pb-10"
           >
             <section
@@ -547,7 +531,7 @@ function AttractionsDashboardContent({
                 </div>
               )}
             </section>
-          </div>
+          </SegmentedTabPanel>
         )}
       </div>
     </AdminPreviewLayout>

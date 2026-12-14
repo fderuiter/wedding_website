@@ -1,6 +1,10 @@
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import '@testing-library/jest-dom';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import AttractionsDashboardPage from '../AttractionsDashboardClient';
+
+expect.extend(toHaveNoViolations);
 
 const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({
@@ -137,5 +141,62 @@ describe('AttractionsDashboardClient unified travel authoring', () => {
         },
       });
     });
+  });
+
+  it('supports arrow, Home, and End keyboard navigation with roving tabIndex, tabpanel linkage, and zero axe violations', async () => {
+    const { container } = render(<AttractionsDashboardPage />);
+
+    const tablist = screen.getByRole('tablist', { name: 'Attractions Studio sections' });
+    expect(tablist).toBeInTheDocument();
+
+    const placesTab = screen.getByRole('tab', { name: /Hotels & Attractions/i });
+    const travelTab = screen.getByRole('tab', { name: /Travel Advice & Logistics/i });
+
+    expect(placesTab).toHaveAttribute('id', 'attractions-tab-places');
+    expect(placesTab).toHaveAttribute('aria-controls', 'attractions-panel-places');
+    expect(placesTab).toHaveAttribute('aria-selected', 'true');
+    expect(placesTab).toHaveAttribute('tabIndex', '0');
+
+    expect(travelTab).toHaveAttribute('id', 'attractions-tab-travel');
+    expect(travelTab).toHaveAttribute('aria-controls', 'attractions-panel-travel');
+    expect(travelTab).toHaveAttribute('aria-selected', 'false');
+    expect(travelTab).toHaveAttribute('tabIndex', '-1');
+
+    const placesPanel = screen.getByRole('tabpanel');
+    expect(placesPanel).toHaveAttribute('id', 'attractions-panel-places');
+    expect(placesPanel).toHaveAttribute('aria-labelledby', 'attractions-tab-places');
+
+    placesTab.focus();
+    fireEvent.keyDown(placesTab, { key: 'ArrowRight' });
+    expect(travelTab).toHaveFocus();
+    expect(travelTab).toHaveAttribute('aria-selected', 'true');
+    expect(travelTab).toHaveAttribute('tabIndex', '0');
+    expect(placesTab).toHaveAttribute('tabIndex', '-1');
+
+    const travelPanel = screen.getByRole('tabpanel');
+    expect(travelPanel).toHaveAttribute('id', 'attractions-panel-travel');
+    expect(travelPanel).toHaveAttribute('aria-labelledby', 'attractions-tab-travel');
+
+    fireEvent.keyDown(travelTab, { key: 'ArrowLeft' });
+    expect(placesTab).toHaveFocus();
+    expect(placesTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(placesTab, { key: 'ArrowDown' });
+    expect(travelTab).toHaveFocus();
+    expect(travelTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(travelTab, { key: 'ArrowUp' });
+    expect(placesTab).toHaveFocus();
+    expect(placesTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(placesTab, { key: 'End' });
+    expect(travelTab).toHaveFocus();
+    expect(travelTab).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.keyDown(travelTab, { key: 'Home' });
+    expect(placesTab).toHaveFocus();
+    expect(placesTab).toHaveAttribute('aria-selected', 'true');
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

@@ -275,4 +275,117 @@ describe('SegmentedTabs', () => {
     expect(onFocus).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it('supports stretch layout, icon: null, and showActiveIcon={false} without rendering default check icon', async () => {
+    function StretchDemo() {
+      const [active, setActive] = useState<'code' | 'name'>('code');
+      return (
+        <div>
+          <SegmentedTabs<'code' | 'name'>
+            aria-label="Sign-in method"
+            layout="stretch"
+            showActiveIcon={false}
+            value={active}
+            onChange={setActive}
+            tabs={[
+              { value: 'code', id: 'stretch-tab-code', panelId: 'stretch-panel-code', label: 'Passcode / Code' },
+              { value: 'name', id: 'stretch-tab-name', panelId: 'stretch-panel-name', label: 'Find by Name' },
+            ]}
+          />
+          <SegmentedTabPanel id={`stretch-panel-${active}`} tabId={`stretch-tab-${active}`}>
+            <p>Active mode: {active}</p>
+          </SegmentedTabPanel>
+        </div>
+      );
+    }
+
+    const { container, rerender } = render(<StretchDemo />);
+    const tablist = screen.getByRole('tablist', { name: 'Sign-in method' });
+    const codeTab = screen.getByRole('tab', { name: 'Passcode / Code' });
+    const nameTab = screen.getByRole('tab', { name: 'Find by Name' });
+
+    expect(tablist).toHaveClass('grid', 'grid-flow-col', 'auto-cols-fr', 'w-full');
+    expect(codeTab).toHaveAttribute('tabIndex', '0');
+    expect(nameTab).toHaveAttribute('tabIndex', '-1');
+    expect(codeTab.querySelector('svg')).toBeNull();
+
+    codeTab.focus();
+    fireEvent.keyDown(codeTab, { key: 'ArrowRight' });
+    expect(nameTab).toHaveFocus();
+    expect(nameTab).toHaveAttribute('aria-selected', 'true');
+    expect(nameTab).toHaveAttribute('tabIndex', '0');
+    expect(codeTab).toHaveAttribute('tabIndex', '-1');
+    expect(nameTab.querySelector('svg')).toBeNull();
+
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Per-tab icon: null suppresses the default check icon even on standard segmented variant
+    rerender(
+      <SegmentedTabs
+        aria-label="Per-tab icon suppression"
+        value="a"
+        onChange={jest.fn()}
+        tabs={[
+          { value: 'a', label: 'Alpha', icon: null },
+          { value: 'b', label: 'Beta', icon: null },
+        ]}
+      />
+    );
+    expect(screen.getByRole('tab', { name: 'Alpha' }).querySelector('svg')).toBeNull();
+  });
+
+  it('renders underline and outline variants without default active check icons and passes jest-axe', async () => {
+    function VariantDemo({ variant }: { variant: 'underline' | 'outline' }) {
+      const [active, setActive] = useState<'first' | 'second'>('first');
+      return (
+        <div>
+          <SegmentedTabs<'first' | 'second'>
+            aria-label={`${variant} tabs`}
+            variant={variant}
+            layout={variant === 'underline' ? 'stretch' : 'auto'}
+            value={active}
+            onChange={setActive}
+            tabs={[
+              { value: 'first', id: `${variant}-tab-first`, panelId: `${variant}-panel-first`, label: 'First' },
+              { value: 'second', id: `${variant}-tab-second`, panelId: `${variant}-panel-second`, label: 'Second' },
+            ]}
+          />
+          <SegmentedTabPanel id={`${variant}-panel-${active}`} tabId={`${variant}-tab-${active}`}>
+            <p>{variant}: {active}</p>
+          </SegmentedTabPanel>
+        </div>
+      );
+    }
+
+    const { container, rerender } = render(<VariantDemo variant="underline" />);
+    const underlineList = screen.getByRole('tablist', { name: 'underline tabs' });
+    const firstUnderline = screen.getByRole('tab', { name: 'First' });
+    const secondUnderline = screen.getByRole('tab', { name: 'Second' });
+
+    expect(underlineList).toHaveClass('flex', 'w-full', 'border-b');
+    expect(firstUnderline).toHaveClass('flex-1', 'border-b-2', 'border-primary');
+    expect(firstUnderline).toHaveAttribute('tabIndex', '0');
+    expect(secondUnderline).toHaveAttribute('tabIndex', '-1');
+    expect(firstUnderline.querySelector('svg')).toBeNull();
+    expect(await axe(container)).toHaveNoViolations();
+
+    rerender(<VariantDemo variant="outline" />);
+    const outlineList = screen.getByRole('tablist', { name: 'outline tabs' });
+    const firstOutline = screen.getByRole('tab', { name: 'First' });
+    const secondOutline = screen.getByRole('tab', { name: 'Second' });
+
+    expect(outlineList).toHaveClass('flex', 'flex-wrap', 'border-b');
+    expect(firstOutline).toHaveClass('bg-gray-900', 'text-white', 'border-gray-900');
+    expect(firstOutline).toHaveAttribute('tabIndex', '0');
+    expect(secondOutline).toHaveAttribute('tabIndex', '-1');
+    expect(firstOutline.querySelector('svg')).toBeNull();
+
+    firstOutline.focus();
+    fireEvent.keyDown(firstOutline, { key: 'End' });
+    expect(secondOutline).toHaveFocus();
+    expect(secondOutline).toHaveAttribute('aria-selected', 'true');
+    expect(secondOutline).toHaveAttribute('tabIndex', '0');
+    expect(firstOutline).toHaveAttribute('tabIndex', '-1');
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });
