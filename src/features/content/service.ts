@@ -3,7 +3,7 @@ import {
   IContentRepository,
   PendingPhotosOptions,
   PaginatedPendingPhotosResult,
-  GetNodesByTypeOptions,
+  GetPublicPhotosOptions,
   BatchPhotoModerationOverrides,
 } from './types';
 import { ContentNodeDTO } from './schemas';
@@ -13,6 +13,11 @@ import {
   formatGuestPhotoFallbackLabel,
   type PhotoMetadataOverrides,
 } from '@/utils/photoMetadata';
+import {
+  PHOTOS_MAX_PAGE_LIMIT,
+  decodePhotoCursor,
+  type PhotoCategoryCounts,
+} from '@/utils/photoPagination';
 
 type BatchModerationItemResult<TData = any> =
   | {
@@ -41,7 +46,7 @@ export class ContentService {
     return await this.repo.updateFeatures(features);
   }
 
-  async getPublicPhotos(options?: GetNodesByTypeOptions) {
+  async getPublicPhotos(options?: GetPublicPhotosOptions) {
     if (typeof this.repo.getPublicPhotos === 'function') {
       return options !== undefined
         ? await this.repo.getPublicPhotos(options)
@@ -58,6 +63,11 @@ export class ContentService {
         : new Date(options.since)
       : null;
     const sinceTime = sinceDate && !isNaN(sinceDate.getTime()) ? sinceDate.getTime() : null;
+    const category =
+      options?.category === 'curated' || options?.category === 'guest'
+        ? options.category
+        : undefined;
+    const decodedCursor = options?.cursor ? decodePhotoCursor(options.cursor) : null;
 
     let excludedMediaIds = new Set<string>();
     if (typeof this.repo.getEntityBoundMediaIds === 'function') {
@@ -80,10 +90,18 @@ export class ContentService {
     }
 
     // Public gallery endpoints return only photos with status APPROVED or isVisible true (excluding PENDING and REJECTED)
-    return nodes
+    let filtered = nodes
       .filter((node) => {
         const cursorDate = node.updatedAt ?? node.createdAt;
         if (sinceTime !== null && cursorDate && cursorDate.getTime() <= sinceTime) {
+          return false;
+        }
+
+        const isGuestUpload = Boolean(node.tags?.includes('guest-upload'));
+        if (category === 'guest' && !isGuestUpload) {
+          return false;
+        }
+        if (category === 'curated' && isGuestUpload) {
           return false;
         }
 
@@ -105,7 +123,46 @@ export class ContentService {
         // Fallback for legacy photo nodes where status is undefined
         return isVisible !== false;
       })
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      .sort((a, b) => {
+        const diff = b.createdAt.getTime() - a.createdAt.getTime();
+        return diff !== 0 ? diff : b.id.localeCompare(a.id);
+      });
+
+    if (decodedCursor) {
+      const cursorMs = decodedCursor.createdAt.getTime();
+      filtered = filtered.filter((node) => {
+        const nodeMs = node.createdAt.getTime();
+        return nodeMs < cursorMs || (nodeMs === cursorMs && node.id < decodedCursor.id);
+      });
+    }
+
+    if (options?.limit !== undefined) {
+      const limit = Math.floor(Number(options.limit));
+      if (!isNaN(limit) && limit > 0) {
+        const clamped = limit > PHOTOS_MAX_PAGE_LIMIT ? PHOTOS_MAX_PAGE_LIMIT : limit;
+        const take = options.peekNext ? clamped + 1 : clamped;
+        filtered = filtered.slice(0, take);
+      }
+    }
+
+    return filtered;
+  }
+
+  async getPublicPhotoCounts(): Promise<PhotoCategoryCounts> {
+    if (typeof this.repo.getPublicPhotoCounts === 'function') {
+      return await this.repo.getPublicPhotoCounts();
+    }
+    const activePhotos = await this.getPublicPhotos();
+    let curated = 0;
+    let guest = 0;
+    for (const node of activePhotos) {
+      if (node.tags?.includes('guest-upload')) {
+        guest += 1;
+      } else {
+        curated += 1;
+      }
+    }
+    return { curated, guest };
   }
 
   async getActivePublicPhotoIds(): Promise<string[]> {
@@ -123,8 +180,15 @@ export class ContentService {
     const activePhotos = await this.getPublicPhotos();
     let maxMs = -Infinity;
     const activeIds: string[] = [];
+    let curated = 0;
+    let guest = 0;
     for (const node of activePhotos) {
       activeIds.push(node.id);
+      if (node.tags?.includes('guest-upload')) {
+        guest += 1;
+      } else {
+        curated += 1;
+      }
       const ts = node.updatedAt ?? node.createdAt;
       if (ts) {
         const ms = new Date(ts).getTime();
@@ -136,6 +200,7 @@ export class ContentService {
     return {
       activeIds,
       maxUpdatedAt: maxMs > -Infinity ? new Date(maxMs) : null,
+      counts: { curated, guest },
     };
   }
 

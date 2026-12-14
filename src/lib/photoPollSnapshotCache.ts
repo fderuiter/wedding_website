@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type { PhotoCategoryCounts } from '@/utils/photoPagination';
 
 export interface PhotoPollSnapshot {
   activeIds: readonly string[];
@@ -6,6 +7,7 @@ export interface PhotoPollSnapshot {
   maxUpdatedAtMs: number | null;
   maxUpdatedAtIso: string | null;
   hasMaxUpdatedAt: boolean;
+  counts?: Readonly<PhotoCategoryCounts>;
 }
 
 interface CacheRecord {
@@ -56,7 +58,7 @@ function normalizeTimestampMs(value: Date | string | number | null | undefined):
 export function buildPhotoPollSnapshot(
   activeIds: readonly string[],
   maxUpdatedAt: Date | string | number | null | undefined,
-  options?: { hasMaxUpdatedAt?: boolean }
+  options?: { hasMaxUpdatedAt?: boolean; counts?: PhotoCategoryCounts }
 ): PhotoPollSnapshot {
   const frozenIds = Object.freeze([...activeIds]);
   const maxUpdatedAtMs = normalizeTimestampMs(maxUpdatedAt);
@@ -66,6 +68,12 @@ export function buildPhotoPollSnapshot(
     options?.hasMaxUpdatedAt !== undefined
       ? options.hasMaxUpdatedAt
       : maxUpdatedAt !== undefined;
+  const frozenCounts = options?.counts
+    ? Object.freeze({
+      curated: Math.max(0, Math.floor(options.counts.curated)),
+      guest: Math.max(0, Math.floor(options.counts.guest)),
+    })
+    : undefined;
 
   return Object.freeze({
     activeIds: frozenIds,
@@ -73,6 +81,7 @@ export function buildPhotoPollSnapshot(
     maxUpdatedAtMs,
     maxUpdatedAtIso,
     hasMaxUpdatedAt,
+    ...(frozenCounts ? { counts: frozenCounts } : {}),
   });
 }
 

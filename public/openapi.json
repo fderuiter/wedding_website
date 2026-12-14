@@ -27052,6 +27052,30 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -27078,11 +27102,20 @@
                             "additionalProperties": true,
                             "nullable": true
                           }
+                        },
+                        "nextCursor": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasMore": {
+                          "type": "boolean"
                         }
                       },
                       "required": [
                         "success",
-                        "photos"
+                        "photos",
+                        "nextCursor",
+                        "hasMore"
                       ],
                       "additionalProperties": true
                     },
@@ -27103,6 +27136,13 @@
                             "nullable": true
                           }
                         },
+                        "nextCursor": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasMore": {
+                          "type": "boolean"
+                        },
                         "uploadUrl": {
                           "type": "string"
                         },
@@ -27120,6 +27160,8 @@
                       "required": [
                         "success",
                         "photos",
+                        "nextCursor",
+                        "hasMore",
                         "uploadUrl",
                         "activeUploadUrl",
                         "configuredUploadUrl",

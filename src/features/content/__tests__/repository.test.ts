@@ -434,6 +434,99 @@ describe('ContentRepository.getPublicPhotos', () => {
     expect(sqlText).toContain('LIMIT');
     expect(sqlArg?.values).toContain(100);
   });
+
+  it('applies category filter, keyset cursor predicate, and peekNext limit in $queryRaw and Prisma findMany', async () => {
+    const { encodePhotoCursor } = await import('@/utils/photoPagination');
+    const cursorDate = new Date('2026-06-20T18:10:00.000Z');
+    const cursor = encodePhotoCursor({ id: 'photo-50', createdAt: cursorDate })!;
+
+    const queryRaw = jest.fn().mockResolvedValueOnce([]);
+    const rawRepo = new ContentRepository({
+      $queryRaw: queryRaw,
+      contentNode: { findMany: jest.fn() },
+      media: { findMany: jest.fn() },
+    });
+
+    await rawRepo.getPublicPhotos({
+      category: 'guest',
+      cursor,
+      limit: 24,
+      peekNext: true,
+    });
+
+    const sqlArg = queryRaw.mock.calls[0][0];
+    const sqlText = Array.isArray(sqlArg?.strings)
+      ? sqlArg.strings.join('')
+      : String(sqlArg?.sql ?? '');
+    expect(sqlText).toContain('guest-upload');
+    expect(sqlText).toContain('cn."createdAt" <');
+    expect(sqlText).toContain('cn."id" <');
+    expect(sqlText).toContain('ORDER BY cn."createdAt" DESC, cn."id" DESC');
+    expect(sqlArg?.values).toContain(25);
+    expect(sqlArg?.values).toContain('photo-50');
+
+    // Fallback findMany path
+    mockPrisma.media.findMany.mockResolvedValueOnce([]);
+    mockPrisma.contentNode.findMany.mockResolvedValueOnce([]);
+    await repo.getPublicPhotos({
+      category: 'curated',
+      cursor,
+      limit: 10,
+      peekNext: true,
+    });
+
+    expect(mockPrisma.contentNode.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 11,
+        where: expect.objectContaining({
+          type: 'Photo',
+          AND: expect.arrayContaining([
+            { NOT: { tags: { has: 'guest-upload' } } },
+            {
+              OR: [
+                { createdAt: { lt: cursorDate } },
+                { AND: [{ createdAt: cursorDate }, { id: { lt: 'photo-50' } }] },
+              ],
+            },
+          ]),
+        }),
+      })
+    );
+  });
+
+  it('computes per-category counts via getPublicPhotoCounts in $queryRaw and snapshot fallback', async () => {
+    const queryRaw = jest.fn().mockResolvedValueOnce([{ curated: 320, guest: 180 }]);
+    const rawRepo = new ContentRepository({
+      $queryRaw: queryRaw,
+      contentNode: { findMany: jest.fn() },
+      media: { findMany: jest.fn() },
+    });
+
+    await expect(rawRepo.getPublicPhotoCounts()).resolves.toEqual({
+      curated: 320,
+      guest: 180,
+    });
+
+    mockPrisma.contentNode.findMany.mockResolvedValueOnce([
+      {
+        id: 'c-1',
+        tags: ['gallery'],
+        data: { url: '/uploads/c1.jpg', status: 'APPROVED', isVisible: true },
+        updatedAt: new Date('2026-06-20T18:00:00.000Z'),
+      },
+      {
+        id: 'g-1',
+        tags: ['gallery', 'guest-upload'],
+        data: { url: '/uploads/g1.jpg', status: 'APPROVED', isVisible: true },
+        updatedAt: new Date('2026-06-20T19:00:00.000Z'),
+      },
+    ]);
+    await expect(repo.getPublicPhotoCounts()).resolves.toEqual({
+      curated: 1,
+      guest: 1,
+    });
+  });
 });
 
 describe('ContentRepository.getActivePublicPhotoIds', () => {

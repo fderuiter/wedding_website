@@ -275,4 +275,25 @@ describe('MediaImage Component', () => {
       expect(results).toHaveNoViolations();
     });
   });
+
+  describe('Memoization and Lazy Loading Attributes', () => {
+    it('is wrapped in React.memo and forwards loading="lazy" and decoding="async"', () => {
+      expect((MediaImage as unknown as { $$typeof?: symbol }).$$typeof).toBe(
+        Symbol.for('react.memo')
+      );
+
+      const { getByRole } = render(
+        <MediaImage
+          src="/uploads/lazy-photo.jpg"
+          alt="Explicit Gallery Alt"
+          loading="lazy"
+          decoding="async"
+        />
+      );
+      const img = getByRole('img');
+      expect(img).toHaveAttribute('alt', 'Explicit Gallery Alt');
+      expect(img).toHaveAttribute('loading', 'lazy');
+      expect(img).toHaveAttribute('decoding', 'async');
+    });
+  });
 });

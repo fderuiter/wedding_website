@@ -90,6 +90,7 @@ describe('PhotosSlideshowPage', () => {
     const pageElement = await PhotosSlideshowPage();
     render(pageElement);
 
+    expect(contentService.getPublicPhotos).toHaveBeenCalledWith({ limit: 40 });
     const client = screen.getByTestId('reception-slideshow-client');
     expect(client).toBeInTheDocument();
     expect(client).toHaveAttribute('data-count', '0');
