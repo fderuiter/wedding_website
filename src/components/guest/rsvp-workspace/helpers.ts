@@ -9,7 +9,7 @@ import {
   isPlaceholderPlusOneName,
   normalizeCustomQuestions,
   normalizeMealOptions,
-} from '@/utils/rsvpPrompts';
+} from '@/utils/rsvpPromptsRuntime';
 import type { PartyMemberDraft, WorkspaceEventItem } from './types';
 
 export function deriveMemberDietaryBadges(

@@ -48,6 +48,7 @@ describe('docs/ASSET_STORAGE.md Contract & Portal Staging Suite', () => {
         'src/lib/basePath.ts',
         'src/utils/storage.ts',
         'src/utils/pathContainment.ts',
+        'src/utils/guestPhotoValidation.ts',
         'src/utils/validationPrimitives.ts',
         'src/utils/validation.ts',
         'src/utils/imageProcessor.ts',

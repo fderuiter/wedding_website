@@ -148,6 +148,9 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
 
   it.each([
     'src/components/home/HomePageClient.tsx',
+    'src/app/guest/GuestPortalClient.tsx',
+    'src/components/home/ScheduleRsvpDrawerBody.tsx',
+    'src/components/photos/GuestPhotoDropzone.tsx',
     'src/app/things-to-do/components/ThingsToDoList.tsx',
     'src/features/registry/pages/index.tsx',
     'src/app/heart/HeartClient.tsx',
@@ -168,6 +171,8 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
       'src/lib/theme/scene3d.ts',
       'src/utils/guestSignInRecovery.ts',
       'src/utils/rsvpPromptsRuntime.ts',
+      'src/utils/guestPhotoValidation.ts',
+      'src/utils/contactValidation.ts',
     ];
 
     for (const leafModule of leafModules) {

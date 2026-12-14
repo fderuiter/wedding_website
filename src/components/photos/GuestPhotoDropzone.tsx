@@ -16,7 +16,7 @@ import {
   GUEST_PHOTO_ALLOWED_EXTENSIONS,
   getFileExtension,
   isHeicExtension,
-} from '@/utils/validationPrimitives';
+} from '@/utils/guestPhotoValidation';
 import { withBasePath } from '@/lib/basePath';
 
 const MAX_CONCURRENT_UPLOADS = 2;
