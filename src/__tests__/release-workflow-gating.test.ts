@@ -2798,12 +2798,26 @@ process.exit(1);
       fs.mkdirSync(sbDir, { recursive: true });
       fs.symlinkSync(path.join(process.cwd(), 'scripts'), path.join(workDir, 'scripts'));
 
-      fs.writeFileSync(path.join(sbDir, 'index.html'), '<html>Storybook</html>');
+      fs.writeFileSync(
+        path.join(sbDir, 'index.html'),
+        '<html><head><title>Wedding Platform Storybook</title></head><body>Storybook</body></html>'
+      );
       fs.writeFileSync(path.join(sbDir, 'iframe.html'), '<html>Iframe</html>');
       execFileSync('bash', [integrityScript, 'generate-tree-sums', sbDir]);
 
       fs.writeFileSync(path.join(distDir, '.nojekyll'), '');
-      fs.writeFileSync(path.join(distDir, 'index.html'), '<html>Docs</html>');
+      fs.writeFileSync(
+        path.join(distDir, 'index.html'),
+        '<html><head><meta property="og:title" content="Wedding Platform Docs" /><meta property="og:image" content="https://fderuiter.github.io/wedding_website/docs/assets/social-preview.png" /></head><body>Docs</body></html>'
+      );
+      fs.writeFileSync(
+        path.join(distDir, 'sitemap.xml'),
+        '<?xml version="1.0" encoding="UTF-8"?><urlset></urlset>\n'
+      );
+      fs.writeFileSync(
+        path.join(distDir, 'robots.txt'),
+        'User-agent: *\nAllow: /\n\nSitemap: https://fderuiter.github.io/wedding_website/sitemap.xml\n'
+      );
       fs.writeFileSync(path.join(demoDir, 'index.html'), '<html>Demo</html>');
       execFileSync('bash', [integrityScript, 'verify-tree-sums', sbDir]);
       execFileSync('bash', [integrityScript, 'generate-tree-sums', distDir]);

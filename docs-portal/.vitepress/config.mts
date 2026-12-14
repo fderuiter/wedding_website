@@ -67,15 +67,14 @@ export function resolveEditLinkUrl(filePath: string): string {
   return `${REPO_URL}/edit/main/${sourcePath}`;
 }
 
-const basePath = normalizeBasePath(process.env.VITEPRESS_BASE);
-const siteBaseUrl = `${resolveSiteOrigin(process.env)}${basePath}`;
+const siteBaseUrl = resolveSiteBaseUrl(process.env);
 const socialPreviewUrl = `${siteBaseUrl}docs/assets/social-preview.png`;
 
 export default withMermaid(
   defineConfig({
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
-    base: basePath,
+    base: normalizeBasePath(process.env.VITEPRESS_BASE),
     sitemap: {
       hostname: siteBaseUrl
     },
