@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import FaqAccordion, { type FAQItemInput } from '../FaqAccordion';
 
@@ -242,6 +242,134 @@ describe('FaqAccordion Component', () => {
 
     expect(container.innerHTML).not.toContain('<script>');
     expect(container.innerHTML).not.toContain('javascript:');
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('allows collapsing and re-expanding individual items during active search with accurate ARIA and panel visibility', async () => {
+    const { container } = render(<FaqAccordion faqs={sampleFaqs} />);
+
+    const searchInput = screen.getByRole('searchbox', { name: /search faqs/i });
+    fireEvent.change(searchInput, { target: { value: 'shuttle' } });
+
+    const trigger2 = screen.getByRole('button', { name: /transportation provided/i });
+    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/shuttles will run every 15 minutes/i)).toBeInTheDocument();
+
+    // Collapse the matching item during active search
+    fireEvent.click(trigger2);
+    expect(trigger2).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByText(/shuttles will run every 15 minutes/i)).not.toBeInTheDocument();
+    });
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Re-expand the matching item during active search
+    fireEvent.click(trigger2);
+    expect(trigger2).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/shuttles will run every 15 minutes/i)).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('supports Collapse All and Expand All during active search', async () => {
+    const { container } = render(<FaqAccordion faqs={sampleFaqs} />);
+
+    const searchInput = screen.getByRole('searchbox', { name: /search faqs/i });
+    // Matches faq-1 ("Please wear formal attire.") and faq-3 ("Please check your invitation...")
+    fireEvent.change(searchInput, { target: { value: 'please' } });
+
+    const trigger1 = screen.getByRole('button', { name: /what is the dress code\?/i });
+    const trigger3 = screen.getByRole('button', { name: /plus one\?/i });
+    const expandAllBtn = screen.getByRole('button', { name: /expand all faq items/i });
+    const collapseAllBtn = screen.getByRole('button', { name: /collapse all faq items/i });
+
+    expect(trigger1).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger3).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/black tie optional/i)).toBeInTheDocument();
+    expect(screen.getByText(/check your invitation/i)).toBeInTheDocument();
+
+    // Collapse All during active search
+    fireEvent.click(collapseAllBtn);
+    expect(trigger1).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger3).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByText(/black tie optional/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/check your invitation/i)).not.toBeInTheDocument();
+    });
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Expand All during active search
+    fireEvent.click(expandAllBtn);
+    expect(trigger1).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger3).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/black tie optional/i)).toBeInTheDocument();
+    expect(screen.getByText(/check your invitation/i)).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('preserves search overrides on trailing whitespace edits and resets overrides when trimmed query changes', async () => {
+    render(<FaqAccordion faqs={sampleFaqs} />);
+
+    const searchInput = screen.getByRole('searchbox', { name: /search faqs/i });
+    fireEvent.change(searchInput, { target: { value: 'please' } });
+
+    const trigger1 = screen.getByRole('button', { name: /what is the dress code\?/i });
+    expect(trigger1).toHaveAttribute('aria-expanded', 'true');
+
+    // Collapse faq-1 during search
+    fireEvent.click(trigger1);
+    expect(trigger1).toHaveAttribute('aria-expanded', 'false');
+    await waitFor(() => {
+      expect(screen.queryByText(/black tie optional/i)).not.toBeInTheDocument();
+    });
+
+    // Adding trailing whitespace does not change trimmed query -> override preserved
+    fireEvent.change(searchInput, { target: { value: 'please   ' } });
+    expect(trigger1).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/black tie optional/i)).not.toBeInTheDocument();
+
+    // Changing trimmed query resets overrides and auto-expands matching items again
+    fireEvent.change(searchInput, { target: { value: 'dress' } });
+    const trigger1AfterNewQuery = screen.getByRole('button', { name: /what is the dress code\?/i });
+    expect(trigger1AfterNewQuery).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(/black tie optional/i)).toBeInTheDocument();
+  });
+
+  it('restores pre-search openItemIds when clearing search via clear button or empty-state reset', async () => {
+    const { container } = render(<FaqAccordion faqs={sampleFaqs} />);
+
+    const trigger1 = screen.getByRole('button', { name: /what is the dress code\?/i });
+    const trigger2 = screen.getByRole('button', { name: /transportation provided/i });
+    const trigger3 = screen.getByRole('button', { name: /plus one\?/i });
+
+    // Open faq-1 before searching
+    fireEvent.click(trigger1);
+    expect(trigger1).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger2).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger3).toHaveAttribute('aria-expanded', 'false');
+
+    // Search and collapse all during search
+    const searchInput = screen.getByRole('searchbox', { name: /search faqs/i });
+    fireEvent.change(searchInput, { target: { value: 'please' } });
+    fireEvent.click(screen.getByRole('button', { name: /collapse all faq items/i }));
+    expect(screen.getByRole('button', { name: /what is the dress code\?/i })).toHaveAttribute('aria-expanded', 'false');
+
+    // Clear search via clear button -> pre-search openItemIds restored (faq-1 open, faq-2 & faq-3 closed)
+    fireEvent.click(screen.getByRole('button', { name: /clear search query/i }));
+    expect(screen.getByRole('button', { name: /what is the dress code\?/i })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /transportation provided/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /plus one\?/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText(/black tie optional/i)).toBeInTheDocument();
+
+    // Search for a non-matching query to trigger empty state, then reset via empty-state button
+    fireEvent.change(searchInput, { target: { value: 'nonexistentquery123' } });
+    expect(screen.getByText(/no matching faqs found/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /clear search & filters/i }));
+    expect(screen.getByRole('button', { name: /what is the dress code\?/i })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /transportation provided/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /plus one\?/i })).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText(/black tie optional/i)).toBeInTheDocument();
 
     expect(await axe(container)).toHaveNoViolations();
   });
