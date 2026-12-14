@@ -485,4 +485,217 @@ describe('GuestAddressCollectPage (/guest/collect)', () => {
     expect(liveStatus).toHaveTextContent(/Mailing address form reset/i);
     expect(document.activeElement).not.toBe(document.body);
   });
+
+  test('surfaces inline partner email/phone errors, deduplicates role="alert", clears on edit and partner removal, and focuses first invalid partner input', async () => {
+    const { container } = render(<GuestAddressCollectPage />);
+
+    fireEvent.change(screen.getByLabelText(/^Full Name/i), { target: { value: 'Jane Doe' } });
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText(/^City/i), { target: { value: 'Denver' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CO' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '80202' } });
+
+    fireEvent.click(screen.getByTestId('collect-add-partner-button'));
+    const partnerName = screen.getByLabelText(/Partner Full Name/i);
+    const partnerEmail = screen.getByLabelText(/Partner Email/i);
+    const partnerPhone = screen.getByLabelText(/Partner Phone/i);
+
+    fireEvent.change(partnerName, { target: { value: 'Alex Doe' } });
+    fireEvent.change(partnerEmail, { target: { value: 'alex@invalid' } });
+    fireEvent.change(partnerPhone, { target: { value: '123' } });
+
+    fireEvent.submit(screen.getByRole('button', { name: /Submit Address/i }).closest('form')!);
+
+    const alerts = await screen.findAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveAttribute('id', 'address-collect-error');
+    expect(alerts[0]).toHaveTextContent('Please correct the highlighted fields before submitting.');
+
+    expect(partnerEmail).toHaveAttribute('aria-invalid', 'true');
+    expect(partnerEmail).toHaveAttribute('aria-describedby', 'partner-email-error');
+    expect(screen.getByText('Invalid email address.')).not.toHaveAttribute('role');
+
+    expect(partnerPhone).toHaveAttribute('aria-invalid', 'true');
+    expect(partnerPhone).toHaveAttribute('aria-describedby', 'partner-phone-error');
+    expect(screen.getByText('Invalid phone number format.')).not.toHaveAttribute('role');
+
+    expect(document.activeElement).toBe(partnerEmail);
+    expect(globalFetch).not.toHaveBeenCalled();
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Editing partner email clears only partner.email error
+    fireEvent.change(partnerEmail, { target: { value: 'alex@example.com' } });
+    expect(partnerEmail).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.queryByText('Invalid email address.')).not.toBeInTheDocument();
+    expect(partnerPhone).toHaveAttribute('aria-invalid', 'true');
+
+    // Removing partner clears remaining partner.* errors and summary banner
+    fireEvent.click(screen.getByRole('button', { name: /Remove Partner/i }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText('Invalid phone number format.')).not.toBeInTheDocument();
+  });
+
+  test('suppresses top summary banner when only a single nested partner error occurs so FormMessage acts as the sole role="alert"', async () => {
+    const { container } = render(<GuestAddressCollectPage />);
+
+    fireEvent.change(screen.getByLabelText(/^Full Name/i), { target: { value: 'Jane Doe' } });
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText(/^City/i), { target: { value: 'Denver' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CO' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '80202' } });
+
+    fireEvent.click(screen.getByTestId('collect-add-partner-button'));
+    const partnerName = screen.getByLabelText(/Partner Full Name/i);
+    const partnerEmail = screen.getByLabelText(/Partner Email/i);
+    fireEvent.change(partnerName, { target: { value: 'Alex Doe' } });
+    fireEvent.change(partnerEmail, { target: { value: 'alex@invalid' } });
+
+    fireEvent.submit(screen.getByRole('button', { name: /Submit Address/i }).closest('form')!);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveAttribute('id', 'partner-email-error');
+    expect(alert).toHaveTextContent('Invalid email address.');
+    expect(container.querySelector('#address-collect-error')).not.toBeInTheDocument();
+    expect(partnerEmail).toHaveAttribute('aria-invalid', 'true');
+    expect(document.activeElement).toBe(partnerEmail);
+  });
+
+  test('unifies manual empty partner/child name guards with nested field errors and re-indexes child errors on removal', async () => {
+    render(<GuestAddressCollectPage />);
+
+    fireEvent.change(screen.getByLabelText(/^Full Name/i), { target: { value: 'Jane Doe' } });
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText(/^City/i), { target: { value: 'Denver' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CO' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '80202' } });
+
+    // Add partner with email filled but name empty
+    fireEvent.click(screen.getByTestId('collect-add-partner-button'));
+    const partnerName = screen.getByLabelText(/Partner Full Name/i);
+    const partnerEmail = screen.getByLabelText(/Partner Email/i);
+    fireEvent.change(partnerEmail, { target: { value: 'alex@invalid' } });
+
+    // Add two children: Child #1 has empty name, Child #2 has invalid dietary notes
+    const addChildBtn = screen.getByTestId('collect-add-child-button');
+    fireEvent.click(addChildBtn);
+    fireEvent.click(addChildBtn);
+
+    const child1Name = screen.getByLabelText('Child #1 Full Name');
+    const child2Name = screen.getByLabelText('Child #2 Full Name');
+    const child2Dietary = screen.getByLabelText('Child #2 Standing Allergies (Optional)');
+
+    fireEvent.change(child2Name, { target: { value: 'Maya Doe' } });
+    fireEvent.change(child2Dietary, { target: { value: 'No <peanuts>' } });
+
+    fireEvent.submit(screen.getByRole('button', { name: /Submit Address/i }).closest('form')!);
+
+    expect(await screen.findByText(/Please enter your partner or spouse’s full name/i)).toBeInTheDocument();
+    expect(screen.getByText('Invalid email address.')).toBeInTheDocument();
+    expect(screen.getByText('Please enter a full name for Child #1, or remove the row.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Dietary notes cannot contain HTML brackets or control characters.')
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(partnerName).toHaveAttribute('aria-invalid', 'true');
+    expect(child1Name).toHaveAttribute('aria-invalid', 'true');
+    expect(child2Dietary).toHaveAttribute('aria-invalid', 'true');
+    // Partner Full Name is first invalid control in DOM order
+    expect(document.activeElement).toBe(partnerName);
+
+    // Removing Child #1 deletes children.0.fullName error and shifts children.1.dietaryNotes -> children.0.dietaryNotes
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Child #1' }));
+    expect(
+      screen.queryByText('Please enter a full name for Child #1, or remove the row.')
+    ).not.toBeInTheDocument();
+    const shiftedChild1Dietary = screen.getByLabelText('Child #1 Standing Allergies (Optional)');
+    expect(shiftedChild1Dietary).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByText('Dietary notes cannot contain HTML brackets or control characters.')
+    ).toBeInTheDocument();
+
+    // Editing shifted Child #1 dietary clears its error
+    fireEvent.change(shiftedChild1Dietary, { target: { value: 'No peanuts' } });
+    expect(shiftedChild1Dietary).toHaveAttribute('aria-invalid', 'false');
+    expect(
+      screen.queryByText('Dietary notes cannot contain HTML brackets or control characters.')
+    ).not.toBeInTheDocument();
+  });
+
+  test('maps HTTP 400 nested server details for partner, children, and children._errors array-level error', async () => {
+    globalFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      json: async () => ({
+        success: false,
+        error: 'Validation failed',
+        details: {
+          _errors: [],
+          partner: {
+            _errors: [],
+            email: { _errors: ['Partner email is already registered.'] },
+          },
+          children: {
+            _errors: ['Maximum of 15 children per submission.'],
+            '0': {
+              _errors: [],
+              fullName: { _errors: ['Child name could not be verified.'] },
+            },
+          },
+        },
+      }),
+    });
+
+    render(<GuestAddressCollectPage />);
+
+    fireEvent.change(screen.getByLabelText(/^Full Name/i), { target: { value: 'Jane Doe' } });
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText(/^City/i), { target: { value: 'Denver' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CO' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '80202' } });
+
+    fireEvent.click(screen.getByTestId('collect-add-partner-button'));
+    fireEvent.change(screen.getByLabelText(/Partner Full Name/i), { target: { value: 'Alex Doe' } });
+    const partnerEmail = screen.getByLabelText(/Partner Email/i);
+    fireEvent.change(partnerEmail, { target: { value: 'alex@example.com' } });
+
+    fireEvent.click(screen.getByTestId('collect-add-child-button'));
+    const child1Name = screen.getByLabelText('Child #1 Full Name');
+    fireEvent.change(child1Name, { target: { value: 'Leo Doe' } });
+
+    fireEvent.submit(screen.getByRole('button', { name: /Submit Address/i }).closest('form')!);
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveAttribute('id', 'address-collect-error');
+    expect(alert).toHaveTextContent('Maximum of 15 children per submission.');
+
+    expect(partnerEmail).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Partner email is already registered.')).toBeInTheDocument();
+    expect(child1Name).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByText('Child name could not be verified.')).toBeInTheDocument();
+    expect(document.activeElement).toBe(partnerEmail);
+  });
+
+  test('focuses top-level invalid input before nested invalid inputs in DOM order when both fail', async () => {
+    render(<GuestAddressCollectPage />);
+
+    const guestNameInput = screen.getByLabelText(/^Full Name/i);
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText(/^City/i), { target: { value: 'Denver' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CO' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '80202' } });
+
+    fireEvent.click(screen.getByTestId('collect-add-partner-button'));
+    fireEvent.change(screen.getByLabelText(/Partner Full Name/i), { target: { value: 'Alex Doe' } });
+    const partnerEmail = screen.getByLabelText(/Partner Email/i);
+    fireEvent.change(partnerEmail, { target: { value: 'bad-email' } });
+
+    fireEvent.submit(screen.getByRole('button', { name: /Submit Address/i }).closest('form')!);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Please correct the highlighted fields before submitting.'
+    );
+    expect(guestNameInput).toHaveAttribute('aria-invalid', 'true');
+    expect(partnerEmail).toHaveAttribute('aria-invalid', 'true');
+    expect(document.activeElement).toBe(guestNameInput);
+  });
 });
