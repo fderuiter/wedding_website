@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 
 import { useToast } from '@/components/ui/ToastProvider';
 import { Icon } from '@/components/ui/Icon';
+import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { formatDate } from '@/utils/intl';
 import { apiClient } from '@/features/admin';
 import { withBasePath } from '@/lib/basePath';
@@ -361,49 +362,37 @@ export default function AdminPreviewLayout({
       }}
     >
       {/* Mobile Full-Width Workspace Switcher */}
-      <div
-        role="tablist"
+      <SegmentedTabs<'editor' | 'preview'>
         aria-label="Studio workspace views"
         data-testid="studio-mobile-tabs"
-        className="flex md:hidden w-full border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800 shrink-0 z-20"
-      >
-        <button
-          id="studio-mobile-tab-editor"
-          type="button"
-          role="tab"
-          aria-selected={activeMobilePane === 'editor'}
-          aria-controls="studio-left-pane"
-          data-testid="studio-mobile-tab-editor"
-          onClick={() => selectMobilePane('editor')}
-          className={`flex-1 py-3 px-4 text-sm font-semibold border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-            activeMobilePane === 'editor'
-              ? 'border-primary text-primary bg-gray-50 dark:bg-gray-900/50'
-              : 'border-transparent text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'
-          }`}
-        >
-          Editor
-        </button>
-        <button
-          id="studio-mobile-tab-preview"
-          type="button"
-          role="tab"
-          aria-selected={activeMobilePane === 'preview'}
-          aria-controls="studio-right-pane"
-          data-testid="studio-mobile-tab-preview"
-          onClick={() => selectMobilePane('preview')}
-          className={`flex-1 py-3 px-4 text-sm font-semibold border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary ${
-            activeMobilePane === 'preview'
-              ? 'border-primary text-primary bg-gray-50 dark:bg-gray-900/50'
-              : 'border-transparent text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'
-          }`}
-        >
-          Live Preview
-        </button>
-      </div>
+        variant="underline"
+        layout="stretch"
+        value={activeMobilePane}
+        onChange={selectMobilePane}
+        className="md:hidden shrink-0 z-20"
+        tabs={[
+          {
+            value: 'editor',
+            id: 'studio-mobile-tab-editor',
+            panelId: 'studio-left-pane',
+            'data-testid': 'studio-mobile-tab-editor',
+            label: 'Editor',
+          },
+          {
+            value: 'preview',
+            id: 'studio-mobile-tab-preview',
+            panelId: 'studio-right-pane',
+            'data-testid': 'studio-mobile-tab-preview',
+            label: 'Live Preview',
+          },
+        ]}
+      />
 
       {/* Editor Pane */}
       <div
         id="studio-left-pane"
+        role="tabpanel"
+        aria-labelledby="studio-mobile-tab-editor"
         data-testid="studio-left-pane"
         data-scroll-region=""
         className={`${
@@ -574,6 +563,8 @@ export default function AdminPreviewLayout({
       {/* Preview Pane */}
       <div
         id="studio-right-pane"
+        role="tabpanel"
+        aria-labelledby="studio-mobile-tab-preview"
         data-testid="studio-right-pane"
         className={`${
           activeMobilePane === 'preview' ? 'flex' : 'hidden'

@@ -36,7 +36,9 @@ export type SegmentedTabsProps<T extends string = string> = Omit<
     idPrefix?: string;
     panelId?: string;
     size?: 'sm' | 'md';
-    variant?: 'segmented' | 'pills';
+    variant?: 'segmented' | 'pills' | 'underline' | 'outline';
+    layout?: 'auto' | 'stretch';
+    showActiveIcon?: boolean;
     panelClassName?: string;
   };
 
@@ -102,6 +104,8 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
     panelId,
     size = 'md',
     variant = 'segmented',
+    layout = 'auto',
+    showActiveIcon,
     className,
     panelClassName,
     'aria-label': ariaLabel,
@@ -109,6 +113,9 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
     ref,
     ...rest
   } = props;
+
+  const shouldShowDefaultActiveIcon =
+    showActiveIcon ?? (variant === 'segmented' || variant === 'pills');
 
   const reactId = useId().replace(/:/g, '');
   const resolvedPrefix = idPrefix || `segmented-${reactId}`;
@@ -155,8 +162,20 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
   };
 
   const sizeStyles = {
-    sm: variant === 'pills' ? 'px-3.5 py-1.5 text-xs' : 'px-3 py-1.5 text-xs',
-    md: variant === 'pills' ? 'px-5 py-2.5 text-sm' : 'px-4 py-2 text-sm',
+    sm:
+      variant === 'pills'
+        ? 'px-3.5 py-1.5 text-xs'
+        : variant === 'underline'
+          ? 'py-2 px-3 text-xs'
+          : 'px-3 py-1.5 text-xs',
+    md:
+      variant === 'pills'
+        ? 'px-5 py-2.5 text-sm'
+        : variant === 'underline'
+          ? 'py-3 px-4 text-sm'
+          : variant === 'segmented' && layout === 'stretch'
+            ? 'py-2 px-3 text-sm'
+            : 'px-4 py-2 text-sm',
   };
 
   const activeTabItem = tabs.find((tab) => tab.value === value) ?? tabs[0];
@@ -164,8 +183,20 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
 
   const containerStyles =
     variant === 'pills'
-      ? 'flex flex-wrap items-center justify-center gap-3'
-      : 'inline-flex flex-wrap items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700';
+      ? layout === 'stretch'
+        ? 'grid grid-flow-col auto-cols-fr w-full gap-3'
+        : 'flex flex-wrap items-center justify-center gap-3'
+      : variant === 'underline'
+        ? layout === 'stretch'
+          ? 'flex w-full border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800'
+          : 'flex flex-wrap items-center border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800'
+        : variant === 'outline'
+          ? layout === 'stretch'
+            ? 'grid grid-flow-col auto-cols-fr w-full gap-2 border-b border-gray-200 dark:border-gray-700 pb-3'
+            : 'flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-700 pb-3'
+          : layout === 'stretch'
+            ? 'grid grid-flow-col auto-cols-fr w-full rounded-xl bg-gray-100 dark:bg-gray-900/70 p-1'
+            : 'inline-flex flex-wrap items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700';
 
   const tablistElement = (
     <div
@@ -186,9 +217,25 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
             ? isActive
               ? 'rounded-full bg-[var(--color-primary,#B91C1C)] text-white shadow-md font-semibold border border-transparent focus-visible:ring-offset-2 forced-colors:outline forced-colors:outline-2'
               : 'rounded-full bg-stone-100 dark:bg-stone-800 text-stone-700 dark:text-stone-200 font-semibold border border-transparent hover:bg-stone-200 dark:hover:bg-stone-700 hover:text-stone-900 dark:hover:text-white focus-visible:ring-offset-2'
-            : isActive
-              ? 'rounded-md bg-white dark:bg-gray-700 text-primary dark:text-white shadow-sm font-semibold border border-primary/50 underline decoration-2 underline-offset-4 forced-colors:outline forced-colors:outline-2'
-              : 'rounded-md text-gray-600 dark:text-gray-300 font-medium border border-transparent hover:text-gray-900 dark:hover:text-white';
+            : variant === 'underline'
+              ? cn(
+                layout === 'stretch' && 'flex-1',
+                'border-b-2 font-semibold focus-visible:ring-inset',
+                isActive
+                  ? 'border-primary text-primary bg-gray-50 dark:bg-gray-900/50 forced-colors:outline forced-colors:outline-2'
+                  : 'border-transparent text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700/50'
+              )
+              : variant === 'outline'
+                ? isActive
+                  ? 'rounded-lg border font-semibold bg-gray-900 text-white border-gray-900 dark:bg-gray-100 dark:text-gray-900 dark:border-gray-100 forced-colors:outline forced-colors:outline-2'
+                  : 'rounded-lg border font-semibold bg-white text-gray-700 border-gray-200 hover:bg-gray-50 dark:bg-gray-800 dark:text-gray-200 dark:border-gray-700 dark:hover:bg-gray-700'
+                : layout === 'stretch'
+                  ? isActive
+                    ? 'rounded-lg bg-white dark:bg-gray-800 font-semibold text-gray-900 dark:text-gray-100 shadow-sm forced-colors:outline forced-colors:outline-2'
+                    : 'rounded-lg font-medium text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-gray-100'
+                  : isActive
+                    ? 'rounded-md bg-white dark:bg-gray-700 text-primary dark:text-white shadow-sm font-semibold border border-primary/50 underline decoration-2 underline-offset-4 forced-colors:outline forced-colors:outline-2'
+                    : 'rounded-md text-gray-600 dark:text-gray-300 font-medium border border-transparent hover:text-gray-900 dark:hover:text-white';
 
         const badgeStyles = isActive
           ? variant === 'pills'
@@ -229,7 +276,7 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
           >
             {tab.icon !== undefined ? (
               tab.icon
-            ) : isActive ? (
+            ) : isActive && shouldShowDefaultActiveIcon ? (
               <Icon
                 name="Check"
                 className="h-3.5 w-3.5 shrink-0"

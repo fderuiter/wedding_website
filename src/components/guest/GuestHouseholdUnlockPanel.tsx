@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type KeyboardEvent,
   type ReactNode,
   type RefObject,
   type SubmitEvent,
@@ -13,6 +12,7 @@ import {
 import { Button } from '@/components/ui/Button';
 import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
+import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { GuestHelpTrigger } from '@/components/guest/GuestHelpModal';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
@@ -96,8 +96,6 @@ export function GuestHouseholdUnlockPanel({
   const internalCodeInputRef = useRef<HTMLInputElement | null>(null);
   const internalFullNameInputRef = useRef<HTMLInputElement | null>(null);
   const verifierInputRef = useRef<HTMLInputElement | null>(null);
-  const nameTabRef = useRef<HTMLButtonElement | null>(null);
-  const codeTabRef = useRef<HTMLButtonElement | null>(null);
 
   const resolvedCodeInputRef = codeInputRef ?? internalCodeInputRef;
   const resolvedFullNameInputRef = fullNameInputRef ?? internalFullNameInputRef;
@@ -136,26 +134,6 @@ export function GuestHouseholdUnlockPanel({
       }
     },
     [onClearAuthError]
-  );
-
-  const handleTabKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLButtonElement>, currentTab: 'name' | 'code') => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-        e.preventDefault();
-        const nextTab = currentTab === 'name' ? 'code' : 'name';
-        handleSelectLookupTab(nextTab);
-        (nextTab === 'name' ? nameTabRef : codeTabRef).current?.focus();
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        handleSelectLookupTab('name');
-        nameTabRef.current?.focus();
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        handleSelectLookupTab('code');
-        codeTabRef.current?.focus();
-      }
-    },
-    [handleSelectLookupTab]
   );
 
   const handleNameLookupSubmit = useCallback(
@@ -244,46 +222,27 @@ export function GuestHouseholdUnlockPanel({
       </div>
 
       {canUseNameLookup && (
-        <div
-          role="tablist"
+        <SegmentedTabs<'name' | 'code'>
           aria-label="Household lookup method"
-          className="grid grid-cols-2 rounded-xl bg-gray-100 dark:bg-zinc-900/70 p-1"
-        >
-          <button
-            ref={nameTabRef}
-            id="tab-find-by-name"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'name'}
-            aria-controls="panel-find-by-name"
-            onClick={() => handleSelectLookupTab('name')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'name')}
-            className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
-              activeTab === 'name'
-                ? 'bg-white dark:bg-zinc-800 font-semibold text-gray-900 dark:text-zinc-100 shadow-sm'
-                : 'font-medium text-gray-600 dark:text-zinc-300 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            Find by Name
-          </button>
-          <button
-            ref={codeTabRef}
-            id="tab-enter-code"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'code'}
-            aria-controls="panel-enter-code"
-            onClick={() => handleSelectLookupTab('code')}
-            onKeyDown={(e) => handleTabKeyDown(e, 'code')}
-            className={`rounded-lg py-2 text-sm transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
-              activeTab === 'code'
-                ? 'bg-white dark:bg-zinc-800 font-semibold text-gray-900 dark:text-zinc-100 shadow-sm'
-                : 'font-medium text-gray-600 dark:text-zinc-300 hover:text-gray-900 dark:hover:text-zinc-100'
-            }`}
-          >
-            Enter Invite Code
-          </button>
-        </div>
+          layout="stretch"
+          showActiveIcon={false}
+          value={activeTab}
+          onChange={handleSelectLookupTab}
+          tabs={[
+            {
+              value: 'name',
+              id: 'tab-find-by-name',
+              panelId: 'panel-find-by-name',
+              label: 'Find by Name',
+            },
+            {
+              value: 'code',
+              id: 'tab-enter-code',
+              panelId: 'panel-enter-code',
+              label: 'Enter Invite Code',
+            },
+          ]}
+        />
       )}
 
       {error && status === 'error' && (
