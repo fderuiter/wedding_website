@@ -12,7 +12,15 @@ interface StubGhState {
   has_issues: boolean;
   has_discussions: boolean;
   topics: string[];
+  usesCustomOpenGraphImage?: boolean;
+  openGraphImageUrl?: string;
+  failGraphql?: boolean;
 }
+
+const DEFAULT_CUSTOM_OG_IMAGE_URL =
+  'https://repository-images.githubusercontent.com/123456789/custom-social-preview';
+const DEFAULT_GITHUB_OG_IMAGE_URL =
+  'https://opengraph.githubassets.com/fb834c226b64af547dd9df747946856e1053a83567aac06d94c840bf1af2487e/fderuiter/wedding_website';
 
 function createFakeGhEnvironment(initialState: StubGhState) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-gh-meta-'));
@@ -21,7 +29,13 @@ function createFakeGhEnvironment(initialState: StubGhState) {
 
   const statePath = path.join(tempDir, 'state.json');
   const callsLogPath = path.join(tempDir, 'calls.log');
-  fs.writeFileSync(statePath, JSON.stringify(initialState, null, 2));
+  const hydratedState: Required<StubGhState> = {
+    usesCustomOpenGraphImage: true,
+    openGraphImageUrl: DEFAULT_CUSTOM_OG_IMAGE_URL,
+    failGraphql: false,
+    ...initialState,
+  };
+  fs.writeFileSync(statePath, JSON.stringify(hydratedState, null, 2));
   fs.writeFileSync(callsLogPath, '');
 
   const fakeGhPath = path.join(binDir, 'gh');
@@ -54,7 +68,7 @@ while [ "$#" -gt 0 ]; do
       METHOD="$2"
       shift 2
       ;;
-    -H)
+    -H|-f|-F)
       shift 2
       ;;
     --input)
@@ -68,10 +82,23 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ "$ENDPOINT" = "graphql" ] && [ "$METHOD" = "GET" ]; then
+  METHOD="POST"
+fi
+
 echo "\${METHOD} \${ENDPOINT}" >> "$CALLS_LOG"
 
+if [ "$METHOD" = "POST" ] && [ "$ENDPOINT" = "graphql" ]; then
+  if [ "$(jq -r '.failGraphql // false' "$STATE_FILE")" = "true" ]; then
+    echo "gh: GraphQL API request failed (simulated)" >&2
+    exit 1
+  fi
+  jq -c '{data: {repository: {usesCustomOpenGraphImage: .usesCustomOpenGraphImage, openGraphImageUrl: .openGraphImageUrl}}}' "$STATE_FILE"
+  exit 0
+fi
+
 if [ "$METHOD" = "GET" ] && [ "$ENDPOINT" = "repos/fderuiter/wedding_website" ]; then
-  cat "$STATE_FILE"
+  jq '{description, has_issues, has_discussions, topics}' "$STATE_FILE"
   exit 0
 fi
 
@@ -128,14 +155,17 @@ exit 3
   return { tempDir, run, readState, readCalls, cleanup };
 }
 
+interface RepoMetadataManifest {
+  description: string;
+  topics: string[];
+  has_issues: boolean;
+  has_discussions: boolean;
+  social_preview_path?: string;
+}
+
 describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () => {
   it('declares valid production metadata within GitHub and search-card limits', () => {
-    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
-      description: string;
-      topics: string[];
-      has_issues: boolean;
-      has_discussions: boolean;
-    };
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
 
     expect(manifest.description.length).toBeGreaterThan(0);
     expect(manifest.description.length).toBeLessThanOrEqual(160);
@@ -147,6 +177,11 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
     }
     expect(manifest.has_issues).toBe(true);
     expect(manifest.has_discussions).toBe(true);
+    expect(manifest.social_preview_path).toBe('docs/assets/social-preview.png');
+
+    const socialPreviewAbsPath = path.join(REPO_ROOT, manifest.social_preview_path ?? '');
+    expect(fs.existsSync(socialPreviewAbsPath)).toBe(true);
+    expect(fs.statSync(socialPreviewAbsPath).size).toBeLessThanOrEqual(1_048_576);
   });
 
   it('reports drift in --check mode without mutating GitHub, and exits 0 in --dry-run mode', () => {
@@ -155,6 +190,8 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       has_issues: false,
       has_discussions: false,
       topics: ['wedding-website'],
+      usesCustomOpenGraphImage: true,
+      openGraphImageUrl: DEFAULT_CUSTOM_OG_IMAGE_URL,
     });
 
     try {
@@ -164,7 +201,11 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(checkResult.stdout).toContain('Drift [has_issues]:');
       expect(checkResult.stdout).toContain('Drift [has_discussions]:');
       expect(checkResult.stdout).toContain('Drift [topics]:');
-      expect(env.readCalls()).toEqual(['GET repos/fderuiter/wedding_website']);
+      expect(checkResult.stdout).not.toContain('Drift [social_preview]:');
+      expect(env.readCalls()).toEqual([
+        'GET repos/fderuiter/wedding_website',
+        'POST graphql',
+      ]);
 
       const dryRunResult = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
       expect(dryRunResult.status).toBe(0);
@@ -173,7 +214,9 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(dryRunResult.stdout).toContain('PUT repos/fderuiter/wedding_website/topics');
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
+        'POST graphql',
         'GET repos/fderuiter/wedding_website',
+        'POST graphql',
       ]);
     } finally {
       env.cleanup();
@@ -186,6 +229,8 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       has_issues: false,
       has_discussions: false,
       topics: ['wedding-website'],
+      usesCustomOpenGraphImage: true,
+      openGraphImageUrl: DEFAULT_CUSTOM_OG_IMAGE_URL,
     });
 
     try {
@@ -194,12 +239,18 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(firstApply.stdout).toContain('Successfully synced GitHub repository metadata');
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
+        'POST graphql',
         'PATCH repos/fderuiter/wedding_website',
         'PUT repos/fderuiter/wedding_website/topics',
       ]);
 
-      const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as StubGhState;
-      expect(env.readState()).toEqual(manifest);
+      const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+      expect(env.readState()).toMatchObject({
+        description: manifest.description,
+        has_issues: manifest.has_issues,
+        has_discussions: manifest.has_discussions,
+        topics: manifest.topics,
+      });
 
       const checkAfterApply = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
       expect(checkAfterApply.status).toBe(0);
@@ -210,17 +261,145 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(secondApply.stdout).toContain('already in sync');
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
+        'POST graphql',
         'PATCH repos/fderuiter/wedding_website',
         'PUT repos/fderuiter/wedding_website/topics',
         'GET repos/fderuiter/wedding_website',
+        'POST graphql',
         'GET repos/fderuiter/wedding_website',
+        'POST graphql',
       ]);
     } finally {
       env.cleanup();
     }
   });
 
-  it('rejects invalid manifests before calling gh api', () => {
+  it('detects default og:image drift in --check and prints manual guidance without PATCH/PUT in --dry-run and apply', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      usesCustomOpenGraphImage: false,
+      openGraphImageUrl: DEFAULT_GITHUB_OG_IMAGE_URL,
+    });
+
+    try {
+      const checkResult = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(checkResult.status).toBe(1);
+      expect(checkResult.stdout).toContain('Drift [social_preview]:');
+      expect(checkResult.stdout).toContain('usesCustomOpenGraphImage: false');
+      expect(checkResult.stdout).toContain(DEFAULT_GITHUB_OG_IMAGE_URL);
+      expect(env.readCalls()).toEqual([
+        'GET repos/fderuiter/wedding_website',
+        'POST graphql',
+      ]);
+
+      const dryRunResult = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
+      expect(dryRunResult.status).toBe(0);
+      expect(dryRunResult.stdout).toContain('Drift [social_preview]:');
+      expect(dryRunResult.stdout).toContain('https://github.com/fderuiter/wedding_website/settings');
+      expect(dryRunResult.stdout).toContain('docs/assets/social-preview.png');
+      expect(dryRunResult.stdout).not.toContain('PATCH repos/');
+      expect(dryRunResult.stdout).not.toContain('PUT repos/');
+
+      const applyResult = env.run(['--repo', 'fderuiter/wedding_website']);
+      expect(applyResult.status).toBe(0);
+      expect(applyResult.stdout).toContain('Drift [social_preview]:');
+      expect(applyResult.stdout).toContain('https://github.com/fderuiter/wedding_website/settings');
+      expect(applyResult.stdout).toContain('docs/assets/social-preview.png');
+      expect(env.readCalls()).toEqual([
+        'GET repos/fderuiter/wedding_website',
+        'POST graphql',
+        'GET repos/fderuiter/wedding_website',
+        'POST graphql',
+        'GET repos/fderuiter/wedding_website',
+        'POST graphql',
+      ]);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('flags social preview drift when openGraphImageUrl still points to opengraph.githubassets.com', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      usesCustomOpenGraphImage: true,
+      openGraphImageUrl: DEFAULT_GITHUB_OG_IMAGE_URL,
+    });
+
+    try {
+      const checkResult = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(checkResult.status).toBe(1);
+      expect(checkResult.stdout).toContain('Drift [social_preview]:');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('skips social preview audit when social_preview_path is omitted from a custom manifest', () => {
+    const env = createFakeGhEnvironment({
+      description: 'Valid description',
+      has_issues: true,
+      has_discussions: true,
+      topics: ['wedding-website'],
+      usesCustomOpenGraphImage: false,
+      openGraphImageUrl: DEFAULT_GITHUB_OG_IMAGE_URL,
+    });
+
+    try {
+      const customManifestPath = path.join(env.tempDir, 'legacy-manifest.json');
+      fs.writeFileSync(
+        customManifestPath,
+        JSON.stringify({
+          description: 'Valid description',
+          topics: ['wedding-website'],
+          has_issues: true,
+          has_discussions: true,
+        })
+      );
+
+      const result = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--manifest',
+        customManifestPath,
+      ]);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('already in sync');
+      expect(env.readCalls()).toEqual(['GET repos/fderuiter/wedding_website']);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('exits non-zero with a clear error when gh api graphql fails', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      failGraphql: true,
+    });
+
+    try {
+      const result = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('gh api graphql');
+      expect(result.stdout).not.toContain('already in sync');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('rejects invalid manifests and invalid social_preview_path before calling gh api', () => {
     const env = createFakeGhEnvironment({
       description: 'Valid',
       has_issues: true,
@@ -240,9 +419,81 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         })
       );
 
-      const result = env.run(['--check', '--repo', 'fderuiter/wedding_website', '--manifest', badManifestPath]);
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain('lowercase hyphenated slugs');
+      const badTopicResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--manifest',
+        badManifestPath,
+      ]);
+      expect(badTopicResult.status).toBe(1);
+      expect(badTopicResult.stderr).toContain('lowercase hyphenated slugs');
+
+      const nonPngManifestPath = path.join(env.tempDir, 'non-png-manifest.json');
+      fs.writeFileSync(
+        nonPngManifestPath,
+        JSON.stringify({
+          description: 'Valid description',
+          topics: ['wedding-website'],
+          has_issues: true,
+          has_discussions: true,
+          social_preview_path: 'docs/assets/social-preview.svg',
+        })
+      );
+      const nonPngResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--manifest',
+        nonPngManifestPath,
+      ]);
+      expect(nonPngResult.status).toBe(1);
+      expect(nonPngResult.stderr).toContain('.png extension');
+
+      const missingFileManifestPath = path.join(env.tempDir, 'missing-preview-manifest.json');
+      fs.writeFileSync(
+        missingFileManifestPath,
+        JSON.stringify({
+          description: 'Valid description',
+          topics: ['wedding-website'],
+          has_issues: true,
+          has_discussions: true,
+          social_preview_path: 'docs/assets/does-not-exist.png',
+        })
+      );
+      const missingFileResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--manifest',
+        missingFileManifestPath,
+      ]);
+      expect(missingFileResult.status).toBe(1);
+      expect(missingFileResult.stderr).toContain('Social preview image not found');
+
+      const oversizedPngPath = path.join(env.tempDir, 'oversized.png');
+      fs.writeFileSync(oversizedPngPath, Buffer.alloc(1_048_577, 0));
+      const oversizedManifestPath = path.join(env.tempDir, 'oversized-manifest.json');
+      fs.writeFileSync(
+        oversizedManifestPath,
+        JSON.stringify({
+          description: 'Valid description',
+          topics: ['wedding-website'],
+          has_issues: true,
+          has_discussions: true,
+          social_preview_path: oversizedPngPath,
+        })
+      );
+      const oversizedResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--manifest',
+        oversizedManifestPath,
+      ]);
+      expect(oversizedResult.status).toBe(1);
+      expect(oversizedResult.stderr).toContain('1048576 bytes');
+
       expect(env.readCalls()).toEqual([]);
     } finally {
       env.cleanup();

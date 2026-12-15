@@ -120,6 +120,8 @@ VALIDATION_ERROR="$(jq -r '
     "Manifest \"has_issues\" must be a boolean."
   elif (.has_discussions | type) != "boolean" then
     "Manifest \"has_discussions\" must be a boolean."
+  elif has("social_preview_path") and ((.social_preview_path | type) != "string" or (.social_preview_path | length) == 0) then
+    "Manifest \"social_preview_path\" must be a non-empty string."
   else
     empty
   end
@@ -128,6 +130,31 @@ VALIDATION_ERROR="$(jq -r '
 if [ -n "$VALIDATION_ERROR" ]; then
   echo "Error: ${VALIDATION_ERROR}" >&2
   exit 1
+fi
+
+SOCIAL_PREVIEW_PATH="$(jq -r 'if has("social_preview_path") then .social_preview_path else empty end' "$MANIFEST_PATH")"
+if [ -n "$SOCIAL_PREVIEW_PATH" ]; then
+  if [[ "$SOCIAL_PREVIEW_PATH" != *.png ]]; then
+    echo "Error: Manifest \"social_preview_path\" must use a .png extension ('${SOCIAL_PREVIEW_PATH}')." >&2
+    exit 1
+  fi
+
+  if [[ "$SOCIAL_PREVIEW_PATH" = /* ]]; then
+    SOCIAL_PREVIEW_FILE="$SOCIAL_PREVIEW_PATH"
+  else
+    SOCIAL_PREVIEW_FILE="${REPO_ROOT}/${SOCIAL_PREVIEW_PATH}"
+  fi
+
+  if [ ! -f "$SOCIAL_PREVIEW_FILE" ]; then
+    echo "Error: Social preview image not found at '${SOCIAL_PREVIEW_FILE}' (from social_preview_path='${SOCIAL_PREVIEW_PATH}')." >&2
+    exit 1
+  fi
+
+  SOCIAL_PREVIEW_SIZE="$(wc -c < "$SOCIAL_PREVIEW_FILE" | tr -d '[:space:]')"
+  if [ "$SOCIAL_PREVIEW_SIZE" -gt 1048576 ]; then
+    echo "Error: Social preview image '${SOCIAL_PREVIEW_PATH}' exceeds GitHub limit of 1048576 bytes (${SOCIAL_PREVIEW_SIZE} bytes)." >&2
+    exit 1
+  fi
 fi
 
 if [ -z "$TARGET_REPO" ]; then
@@ -157,6 +184,7 @@ LIVE_TOPICS_SORTED="$(printf '%s' "$LIVE_JSON" | jq -c '(.topics // []) | sort')
 
 REPO_SETTINGS_DRIFT=0
 TOPICS_DRIFT=0
+SOCIAL_PREVIEW_DRIFT=0
 
 if [ "$LIVE_DESCRIPTION" != "$DESIRED_DESCRIPTION" ]; then
   REPO_SETTINGS_DRIFT=1
@@ -182,13 +210,47 @@ if [ "$LIVE_TOPICS_SORTED" != "$DESIRED_TOPICS_SORTED" ]; then
   echo "  desired: ${DESIRED_TOPICS_SORTED}"
 fi
 
-if [ "$REPO_SETTINGS_DRIFT" -eq 0 ] && [ "$TOPICS_DRIFT" -eq 0 ]; then
+if [ -n "$SOCIAL_PREVIEW_PATH" ]; then
+  REPO_OWNER="${TARGET_REPO%%/*}"
+  REPO_NAME="${TARGET_REPO#*/}"
+  GRAPHQL_QUERY='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { usesCustomOpenGraphImage openGraphImageUrl } }'
+
+  if ! GRAPHQL_JSON="$(gh api graphql \
+    -f "query=${GRAPHQL_QUERY}" \
+    -f "owner=${REPO_OWNER}" \
+    -f "name=${REPO_NAME}")"; then
+    echo "Error: Failed to query repository social preview metadata via 'gh api graphql' for ${TARGET_REPO}." >&2
+    exit 1
+  fi
+
+  if ! printf '%s' "$GRAPHQL_JSON" | jq -e '(.errors | not) and (.data.repository | type == "object") and (.data.repository.usesCustomOpenGraphImage | type == "boolean")' >/dev/null 2>&1; then
+    echo "Error: Unexpected GraphQL response while querying social preview metadata for ${TARGET_REPO}." >&2
+    exit 1
+  fi
+
+  LIVE_USES_CUSTOM_OG="$(printf '%s' "$GRAPHQL_JSON" | jq -r '.data.repository.usesCustomOpenGraphImage')"
+  LIVE_OG_IMAGE_URL="$(printf '%s' "$GRAPHQL_JSON" | jq -r '.data.repository.openGraphImageUrl // ""')"
+
+  if [ "$LIVE_USES_CUSTOM_OG" != "true" ] || [[ "$LIVE_OG_IMAGE_URL" == *"opengraph.githubassets.com"* ]]; then
+    SOCIAL_PREVIEW_DRIFT=1
+    echo "Drift [social_preview]:"
+    echo "  usesCustomOpenGraphImage: ${LIVE_USES_CUSTOM_OG}"
+    echo "  openGraphImageUrl:        ${LIVE_OG_IMAGE_URL}"
+    echo "  desired_asset:            ${SOCIAL_PREVIEW_PATH}"
+  fi
+fi
+
+if [ "$REPO_SETTINGS_DRIFT" -eq 0 ] && [ "$TOPICS_DRIFT" -eq 0 ] && [ "$SOCIAL_PREVIEW_DRIFT" -eq 0 ]; then
   echo "Repository metadata for ${TARGET_REPO} is already in sync with ${MANIFEST_PATH}."
   exit 0
 fi
 
 if [ "$MODE" = "check" ]; then
-  echo "Metadata drift detected for ${TARGET_REPO}. Run scripts/sync-github-metadata.sh locally to apply." >&2
+  if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
+    echo "Metadata drift detected for ${TARGET_REPO} (including social preview). Run scripts/sync-github-metadata.sh locally and upload ${SOCIAL_PREVIEW_PATH} at https://github.com/${TARGET_REPO}/settings." >&2
+  else
+    echo "Metadata drift detected for ${TARGET_REPO}. Run scripts/sync-github-metadata.sh locally to apply." >&2
+  fi
   exit 1
 fi
 
@@ -198,15 +260,27 @@ PATCH_PAYLOAD="$(jq -nc \
   --argjson has_discussions "$DESIRED_HAS_DISCUSSIONS" \
   '{description: $description, has_issues: $has_issues, has_discussions: $has_discussions}')"
 
+print_social_preview_manual_steps() {
+  echo "Manual action required for [social_preview] (GitHub has no public API to upload repository social preview images):"
+  echo "  Asset: ${SOCIAL_PREVIEW_PATH}"
+  echo "  Upload at: https://github.com/${TARGET_REPO}/settings"
+}
+
 if [ "$MODE" = "dry-run" ]; then
-  echo "[dry-run] Planned GitHub REST API calls for ${TARGET_REPO}:"
-  if [ "$REPO_SETTINGS_DRIFT" -eq 1 ]; then
-    echo "  PATCH repos/${TARGET_REPO}"
-    echo "  Payload: ${PATCH_PAYLOAD}"
+  if [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ]; then
+    echo "[dry-run] Planned GitHub REST API calls for ${TARGET_REPO}:"
+    if [ "$REPO_SETTINGS_DRIFT" -eq 1 ]; then
+      echo "  PATCH repos/${TARGET_REPO}"
+      echo "  Payload: ${PATCH_PAYLOAD}"
+    fi
+    if [ "$TOPICS_DRIFT" -eq 1 ]; then
+      echo "  PUT repos/${TARGET_REPO}/topics"
+      echo "  Payload: ${DESIRED_TOPICS_PAYLOAD}"
+    fi
   fi
-  if [ "$TOPICS_DRIFT" -eq 1 ]; then
-    echo "  PUT repos/${TARGET_REPO}/topics"
-    echo "  Payload: ${DESIRED_TOPICS_PAYLOAD}"
+  if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
+    echo "[dry-run] No REST API call will be sent for social preview."
+    print_social_preview_manual_steps
   fi
   exit 0
 fi
@@ -231,4 +305,10 @@ if [ "$TOPICS_DRIFT" -eq 1 ]; then
     --input - >/dev/null
 fi
 
-echo "Successfully synced GitHub repository metadata for ${TARGET_REPO}."
+if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
+  print_social_preview_manual_steps
+fi
+
+if [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ]; then
+  echo "Successfully synced GitHub repository metadata for ${TARGET_REPO}."
+fi

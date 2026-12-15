@@ -28,6 +28,8 @@ on:
       - '.markdownlint-cli2.jsonc'
       - '.github/workflows/readme-maintenance.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '0 9 * * 1'
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('readme-maintenance-{0}', github.ref) || format('readme-maintenance-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}
@@ -35,6 +37,7 @@ concurrency:
 
 jobs:
   readme-checks:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -72,6 +75,24 @@ jobs:
         with:
           args: '--verbose --no-progress --include-fragments --accept 200,204,429 README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md'
           fail: true
+
+  check-repo-metadata:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit live GitHub repository metadata and social preview
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
+        run: ./scripts/sync-github-metadata.sh --check --repo "${TARGET_REPO}"
 
   refresh-visual-assets:
     if: github.event_name == 'workflow_dispatch'
