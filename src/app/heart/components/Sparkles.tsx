@@ -100,7 +100,7 @@ export function Sparkles({
 
   return (
     <Points
-      key={clampedCount}
+      key={`${clampedCount}-${particleStyle}`}
       ref={pointsRef}
       positions={positions}
       stride={3}

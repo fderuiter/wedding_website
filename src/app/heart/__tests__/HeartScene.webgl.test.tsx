@@ -270,6 +270,116 @@ describe('Keyed WebGL Remounts & Deterministic Disposal', () => {
       expect(pointsInstances[2].material.dispose).toHaveBeenCalledTimes(1);
       expect(pointsMountIds).toEqual([1, 2, 3]);
     });
+
+    it('remounts <Points> on same-count desktop particleStyle switch (180 rising-embers to falling-petals) without disposing active GPU buffers', () => {
+      const { rerender, unmount } = render(
+        <Sparkles count={180} particleStyle="rising-embers" />,
+      );
+
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '1');
+      expect(screen.getByTestId('points')).toHaveAttribute('data-positions-length', String(180 * 3));
+      expect(pointsInstances).toHaveLength(1);
+      expect(pointsInstances[0].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[0].material.dispose).not.toHaveBeenCalled();
+
+      // Desktop backdrop switch champagne-mist (180 rising-embers) -> midnight-petals (180 falling-petals)
+      rerender(<Sparkles count={180} particleStyle="falling-petals" />);
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '2');
+      expect(screen.getByTestId('points')).toHaveAttribute('data-positions-length', String(180 * 3));
+      expect(pointsInstances).toHaveLength(2);
+      expect(pointsInstances[0].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[0].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[1].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[1].material.dispose).not.toHaveBeenCalled();
+
+      unmount();
+      expect(pointsInstances[1].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[1].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsMountIds).toEqual([1, 2]);
+    });
+
+    it('remounts <Points> on same-count medium-tier particleStyle switches (80 particles) while keeping <Points> mounted for non-key prop updates', () => {
+      const { rerender, unmount } = render(
+        <Sparkles count={80} particleStyle="sparkles" color="#D4AF37" size={0.1} isPaused={false} />,
+      );
+
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '1');
+      expect(screen.getByTestId('points')).toHaveAttribute('data-positions-length', String(80 * 3));
+      expect(pointsInstances).toHaveLength(1);
+      expect(pointsInstances[0].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[0].material.dispose).not.toHaveBeenCalled();
+
+      // Updating non-key props keeps the current Points instance mounted without disposing buffers
+      rerender(
+        <Sparkles count={80} particleStyle="sparkles" color="#fde68a" size={0.14} isPaused={true} />,
+      );
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '1');
+      expect(pointsInstances).toHaveLength(1);
+      expect(pointsInstances[0].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[0].material.dispose).not.toHaveBeenCalled();
+
+      // Medium-tier backdrop switch at 80 particles: sparkles -> falling-petals
+      rerender(
+        <Sparkles count={80} particleStyle="falling-petals" color="#fbcfe8" size={0.13} isPaused={false} />,
+      );
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '2');
+      expect(screen.getByTestId('points')).toHaveAttribute('data-positions-length', String(80 * 3));
+      expect(pointsInstances).toHaveLength(2);
+      expect(pointsInstances[0].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[0].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[1].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[1].material.dispose).not.toHaveBeenCalled();
+
+      // Medium-tier backdrop switch at 80 particles: falling-petals -> rising-embers
+      rerender(
+        <Sparkles count={80} particleStyle="rising-embers" color="#fde68a" size={0.11} isPaused={false} />,
+      );
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '3');
+      expect(screen.getByTestId('points')).toHaveAttribute('data-positions-length', String(80 * 3));
+      expect(pointsInstances).toHaveLength(3);
+      expect(pointsInstances[1].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[1].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[2].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[2].material.dispose).not.toHaveBeenCalled();
+
+      unmount();
+      expect(pointsInstances[2].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[2].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsMountIds).toEqual([1, 2, 3]);
+    });
+
+    it('unmounts and disposes <Points> when particleStyle toggles to none and remounts cleanly when restored', () => {
+      const { rerender, unmount } = render(
+        <Sparkles count={180} particleStyle="rising-embers" />,
+      );
+
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '1');
+      expect(pointsInstances).toHaveLength(1);
+      expect(pointsInstances[0].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[0].material.dispose).not.toHaveBeenCalled();
+
+      // Toggling particleStyle to none unmounts Points and disposes prior GPU resources
+      rerender(<Sparkles count={180} particleStyle="none" />);
+      expect(screen.queryByTestId('points')).not.toBeInTheDocument();
+      expect(pointsInstances).toHaveLength(1);
+      expect(pointsInstances[0].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[0].material.dispose).toHaveBeenCalledTimes(1);
+
+      // Restoring an active particleStyle mounts a fresh Points instance with intact GPU buffers
+      rerender(<Sparkles count={180} particleStyle="rising-embers" />);
+      expect(screen.getByTestId('points')).toHaveAttribute('data-mount-id', '2');
+      expect(screen.getByTestId('points')).toHaveAttribute('data-positions-length', String(180 * 3));
+      expect(pointsInstances).toHaveLength(2);
+      expect(pointsInstances[0].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[0].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[1].geometry.dispose).not.toHaveBeenCalled();
+      expect(pointsInstances[1].material.dispose).not.toHaveBeenCalled();
+
+      unmount();
+      expect(pointsInstances[1].geometry.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsInstances[1].material.dispose).toHaveBeenCalledTimes(1);
+      expect(pointsMountIds).toEqual([1, 2]);
+    });
   });
 
   describe('useHeart3DResources no-op rebuild avoidance', () => {
