@@ -20,6 +20,7 @@ import {
 } from '@/features/registry';
 import { SubEventService } from '@/features/sub-events';
 import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 
 interface HouseholdMemberDelegate {
   findMany?: (args: {
@@ -615,6 +616,38 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
             }
           }
         }
+      }
+
+      if (
+        didMemberNamesChange ||
+        'guestName' in updateData ||
+        'plusOneFirstName' in updateData ||
+        'plusOneLastName' in updateData
+      ) {
+        const nextGuestName =
+          typeof updateData.guestName === 'string'
+            ? updateData.guestName
+            : existing.guestName;
+        const nextPlusOneFirstName =
+          'plusOneFirstName' in updateData
+            ? ((updateData.plusOneFirstName as string | null) ?? null)
+            : (existing.plusOneFirstName ?? null);
+        const nextPlusOneLastName =
+          'plusOneLastName' in updateData
+            ? ((updateData.plusOneLastName as string | null) ?? null)
+            : (existing.plusOneLastName ?? null);
+        const membersForKeys =
+          resolvedMembers && resolvedMembers.length > 0
+            ? resolvedMembers
+            : 'members' in existing && Array.isArray(existing.members)
+              ? existing.members
+              : null;
+        updateData.searchNameKeys = computeGuestSearchNameKeys({
+          guestName: nextGuestName,
+          plusOneFirstName: nextPlusOneFirstName,
+          plusOneLastName: nextPlusOneLastName,
+          members: membersForKeys,
+        });
       }
 
       const updatedInvite = await tx.invitationCode.update({

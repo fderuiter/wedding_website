@@ -4,15 +4,12 @@ import {
   ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
   ELIGIBLE_GUEST_INVITATION_WHERE,
   buildGuestNameSearchWhere,
-  findFallbackGuestSearchCandidates,
 } from '@/core/auth/guestSearch.server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import {
   claimRecoveryCooldown,
   clearClaimedRecoveryCooldown,
-  extractSignificantRecoveryNameSearchGroups,
-  findMatchingInvitationsByName,
   findUnambiguousRecoverableInvitation,
   isEmailProviderActive,
   isHouseholdOnRecoveryCooldown,
@@ -518,10 +515,7 @@ export class BroadcastService {
   }
 
   private static buildGuestRecoveryCandidateWhere(
-    parsedIdentifier: ParsedRecoveryIdentifier,
-    extractNameGroups: (
-      parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>
-    ) => string[][]
+    parsedIdentifier: ParsedRecoveryIdentifier
   ): Prisma.InvitationCodeWhereInput {
     if (parsedIdentifier.kind === 'email') {
       const targetEmail = parsedIdentifier.email;
@@ -557,7 +551,7 @@ export class BroadcastService {
       };
     }
 
-    return buildGuestNameSearchWhere(parsedIdentifier, extractNameGroups);
+    return buildGuestNameSearchWhere(parsedIdentifier);
   }
 
   /**
@@ -602,29 +596,12 @@ export class BroadcastService {
     };
 
     const candidates = await prisma.invitationCode.findMany({
-      where: this.buildGuestRecoveryCandidateWhere(
-        params.parsedIdentifier,
-        extractSignificantRecoveryNameSearchGroups
-      ),
+      where: this.buildGuestRecoveryCandidateWhere(params.parsedIdentifier),
       select: recoverySelect,
+      take: 50,
     });
 
-    let matched = findUnambiguousRecoverableInvitation(candidates, params.parsedIdentifier);
-    if (
-      !matched &&
-      params.parsedIdentifier.kind === 'name' &&
-      findMatchingInvitationsByName(candidates, params.parsedIdentifier).length === 0
-    ) {
-      const fallbackCandidates = await findFallbackGuestSearchCandidates({
-        select: recoverySelect,
-      });
-      if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) {
-        matched = findUnambiguousRecoverableInvitation(
-          fallbackCandidates,
-          params.parsedIdentifier
-        );
-      }
-    }
+    const matched = findUnambiguousRecoverableInvitation(candidates, params.parsedIdentifier);
     if (!matched) {
       return { dispatched: false };
     }

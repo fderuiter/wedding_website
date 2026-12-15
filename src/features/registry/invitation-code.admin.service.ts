@@ -18,6 +18,7 @@ import {
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { Prisma } from '@prisma/client';
 import {
   OPEN_PLUS_ONE_PLACEHOLDER,
@@ -534,6 +535,12 @@ export async function projectHouseholdScalarsInTx(
     plusOneAllocations: projected.plusOneAllocations,
     plusOneFirstName: projected.plusOneFirstName,
     plusOneLastName: projected.plusOneLastName,
+    searchNameKeys: computeGuestSearchNameKeys({
+      guestName: projected.guestName,
+      plusOneFirstName: projected.plusOneFirstName,
+      plusOneLastName: projected.plusOneLastName,
+      members,
+    }),
     seatNumber: hasTable ? projected.seatNumber : null,
     plusOneSeatNumbers: hasTable ? projected.plusOneSeatNumbers : [],
   };
@@ -568,6 +575,7 @@ interface BatchScalarProjectionUpdateRow {
   plusOneAllocations: number;
   plusOneFirstName: string | null;
   plusOneLastName: string | null;
+  searchNameKeys: string[];
   seatNumber: number | null;
   plusOneSeatNumbers: number[];
   hasExtraFields: boolean;
@@ -620,6 +628,13 @@ async function projectHouseholdScalarsBatchInTx(
       }
     }
 
+    const searchNameKeys = computeGuestSearchNameKeys({
+      guestName: projected.guestName,
+      plusOneFirstName: projected.plusOneFirstName,
+      plusOneLastName: projected.plusOneLastName,
+      members,
+    });
+
     const scalars: Record<string, unknown> = {
       guestName: projected.guestName,
       email: projected.email,
@@ -627,6 +642,7 @@ async function projectHouseholdScalarsBatchInTx(
       plusOneAllocations: projected.plusOneAllocations,
       plusOneFirstName: projected.plusOneFirstName,
       plusOneLastName: projected.plusOneLastName,
+      searchNameKeys,
       seatNumber,
       plusOneSeatNumbers,
       ...(hasExtraFields ? { extraFields } : {}),
@@ -641,6 +657,7 @@ async function projectHouseholdScalarsBatchInTx(
       plusOneAllocations: projected.plusOneAllocations,
       plusOneFirstName: projected.plusOneFirstName,
       plusOneLastName: projected.plusOneLastName,
+      searchNameKeys,
       seatNumber,
       plusOneSeatNumbers,
       hasExtraFields,
@@ -664,6 +681,7 @@ async function projectHouseholdScalarsBatchInTx(
           ${u.plusOneAllocations}::integer,
           ${u.plusOneFirstName}::text,
           ${u.plusOneLastName}::text,
+          ${u.searchNameKeys}::text[],
           ${u.seatNumber}::integer,
           ${u.plusOneSeatNumbers}::integer[],
           ${u.hasExtraFields && u.extraFields !== null ? JSON.stringify(u.extraFields) : null}::jsonb,
@@ -680,6 +698,7 @@ async function projectHouseholdScalarsBatchInTx(
           "plusOneAllocations" = v."plusOneAllocations",
           "plusOneFirstName" = v."plusOneFirstName",
           "plusOneLastName" = v."plusOneLastName",
+          "searchNameKeys" = v."searchNameKeys",
           "seatNumber" = v."seatNumber",
           "plusOneSeatNumbers" = v."plusOneSeatNumbers",
           "extraFields" = CASE WHEN v."has_extraFields" THEN v."extraFields" ELSE t."extraFields" END,
@@ -692,6 +711,7 @@ async function projectHouseholdScalarsBatchInTx(
           "plusOneAllocations",
           "plusOneFirstName",
           "plusOneLastName",
+          "searchNameKeys",
           "seatNumber",
           "plusOneSeatNumbers",
           "extraFields",
@@ -1716,6 +1736,19 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
       }
 
       const processedData = await this.preSave(dataWithoutMembers, txRepo.client, author);
+      processedData.searchNameKeys = computeGuestSearchNameKeys({
+        guestName:
+          typeof processedData.guestName === 'string' ? processedData.guestName : '',
+        plusOneFirstName:
+          typeof processedData.plusOneFirstName === 'string'
+            ? processedData.plusOneFirstName
+            : null,
+        plusOneLastName:
+          typeof processedData.plusOneLastName === 'string'
+            ? processedData.plusOneLastName
+            : null,
+        members: normalizedMembers && normalizedMembers.length > 0 ? normalizedMembers : null,
+      });
       const record = await txRepo.create(processedData);
 
       if (typeof txRepo.client?.householdMember?.createMany === 'function' && record?.id) {
@@ -2341,6 +2374,18 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             householdName: normalized.householdName,
             partyGroup: normalized.partyGroup,
             partyTags: normalized.partyTags,
+            searchNameKeys: computeGuestSearchNameKeys({
+              guestName: desiredForCreate[0]?.fullName || guestName,
+              plusOneFirstName:
+                normalized.members && normalized.members.length > 0
+                  ? (firstNamedComp?.firstName ?? null)
+                  : normalized.plusOneFirstName,
+              plusOneLastName:
+                normalized.members && normalized.members.length > 0
+                  ? (firstNamedComp?.lastName ?? null)
+                  : normalized.plusOneLastName,
+              members: desiredForCreate,
+            }),
             extraFields: (normalized.extraFields as Prisma.InputJsonValue | null) ?? undefined,
             used: false,
           };
@@ -4613,10 +4658,18 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           )
           : merged.extraFields;
 
+      const resolvedMergedGuestName = projectedFromSurviving?.guestName ?? merged.guestName;
+      const resolvedMergedPlusOneFirstName = projectedFromSurviving
+        ? projectedFromSurviving.plusOneFirstName
+        : merged.plusOneFirstName;
+      const resolvedMergedPlusOneLastName = projectedFromSurviving
+        ? projectedFromSurviving.plusOneLastName
+        : merged.plusOneLastName;
+
       let updatedPrimary = await tx.invitationCode.update({
         where: { id: cleanPrimaryId },
         data: {
-          guestName: projectedFromSurviving?.guestName ?? merged.guestName,
+          guestName: resolvedMergedGuestName,
           email: resolvedEmail,
           addressLine1: merged.addressLine1,
           addressLine2: merged.addressLine2,
@@ -4629,15 +4682,17 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             projectedFromSurviving?.dietaryNotes,
           ]),
           plusOneAllocations: resolvedMergedPlusOnes,
-          plusOneFirstName: projectedFromSurviving
-            ? projectedFromSurviving.plusOneFirstName
-            : merged.plusOneFirstName,
-          plusOneLastName: projectedFromSurviving
-            ? projectedFromSurviving.plusOneLastName
-            : merged.plusOneLastName,
+          plusOneFirstName: resolvedMergedPlusOneFirstName,
+          plusOneLastName: resolvedMergedPlusOneLastName,
           householdName: merged.householdName,
           partyGroup: merged.partyGroup,
           partyTags: merged.partyTags,
+          searchNameKeys: computeGuestSearchNameKeys({
+            guestName: resolvedMergedGuestName,
+            plusOneFirstName: resolvedMergedPlusOneFirstName,
+            plusOneLastName: resolvedMergedPlusOneLastName,
+            members: hasRelationalMembers ? survivingMembers : null,
+          }),
           extraFields:
             prunedExtraFields === null
               ? Prisma.DbNull

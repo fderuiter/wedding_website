@@ -17,6 +17,7 @@ import {
   type RsvpCutoffEvaluation,
 } from '@/utils/rsvpDeadline';
 import { OPEN_PLUS_ONE_PLACEHOLDER, pruneRsvpDraftForMembers } from '@/utils/rsvpPrompts';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { isPrivateContentNode } from '@/features/content';
 import {
   getAttendanceStatus,
@@ -2794,6 +2795,17 @@ export class SubEventService {
           eventRsvps,
         };
 
+        const nextGuestName =
+          options?.partyMembers && primaryMember?.fullName
+            ? primaryMember.fullName
+            : invite.guestName;
+        const nextSearchNameKeys = computeGuestSearchNameKeys({
+          guestName: nextGuestName,
+          plusOneFirstName: nextFirstName,
+          plusOneLastName: nextLastName,
+          members: householdMembers,
+        });
+
         await tx.invitationCode.update({
           where: { id: invite.id },
           data: {
@@ -2807,6 +2819,7 @@ export class SubEventService {
             usedAt: nextUsedAt,
             plusOneFirstName: nextFirstName,
             plusOneLastName: nextLastName,
+            searchNameKeys: nextSearchNameKeys,
             dietaryNotes: nextDietaryNotes,
             extraFields: nextExtraFields,
           },
@@ -6506,6 +6519,7 @@ export class SubEventService {
     plusOneAllocations: number | null;
     plusOneFirstName: string | null;
     plusOneLastName: string | null;
+    searchNameKeys: string[];
     dietaryNotes: string | null;
     extraFields: Record<string, unknown>;
   } {
@@ -6535,11 +6549,18 @@ export class SubEventService {
         : cleanedExtraBase;
 
       if (options.clearedAll || !options.overallAttendanceStatus) {
+        const clearedSearchNameKeys = computeGuestSearchNameKeys({
+          guestName: invite.guestName,
+          plusOneFirstName: null,
+          plusOneLastName: null,
+          members: emptyBranchMembers,
+        });
         const prismaData = {
           used: false,
           usedAt: null,
           plusOneFirstName: null,
           plusOneLastName: null,
+          searchNameKeys: clearedSearchNameKeys,
           extraFields: cleanedExtra,
         };
         return {
@@ -6551,6 +6572,7 @@ export class SubEventService {
           plusOneAllocations: invite.plusOneAllocations ?? null,
           plusOneFirstName: null,
           plusOneLastName: null,
+          searchNameKeys: clearedSearchNameKeys,
           dietaryNotes: invite.dietaryNotes ?? null,
           extraFields: cleanedExtra,
         };
@@ -6583,12 +6605,19 @@ export class SubEventService {
         plusOneCount: directPlusOnes,
         plusOneNames: directNames,
       };
+      const directSearchNameKeys = computeGuestSearchNameKeys({
+        guestName: invite.guestName,
+        plusOneFirstName: nextFirst,
+        plusOneLastName: nextLast,
+        members: emptyBranchMembers,
+      });
       const prismaData = {
         used: isResponded,
         usedAt: nextUsedAt,
         plusOneAllocations: nextPlusOneAllocations,
         plusOneFirstName: nextFirst,
         plusOneLastName: nextLast,
+        searchNameKeys: directSearchNameKeys,
         extraFields: nextExtraFields,
       };
       return {
@@ -6600,6 +6629,7 @@ export class SubEventService {
         plusOneAllocations: nextPlusOneAllocations,
         plusOneFirstName: nextFirst,
         plusOneLastName: nextLast,
+        searchNameKeys: directSearchNameKeys,
         dietaryNotes: invite.dietaryNotes ?? null,
         extraFields: nextExtraFields,
       };
@@ -6898,12 +6928,19 @@ export class SubEventService {
       customAnswersSummary,
       eventRsvps,
     };
+    const nextSearchNameKeys = computeGuestSearchNameKeys({
+      guestName: invite.guestName,
+      plusOneFirstName: nextFirstName,
+      plusOneLastName: nextLastName,
+      members: inviteMembers,
+    });
     const prismaData = {
       used: hasResponded,
       usedAt: nextUsedAt,
       plusOneAllocations: nextPlusOneAllocations,
       plusOneFirstName: nextFirstName,
       plusOneLastName: nextLastName,
+      searchNameKeys: nextSearchNameKeys,
       dietaryNotes: nextDietaryNotes,
       extraFields: nextExtraFields,
     };
@@ -6917,6 +6954,7 @@ export class SubEventService {
       plusOneAllocations: nextPlusOneAllocations,
       plusOneFirstName: nextFirstName,
       plusOneLastName: nextLastName,
+      searchNameKeys: nextSearchNameKeys,
       dietaryNotes: nextDietaryNotes,
       extraFields: nextExtraFields,
     };
@@ -6952,6 +6990,7 @@ export class SubEventService {
             ${u.plusOneAllocations}::integer,
             ${u.plusOneFirstName}::text,
             ${u.plusOneLastName}::text,
+            ${u.searchNameKeys}::text[],
             ${u.dietaryNotes}::text,
             ${extraFieldsJson}::jsonb
           )`;
@@ -6969,6 +7008,7 @@ export class SubEventService {
             "plusOneAllocations" = v."plusOneAllocations",
             "plusOneFirstName" = v."plusOneFirstName",
             "plusOneLastName" = v."plusOneLastName",
+            "searchNameKeys" = v."searchNameKeys",
             "dietaryNotes" = v."dietaryNotes",
             "extraFields" = v."extraFields",
             "updatedAt" = (${updatedAtIso}::timestamptz AT TIME ZONE 'UTC')
@@ -6979,6 +7019,7 @@ export class SubEventService {
             "plusOneAllocations",
             "plusOneFirstName",
             "plusOneLastName",
+            "searchNameKeys",
             "dietaryNotes",
             "extraFields"
           )

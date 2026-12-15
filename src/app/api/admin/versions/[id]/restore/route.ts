@@ -26,6 +26,7 @@ import {
   stripAppConfigSecrets,
 } from '@/lib/backupPersistence';
 import { parseScene3dConfigWithLegacyMigration } from '@/lib/scene3d';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
@@ -941,6 +942,19 @@ export const POST = withApiMiddleware(
           throw new ApiError(400, 'Invalid InvitationCode snapshot data');
         }
 
+        const snapshotMembersForKeys = Array.isArray(snapshotData.members)
+          ? snapshotData.members
+            .filter(
+              (m): m is Record<string, unknown> => Boolean(m && typeof m === 'object')
+            )
+            .map((m) => ({
+              fullName: typeof m.fullName === 'string' ? m.fullName : null,
+              firstName: typeof m.firstName === 'string' ? m.firstName : null,
+              lastName: typeof m.lastName === 'string' ? m.lastName : null,
+              role: typeof m.role === 'string' ? m.role : 'PRIMARY',
+            }))
+          : null;
+
         const data: Prisma.InvitationCodeUncheckedCreateInput = {
           id: version.entityId,
           code: snapshotData.code,
@@ -964,6 +978,12 @@ export const POST = withApiMiddleware(
           partyTags: Array.isArray(snapshotData.partyTags)
             ? snapshotData.partyTags
             : [],
+          searchNameKeys: computeGuestSearchNameKeys({
+            guestName: snapshotData.guestName ?? '',
+            plusOneFirstName: snapshotData.plusOneFirstName ?? null,
+            plusOneLastName: snapshotData.plusOneLastName ?? null,
+            members: snapshotMembersForKeys,
+          }),
           extraFields:
             snapshotData.extraFields === null ||
             snapshotData.extraFields === undefined

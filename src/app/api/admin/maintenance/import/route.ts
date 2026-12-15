@@ -25,6 +25,7 @@ import {
 } from '@/lib/backupPersistence';
 import { resolveModuleConfig } from '@/lib/modules';
 import { deriveHouseholdMembersFromInvitation } from '@/features/registry';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { generateSecureUUID } from '@/utils/uuid';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
@@ -274,6 +275,16 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   membersByInvitationId.forEach((list) =>
     list.sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)),
   );
+
+  for (const inv of normalizedInvitationCodes) {
+    const inviteMembers = inv.id ? (membersByInvitationId.get(inv.id) ?? []) : [];
+    inv.searchNameKeys = computeGuestSearchNameKeys({
+      guestName: inv.guestName,
+      plusOneFirstName: inv.plusOneFirstName ?? null,
+      plusOneLastName: inv.plusOneLastName ?? null,
+      members: inviteMembers,
+    });
+  }
 
   const normalizedSubEventMemberRsvps: Prisma.SubEventMemberRsvpCreateManyInput[] =
     data.subEventMemberRsvp !== undefined
