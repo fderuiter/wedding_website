@@ -8,7 +8,11 @@ import { useTheme } from '../../../components/ThemeProvider';
 import type { Scene3DAnimationId } from '@/lib/theme/scene3d';
 import { ANIMATION_REGISTRY } from '../registry';
 
+const MAX_FRAME_DELTA = 0.1;
+const REFERENCE_FPS = 60;
+
 const tempQuaternion = new THREE.Quaternion();
+const tempDeltaQuaternion = new THREE.Quaternion();
 const tempEuler = new THREE.Euler();
 const tempVector = new THREE.Vector3();
 
@@ -139,8 +143,10 @@ export function useHeartPhysics({
     }
   }, [isBroken, reduceMotion, mainRbRef, leftRbRef, rightRbRef, physics]);
 
-  useFrame((state) => {
+  useFrame((state, delta) => {
     const t = state.clock.getElapsedTime();
+    const clampedDelta = Number.isFinite(delta) ? Math.min(Math.max(delta, 0), MAX_FRAME_DELTA) : 0;
+    const frameScale = clampedDelta * REFERENCE_FPS;
     const animPreset = ANIMATION_REGISTRY[animationPreset] ?? ANIMATION_REGISTRY['classic-spin'];
     const motion =
       !reduceMotion && !isPaused
@@ -167,6 +173,7 @@ export function useHeartPhysics({
       if (!interacted) {
         if (
           motion &&
+          frameScale > 0 &&
           (motion.deltaEulerX !== 0 || motion.deltaEulerY !== 0 || motion.deltaEulerZ !== 0)
         ) {
           const rotation = mainRbRef.current.rotation();
@@ -178,14 +185,24 @@ export function useHeartPhysics({
             tempQuaternion.z = rotation.z;
             tempQuaternion.w = rotation.w;
           }
-          if (typeof tempEuler.setFromQuaternion === 'function') {
-            tempEuler.setFromQuaternion(tempQuaternion);
+          const scaledDeltaX = motion.deltaEulerX * frameScale;
+          const scaledDeltaY = motion.deltaEulerY * frameScale;
+          const scaledDeltaZ = motion.deltaEulerZ * frameScale;
+          if (typeof tempEuler.set === 'function') {
+            tempEuler.set(scaledDeltaX, scaledDeltaY, scaledDeltaZ);
+          } else {
+            tempEuler.x = scaledDeltaX;
+            tempEuler.y = scaledDeltaY;
+            tempEuler.z = scaledDeltaZ;
           }
-          tempEuler.x += motion.deltaEulerX;
-          tempEuler.y += motion.deltaEulerY;
-          tempEuler.z += motion.deltaEulerZ;
-          if (typeof tempQuaternion.setFromEuler === 'function') {
-            tempQuaternion.setFromEuler(tempEuler);
+          if (typeof tempDeltaQuaternion.setFromEuler === 'function') {
+            tempDeltaQuaternion.setFromEuler(tempEuler);
+          }
+          if (typeof tempQuaternion.premultiply === 'function') {
+            tempQuaternion.premultiply(tempDeltaQuaternion);
+          }
+          if (typeof tempQuaternion.normalize === 'function') {
+            tempQuaternion.normalize();
           }
           mainRbRef.current.setRotation(tempQuaternion, true);
         }
