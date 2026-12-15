@@ -20,88 +20,84 @@ function hasImageBindingInput(data: any): boolean {
   );
 }
 
-async function mapAttractionData(
+async function resolveAttractionCoordinates(
   data: any,
-  client?: any,
-  author?: string,
   existing?: Partial<AttractionDTO> | null,
 ): Promise<any> {
-  const mapped = await handleMediaFields(data, 'imageId', 'imageUrl', 'imageAlt', 'imageDecorative', client, author);
+  if (!data || typeof data !== 'object') {
+    return data;
+  }
 
-  if (mapped && typeof mapped === 'object') {
-    const effectiveLat = mapped.latitude !== undefined ? mapped.latitude : existing?.latitude;
-    const effectiveLng = mapped.longitude !== undefined ? mapped.longitude : existing?.longitude;
-    const incomingHasValidCoords = hasValidCoordinates(effectiveLat, effectiveLng);
+  const effectiveLat = data.latitude !== undefined ? data.latitude : existing?.latitude;
+  const effectiveLng = data.longitude !== undefined ? data.longitude : existing?.longitude;
+  const incomingHasValidCoords = hasValidCoordinates(effectiveLat, effectiveLng);
 
-    const nameChanged = Boolean(
-      existing &&
-        typeof mapped.name === 'string' &&
-        mapped.name.trim() !== (existing.name ?? '').trim(),
-    );
-    const directionsChanged = Boolean(
-      existing &&
-        typeof mapped.directions === 'string' &&
-        mapped.directions.trim() !== (existing.directions ?? '').trim(),
-    );
-    const addressChanged = nameChanged || directionsChanged;
-    const coordsExplicitlyChanged = Boolean(
-      existing &&
-        incomingHasValidCoords &&
-        mapped.latitude !== undefined &&
-        mapped.longitude !== undefined &&
-        (mapped.latitude !== existing.latitude || mapped.longitude !== existing.longitude),
-    );
+  const nameChanged = Boolean(
+    existing &&
+      typeof data.name === 'string' &&
+      data.name.trim() !== (existing.name ?? '').trim(),
+  );
+  const directionsChanged = Boolean(
+    existing &&
+      typeof data.directions === 'string' &&
+      data.directions.trim() !== (existing.directions ?? '').trim(),
+  );
+  const addressChanged = nameChanged || directionsChanged;
+  const coordsExplicitlyChanged = Boolean(
+    existing &&
+      incomingHasValidCoords &&
+      data.latitude !== undefined &&
+      data.longitude !== undefined &&
+      (data.latitude !== existing.latitude || data.longitude !== existing.longitude),
+  );
 
-    const shouldGeocode =
-      (mapped.latitude !== undefined &&
-        mapped.longitude !== undefined &&
-        !incomingHasValidCoords) ||
-      (addressChanged && !coordsExplicitlyChanged);
+  const shouldGeocode =
+    (data.latitude !== undefined &&
+      data.longitude !== undefined &&
+      !incomingHasValidCoords) ||
+    (addressChanged && !coordsExplicitlyChanged);
 
-    if (shouldGeocode) {
-      const effectiveName = typeof mapped.name === 'string' ? mapped.name : (existing?.name ?? '');
-      const rawDirections =
-        typeof mapped.directions === 'string'
-          ? mapped.directions.trim()
-          : typeof existing?.directions === 'string'
-            ? existing.directions.trim()
-            : '';
-      const isDirectionsText =
-        isNonPlaceholderVenueText(rawDirections) &&
-        !rawDirections.startsWith('http://') &&
-        !rawDirections.startsWith('https://') &&
-        !rawDirections.startsWith('//') &&
-        !rawDirections.startsWith('/');
+  if (!shouldGeocode) {
+    return { ...data };
+  }
 
-      let venueCity = '';
-      let venueState = '';
-      if (!isDirectionsText && isNonPlaceholderVenueText(effectiveName)) {
-        try {
-          const config = await getAppConfig();
-          venueCity = config.venueCity || '';
-          venueState = config.venueState || '';
-        } catch {
-          // Ignore config lookup errors in isolated contexts
-        }
-      }
+  const effectiveName = typeof data.name === 'string' ? data.name : (existing?.name ?? '');
+  const rawDirections =
+    typeof data.directions === 'string'
+      ? data.directions.trim()
+      : typeof existing?.directions === 'string'
+        ? existing.directions.trim()
+        : '';
+  const isDirectionsText =
+    isNonPlaceholderVenueText(rawDirections) &&
+    !rawDirections.startsWith('http://') &&
+    !rawDirections.startsWith('https://') &&
+    !rawDirections.startsWith('//') &&
+    !rawDirections.startsWith('/');
 
-      const match = await geocodeBestMatch(
-        isDirectionsText
-          ? [effectiveName, rawDirections]
-          : [effectiveName, venueCity, venueState]
-      );
-
-      if (match) {
-        mapped.latitude = match.latitude;
-        mapped.longitude = match.longitude;
-      } else {
-        mapped.latitude = 0;
-        mapped.longitude = 0;
-      }
+  let venueCity = '';
+  let venueState = '';
+  if (!isDirectionsText && isNonPlaceholderVenueText(effectiveName)) {
+    try {
+      const config = await getAppConfig();
+      venueCity = config.venueCity || '';
+      venueState = config.venueState || '';
+    } catch {
+      // Ignore config lookup errors in isolated contexts
     }
   }
 
-  return mapped;
+  const match = await geocodeBestMatch(
+    isDirectionsText
+      ? [effectiveName, rawDirections]
+      : [effectiveName, venueCity, venueState]
+  );
+
+  return {
+    ...data,
+    latitude: match ? match.latitude : 0,
+    longitude: match ? match.longitude : 0,
+  };
 }
 
 export class AttractionAdminService extends BaseService<AttractionDTO> {
@@ -118,11 +114,13 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
   }
 
   protected async preSave(data: any, client?: any, author?: string): Promise<any> {
-    return await mapAttractionData(data, client, author);
+    return await handleMediaFields(data, 'imageId', 'imageUrl', 'imageAlt', 'imageDecorative', client, author);
   }
 
   override async create(data: any, author: string = 'Admin'): Promise<AttractionDTO> {
-    const record = await super.create(data, author);
+    await this.validate(data);
+    const dataWithCoordinates = await resolveAttractionCoordinates(data);
+    const record = await super.create(dataWithCoordinates, author);
     if (record?.imageId || hasImageBindingInput(data)) {
       invalidatePhotoPollSnapshotCache();
     }
@@ -130,36 +128,34 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
   }
 
   override async update(id: string, data: any, author: string = 'Admin'): Promise<AttractionDTO> {
-    let previousImageId: string | null | undefined;
-    const record = await this.repo.transaction(async (txRepo) => {
-      const existing =
-        typeof txRepo.findUnique === 'function'
-          ? await txRepo.findUnique(id)
-          : typeof this.repo.findUnique === 'function'
-            ? await this.repo.findUnique(id)
-            : null;
-      previousImageId = existing?.imageId;
-      let updatePayload = data;
+    const existing =
+      typeof this.repo.findUnique === 'function'
+        ? await this.repo.findUnique(id)
+        : null;
+    const previousImageId = existing?.imageId;
+    let updatePayload = data;
+    if (
+      data &&
+      typeof data === 'object' &&
+      typeof data.cutoffDate === 'string' &&
+      typeof existing?.cutoffDate === 'string'
+    ) {
+      const incomingCutoff = data.cutoffDate.trim();
+      const existingCutoff = existing.cutoffDate.trim();
       if (
-        data &&
-        typeof data === 'object' &&
-        typeof data.cutoffDate === 'string' &&
-        typeof existing?.cutoffDate === 'string'
+        incomingCutoff &&
+        incomingCutoff === existingCutoff &&
+        !parseHotelCutoffDate(existingCutoff)
       ) {
-        const incomingCutoff = data.cutoffDate.trim();
-        const existingCutoff = existing.cutoffDate.trim();
-        if (
-          incomingCutoff &&
-          incomingCutoff === existingCutoff &&
-          !parseHotelCutoffDate(existingCutoff)
-        ) {
-          const rest = { ...data };
-          delete rest.cutoffDate;
-          updatePayload = rest;
-        }
+        const rest = { ...data };
+        delete rest.cutoffDate;
+        updatePayload = rest;
       }
-      await this.validate(updatePayload, txRepo.client);
-      const processedData = await mapAttractionData(updatePayload, txRepo.client, author, existing);
+    }
+    await this.validate(updatePayload);
+    const dataWithCoordinates = await resolveAttractionCoordinates(updatePayload, existing);
+    const record = await this.repo.transaction(async (txRepo) => {
+      const processedData = await this.preSave(dataWithCoordinates, txRepo.client, author);
       const updated = await txRepo.update(id, processedData);
       await this.createSnapshot(updated.id, updated, author, txRepo.client);
       return updated;
@@ -171,7 +167,15 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
   }
 
   override async updateBatch(ids: string[], data: any, author: string = 'Admin'): Promise<AttractionDTO[]> {
-    const records = await super.updateBatch(ids, data, author);
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new Error('Validation Error: At least one ID is required.');
+    }
+    if (ids.length > 100) {
+      throw new Error('Validation Error: Maximum of 100 items allowed per batch request.');
+    }
+    await this.validate(data);
+    const dataWithCoordinates = await resolveAttractionCoordinates(data);
+    const records = await super.updateBatch(ids, dataWithCoordinates, author);
     if (hasImageBindingInput(data)) {
       invalidatePhotoPollSnapshotCache();
     }

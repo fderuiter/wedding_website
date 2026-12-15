@@ -5,25 +5,30 @@ import { getAppConfig } from '@/lib/config';
 const mockCreate = jest.fn();
 const mockUpdate = jest.fn();
 const mockFindUnique = jest.fn();
+const mockUpdateManyAndReturn = jest.fn();
+const mockTransaction = jest.fn();
+
+const createDefaultTxRepo = () => ({
+  client: {
+    snapshotVersion: {
+      create: jest.fn(),
+      createMany: jest.fn(),
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn(),
+    },
+  },
+  create: (...args: unknown[]) => mockCreate(...args),
+  update: (...args: unknown[]) => mockUpdate(...args),
+  findUnique: (...args: unknown[]) => mockFindUnique(...args),
+  updateManyAndReturn: (...args: unknown[]) => mockUpdateManyAndReturn(...args),
+});
 
 jest.mock('@/core/infrastructure/repository', () => ({
   BaseRepository: jest.fn().mockImplementation(() => ({
     create: (...args: unknown[]) => mockCreate(...args),
     update: (...args: unknown[]) => mockUpdate(...args),
     findUnique: (...args: unknown[]) => mockFindUnique(...args),
-    transaction: async (fn: (txRepo: unknown) => Promise<unknown>) =>
-      fn({
-        client: {
-          snapshotVersion: {
-            create: jest.fn(),
-            findMany: jest.fn().mockResolvedValue([]),
-            deleteMany: jest.fn(),
-          },
-        },
-        create: (...args: unknown[]) => mockCreate(...args),
-        update: (...args: unknown[]) => mockUpdate(...args),
-        findUnique: (...args: unknown[]) => mockFindUnique(...args),
-      }),
+    transaction: (fn: (txRepo: unknown) => Promise<unknown>) => mockTransaction(fn),
   })),
 }));
 
@@ -57,6 +62,15 @@ describe('AttractionAdminService auto-geocoding', () => {
       id,
       ...data,
     }));
+    mockUpdateManyAndReturn.mockImplementation(async ({ where, data }: any) =>
+      (where?.id?.in ?? []).map((id: string) => ({
+        id,
+        ...data,
+      }))
+    );
+    mockTransaction.mockImplementation(async (fn: (txRepo: unknown) => Promise<unknown>) =>
+      fn(createDefaultTxRepo())
+    );
   });
 
   it('auto-geocodes non-placeholder name and street directions when coordinates are (0, 0)', async () => {
@@ -298,5 +312,217 @@ describe('AttractionAdminService auto-geocoding', () => {
     ).rejects.toThrow(/Validation Error/);
 
     expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  describe('transaction boundaries', () => {
+    const mockGeocodedResult = {
+      displayName: 'The Drake Hotel, 140 E Walton Pl, Chicago, IL 60611, USA',
+      name: 'The Drake Hotel',
+      streetAddress: '140 E Walton Pl',
+      city: 'Chicago',
+      state: 'IL',
+      zip: '60611',
+      country: 'USA',
+      latitude: 41.8998,
+      longitude: -87.6233,
+    };
+
+    it('finishes geocodeBestMatch before starting repo.transaction on create without mutating input', async () => {
+      const events: string[] = [];
+      mockGeocodeBestMatch.mockImplementationOnce(async () => {
+        events.push('geocode:start');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        events.push('geocode:end');
+        return mockGeocodedResult;
+      });
+      mockTransaction.mockImplementationOnce(async (fn: (txRepo: unknown) => Promise<unknown>) => {
+        events.push('tx:start');
+        const result = await fn(createDefaultTxRepo());
+        events.push('tx:end');
+        return result;
+      });
+
+      const input = {
+        name: 'The Drake Hotel',
+        description: 'Historic lakeside hotel',
+        category: 'hotel',
+        directions: '140 E Walton Pl, Chicago, IL',
+        latitude: 0,
+        longitude: 0,
+        isVisible: true,
+      };
+
+      const service = new AttractionAdminService();
+      await service.create(input);
+
+      expect(events).toEqual(['geocode:start', 'geocode:end', 'tx:start', 'tx:end']);
+      expect(input.latitude).toBe(0);
+      expect(input.longitude).toBe(0);
+      expect(mockCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          latitude: 41.8998,
+          longitude: -87.6233,
+        })
+      );
+    });
+
+    it('reads existing row and finishes geocodeBestMatch before starting repo.transaction on update', async () => {
+      const events: string[] = [];
+      mockFindUnique.mockImplementationOnce(async () => {
+        events.push('findUnique');
+        return {
+          id: 'attr-1',
+          name: 'The Drake Hotel',
+          directions: '140 E Walton Pl, Chicago, IL',
+          latitude: 41.8998,
+          longitude: -87.6233,
+        };
+      });
+      mockGeocodeBestMatch.mockImplementationOnce(async () => {
+        events.push('geocode:start');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        events.push('geocode:end');
+        return {
+          ...mockGeocodedResult,
+          name: 'The Langham',
+          latitude: 41.8886,
+          longitude: -87.6276,
+        };
+      });
+      mockTransaction.mockImplementationOnce(async (fn: (txRepo: unknown) => Promise<unknown>) => {
+        events.push('tx:start');
+        const result = await fn(createDefaultTxRepo());
+        events.push('tx:end');
+        return result;
+      });
+
+      const input = {
+        name: 'The Langham',
+        description: 'Riverside hotel',
+        category: 'hotel',
+        directions: '330 N Wabash Ave, Chicago, IL',
+        latitude: 41.8998,
+        longitude: -87.6233,
+        isVisible: true,
+      };
+
+      const service = new AttractionAdminService();
+      await service.update('attr-1', input);
+
+      expect(events).toEqual(['findUnique', 'geocode:start', 'geocode:end', 'tx:start', 'tx:end']);
+      expect(input.latitude).toBe(41.8998);
+      expect(input.longitude).toBe(-87.6233);
+      expect(mockUpdate).toHaveBeenCalledWith(
+        'attr-1',
+        expect.objectContaining({
+          latitude: 41.8886,
+          longitude: -87.6276,
+        })
+      );
+    });
+
+    it('finishes geocodeBestMatch before starting repo.transaction on updateBatch without mutating input', async () => {
+      const events: string[] = [];
+      mockGeocodeBestMatch.mockImplementationOnce(async () => {
+        events.push('geocode:start');
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        events.push('geocode:end');
+        return mockGeocodedResult;
+      });
+      mockTransaction.mockImplementationOnce(async (fn: (txRepo: unknown) => Promise<unknown>) => {
+        events.push('tx:start');
+        const result = await fn(createDefaultTxRepo());
+        events.push('tx:end');
+        return result;
+      });
+
+      const input = {
+        name: 'The Drake Hotel',
+        directions: '140 E Walton Pl, Chicago, IL',
+        latitude: 0,
+        longitude: 0,
+      };
+
+      const service = new AttractionAdminService();
+      const records = await service.updateBatch(['attr-1', 'attr-2'], input);
+
+      expect(events).toEqual(['geocode:start', 'geocode:end', 'tx:start', 'tx:end']);
+      expect(input.latitude).toBe(0);
+      expect(input.longitude).toBe(0);
+      expect(mockUpdateManyAndReturn).toHaveBeenCalledWith({
+        where: { id: { in: ['attr-1', 'attr-2'] } },
+        data: expect.objectContaining({
+          latitude: 41.8998,
+          longitude: -87.6233,
+        }),
+      });
+      expect(records).toHaveLength(2);
+    });
+
+    it('skips geocoding and transactions when create, update, or updateBatch payloads are invalid', async () => {
+      const service = new AttractionAdminService();
+
+      await expect(
+        service.create({
+          name: 'Bad URL Hotel',
+          website: 'javascript:alert(1)',
+          directions: '140 E Walton Pl, Chicago, IL',
+          latitude: 0,
+          longitude: 0,
+        })
+      ).rejects.toThrow(/Validation Error/);
+
+      mockFindUnique.mockResolvedValueOnce({
+        id: 'attr-1',
+        name: 'Old Name',
+        directions: '100 Old St',
+        latitude: 41.89,
+        longitude: -87.62,
+      });
+      await expect(
+        service.update('attr-1', {
+          name: 'New Name',
+          website: 'javascript:alert(1)',
+          directions: '200 New St',
+          latitude: 41.89,
+          longitude: -87.62,
+        })
+      ).rejects.toThrow(/Validation Error/);
+
+      await expect(
+        service.updateBatch(['attr-1'], {
+          name: 'Bad Batch Hotel',
+          website: 'javascript:alert(1)',
+          directions: '140 E Walton Pl, Chicago, IL',
+          latitude: 0,
+          longitude: 0,
+        })
+      ).rejects.toThrow(/Validation Error/);
+
+      expect(mockGeocodeBestMatch).not.toHaveBeenCalled();
+      expect(mockTransaction).not.toHaveBeenCalled();
+    });
+
+    it('skips geocoding and transactions when updateBatch ids are empty or exceed the 100-item limit', async () => {
+      const service = new AttractionAdminService();
+      const validPayload = {
+        name: 'The Drake Hotel',
+        directions: '140 E Walton Pl, Chicago, IL',
+        latitude: 0,
+        longitude: 0,
+      };
+
+      await expect(service.updateBatch([], validPayload)).rejects.toThrow(
+        'Validation Error: At least one ID is required.'
+      );
+
+      const tooManyIds = Array.from({ length: 101 }, (_, index) => `attr-${index}`);
+      await expect(service.updateBatch(tooManyIds, validPayload)).rejects.toThrow(
+        'Validation Error: Maximum of 100 items allowed per batch request.'
+      );
+
+      expect(mockGeocodeBestMatch).not.toHaveBeenCalled();
+      expect(mockTransaction).not.toHaveBeenCalled();
+    });
   });
 });
