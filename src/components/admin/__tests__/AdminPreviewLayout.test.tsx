@@ -755,7 +755,7 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
 
       expect(rightPane).toHaveAttribute('id', 'studio-right-pane');
       expect(rightPane).toHaveAttribute('role', 'region');
-      expect(rightPane).toHaveAttribute('aria-label', 'Live preview');
+      expect(rightPane).toHaveAttribute('aria-label', 'Studio preview');
       expect(rightPane).not.toHaveAttribute('aria-labelledby');
 
       expect(await axe(container)).toHaveNoViolations();

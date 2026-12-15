@@ -569,7 +569,7 @@ export default function AdminPreviewLayout({
       <div
         id="studio-right-pane"
         role={isDesktop ? 'region' : 'tabpanel'}
-        aria-label={isDesktop ? 'Live preview' : undefined}
+        aria-label={isDesktop ? 'Studio preview' : undefined}
         aria-labelledby={isDesktop ? undefined : 'studio-mobile-tab-preview'}
         data-testid="studio-right-pane"
         className={`${
