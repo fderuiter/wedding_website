@@ -399,7 +399,7 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     expect(reopenedItems[reopenedItems.length - 1]).toHaveFocus();
   });
 
-  it('exposes labeled modal dialog, internal close button in focus order, aria-current="location" on hash links, and toggle click dismissal on #mobile-menu', async () => {
+  it('renders #mobile-menu over the full viewport (inset-0 z-50) with a unified header, single working close button, aria-current="location" on hash links, and focus restoration', async () => {
     window.location.hash = '#accommodations';
 
     const { container } = render(
@@ -415,14 +415,21 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     toggleButton.focus();
     fireEvent.click(toggleButton);
     expect(toggleButton).toHaveAttribute('aria-expanded', 'true');
+    expect(toggleButton).toHaveAttribute('aria-controls', 'mobile-menu');
+    expect(toggleButton).toHaveAccessibleName('Open main menu');
 
     const mobileOverlay = document.getElementById('mobile-menu')!;
-    expect(mobileOverlay).toHaveClass('bottom-0');
+    expect(mobileOverlay).toHaveClass('fixed', 'inset-0', 'z-50');
+    expect(mobileOverlay).not.toHaveClass('top-16');
+    expect(mobileOverlay).not.toHaveClass('z-40');
     expect(mobileOverlay).toHaveAttribute('role', 'dialog');
     expect(mobileOverlay).toHaveAttribute('aria-modal', 'true');
     expect(mobileOverlay).toHaveAttribute('aria-label', 'Mobile navigation menu');
 
-    // Internal close button is first in dialog focus order
+    // Unified drawer header displays the brand monogram and a single working close button
+    expect(within(mobileOverlay).getByText('A & B')).toBeInTheDocument();
+    const closeButtons = screen.getAllByRole('button', { name: /close.*menu/i });
+    expect(closeButtons).toHaveLength(1);
     const internalCloseButton = within(mobileOverlay).getByRole('button', {
       name: 'Close navigation menu',
     });
@@ -440,7 +447,7 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
 
     expect(await axe(container)).toHaveNoViolations();
 
-    // Clicking the internal close button closes the dialog and restores focus to toggleButton
+    // Clicking the single close button closes the dialog and restores focus to toggleButton
     fireEvent.click(internalCloseButton);
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -448,19 +455,21 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
     expect(toggleButton).toHaveFocus();
 
-    // Reopen and click the external toggle button (mousedown + mouseup + click) -> closes cleanly on first click
+    // Reopening focuses the close button again and Escape restores focus to toggleButton
     fireEvent.click(toggleButton);
     expect(toggleButton).toHaveAttribute('aria-expanded', 'true');
-    expect(screen.getByRole('dialog', { name: 'Mobile navigation menu' })).toBeInTheDocument();
+    const reopenedOverlay = screen.getByRole('dialog', { name: 'Mobile navigation menu' });
+    const reopenedCloseButton = within(reopenedOverlay).getByRole('button', {
+      name: 'Close navigation menu',
+    });
+    expect(reopenedCloseButton).toHaveFocus();
 
-    fireEvent.mouseDown(toggleButton);
-    fireEvent.mouseUp(toggleButton);
-    fireEvent.click(toggleButton);
-
-    expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     });
+    expect(toggleButton).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleButton).toHaveFocus();
   });
 
   it('renders persistent Help button in navigation bar, opens contextual dietary help on schedule view, and restores focus on Escape', async () => {
@@ -649,6 +658,14 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(headerRef.current).toBeInstanceOf(HTMLDivElement);
     expect(screen.getByText('A & B')).toBeInTheDocument();
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Opening mobile menu in preview mode continues to suppress banner and nav landmarks
+    fireEvent.click(screen.getByRole('button', { name: /open main menu/i }));
+    const previewMobileOverlay = screen.getByRole('dialog', { name: 'Mobile navigation menu' });
+    expect(previewMobileOverlay).toHaveClass('inset-0', 'z-50');
+    expect(screen.queryByRole('banner')).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation')).not.toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
   });
 
