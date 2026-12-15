@@ -87,6 +87,17 @@ function resolveTierCurveSegments(
   return Math.max(2, Math.round(tierTarget * scale));
 }
 
+const LABEL_SURFACE_CLEARANCE = 0.06;
+
+function computeExtrudedFrontZ(
+  depth: number,
+  bevelEnabled: boolean,
+  bevelThickness: number,
+  offsetZ = 0,
+): number {
+  return depth / 2 + (bevelEnabled ? bevelThickness : 0) + offsetZ;
+}
+
 function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
   const tier: PerformanceTier = extrusion?.performanceTier ?? 'high';
   const depth = extrusion?.depth ?? 1.3;
@@ -114,6 +125,8 @@ function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
     curveSegments,
   });
   geom.center();
+  const labelZ =
+    computeExtrudedFrontZ(depth, bevelEnabled, bevelThickness) + LABEL_SURFACE_CLEARANCE;
 
   return {
     parts: [
@@ -122,8 +135,8 @@ function buildExtrudedHeart(extrusion?: AssetBuildOptions): BuiltAssetResult {
     ],
     groupRotation: [0, Math.PI, Math.PI],
     labels: [
-      { position: [-1, 0.1, 0.71], fontSize: 0.35, side: 'left' },
-      { position: [1, 0.1, 0.71], fontSize: 0.35, side: 'right' },
+      { position: [-1, 0.1, labelZ], fontSize: 0.35, side: 'left' },
+      { position: [1, 0.1, labelZ], fontSize: 0.35, side: 'right' },
     ],
     disposables: [geom],
   };
@@ -238,6 +251,11 @@ function buildFloralCrest(extrusion?: AssetBuildOptions): BuiltAssetResult {
     curveSegments: innerCurveSegments,
   });
   centerGeom.center();
+  const labelZ =
+    Math.max(
+      computeExtrudedFrontZ(outerDepth, bevelEnabled, outerBevelThickness),
+      computeExtrudedFrontZ(centerDepth, bevelEnabled, centerBevelThickness, 0.12),
+    ) + LABEL_SURFACE_CLEARANCE;
 
   return {
     parts: [
@@ -246,8 +264,8 @@ function buildFloralCrest(extrusion?: AssetBuildOptions): BuiltAssetResult {
     ],
     groupRotation: [0, 0, 0],
     labels: [
-      { position: [0, 0.38, 0.72], fontSize: 0.34, side: 'left' },
-      { position: [0, -0.38, 0.72], fontSize: 0.34, side: 'right' },
+      { position: [0, 0.38, labelZ], fontSize: 0.34, side: 'left' },
+      { position: [0, -0.38, labelZ], fontSize: 0.34, side: 'right' },
     ],
     disposables: [outerGeom, centerGeom],
   };
@@ -299,6 +317,11 @@ function buildMonogramMedallion(extrusion?: AssetBuildOptions): BuiltAssetResult
     curveSegments,
   });
   rimGeom.center();
+  const labelZ =
+    Math.max(
+      computeExtrudedFrontZ(discDepth, bevelEnabled, discBevelThickness),
+      computeExtrudedFrontZ(rimDepth, bevelEnabled, rimBevelThickness),
+    ) + LABEL_SURFACE_CLEARANCE;
 
   return {
     parts: [
@@ -307,8 +330,8 @@ function buildMonogramMedallion(extrusion?: AssetBuildOptions): BuiltAssetResult
     ],
     groupRotation: [0, 0, 0],
     labels: [
-      { position: [0, 0.42, 0.56], fontSize: 0.38, side: 'left' },
-      { position: [0, -0.42, 0.56], fontSize: 0.38, side: 'right' },
+      { position: [0, 0.42, labelZ], fontSize: 0.38, side: 'left' },
+      { position: [0, -0.42, labelZ], fontSize: 0.38, side: 'right' },
     ],
     disposables: [discGeom, rimGeom],
   };
