@@ -167,6 +167,9 @@ describe('AttractionSchema', () => {
       const mockCreateSnapshot = jest
         .spyOn(adminService as unknown as { createSnapshot: () => Promise<void> }, 'createSnapshot')
         .mockResolvedValue(undefined);
+      const mockRepoFindUnique = jest
+        .spyOn(adminService.repo, 'findUnique')
+        .mockImplementation(mockTxFindUnique as never);
 
       jest.spyOn(adminService.repo, 'transaction').mockImplementation(async (fn: any) =>
         fn({
@@ -204,6 +207,7 @@ describe('AttractionSchema', () => {
         })
       ).rejects.toThrow(/Validation Error/);
 
+      mockRepoFindUnique.mockRestore();
       mockCreateSnapshot.mockRestore();
     });
   });
