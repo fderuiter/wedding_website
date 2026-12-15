@@ -109,10 +109,6 @@ export function useHeart3DResources({
     performanceTier,
   ]);
 
-  const usesClipping = Boolean(builtAsset?.parts.some((part) => part.clipSide !== undefined));
-  const planeLeft = useMemo(() => new THREE.Plane(new THREE.Vector3(1, 0, 0), 0), []);
-  const planeRight = useMemo(() => new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0), []);
-
   const gold = useMemo(() => {
     if (!enabled) return null;
     return new THREE.MeshPhysicalMaterial({
@@ -120,9 +116,8 @@ export function useHeart3DResources({
       metalness: safeMetalness,
       roughness: safeRoughness,
       envMapIntensity: safeEnvMapIntensity,
-      ...(usesClipping ? { clippingPlanes: [planeLeft], clipShadows: true } : {}),
     });
-  }, [enabled, usesClipping, planeLeft, primaryColor, safeMetalness, safeRoughness, safeEnvMapIntensity]);
+  }, [enabled, primaryColor, safeMetalness, safeRoughness, safeEnvMapIntensity]);
 
   const silver = useMemo(() => {
     if (!enabled) return null;
@@ -131,9 +126,8 @@ export function useHeart3DResources({
       metalness: safeMetalness,
       roughness: safeSilverRoughness,
       envMapIntensity: safeEnvMapIntensity,
-      ...(usesClipping ? { clippingPlanes: [planeRight], clipShadows: true } : {}),
     });
-  }, [enabled, usesClipping, planeRight, secondaryColor, safeMetalness, safeSilverRoughness, safeEnvMapIntensity]);
+  }, [enabled, secondaryColor, safeMetalness, safeSilverRoughness, safeEnvMapIntensity]);
 
   useEffect(() => {
     return () => {
@@ -217,10 +211,7 @@ export function Heart3D({
     <group scale={scale}>
       <group rotation={builtAsset.groupRotation}>
         {visibleParts.map((part, idx) => {
-          const material =
-            part.clipSide === 'left' || (!part.clipSide && part.materialSlot === 'primary')
-              ? gold
-              : silver;
+          const material = part.materialSlot === 'primary' ? gold : silver;
 
           return (
             <mesh

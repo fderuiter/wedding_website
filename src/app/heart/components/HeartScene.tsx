@@ -647,7 +647,6 @@ export default function HeartScene({
       style={isContextLost ? { display: 'none' } : undefined}
       camera={{ position: [0, 0, 15], fov: 50 }}
       dpr={TIER_DPR[performanceTier]}
-      gl={{ localClippingEnabled: true }}
       onCreated={({ gl }) => {
         canvasCleanupRef.current?.();
         canvasCleanupRef.current = null;
