@@ -236,7 +236,13 @@ Validate your local `.env` at any time with `npm run preflight:env`. Full variab
 <details>
 <summary><strong>Docker Compose &amp; Production Deployment Recipes</strong></summary>
 
-Start PostgreSQL locally with bare `docker compose up -d db` (credentials come from `.env`), or run the full containerized stack with `docker compose up -d --build`.
+Start PostgreSQL locally with bare `docker compose up -d db` (credentials come from `.env`). For production self-hosting, deploy prebuilt multi-platform GHCR images with zero local builds using [`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml):
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+```
+
+Set `WEDDING_IMAGE_TAG=v2.1.0` in your environment or `.env` to pin a specific SemVer release tag instead of `latest`, or build from local source with `docker compose up -d --build`.
 
 One-click cloud deployments using root [`render.yaml`](./render.yaml), [`railway.toml`](./railway.toml), and [`vercel.json`](./vercel.json):
 

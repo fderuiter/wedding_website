@@ -16,6 +16,12 @@ Release entries distinguish between:
 
 ## [Unreleased]
 
+> **Adopter Action Required**: No
+
+---
+
+## [2.1.0] - 2026-12-15
+
 > **Adopter Action Required**: Yes (Database schema migrations, production 64-byte scrypt and session secret hardening, and Docker Compose `:?` secret guards required)
 
 ### 🚀 Application Changes
@@ -62,6 +68,7 @@ Release entries distinguish between:
 - Extended [`scripts/verify-deployment-runbooks.ts`](./scripts/verify-deployment-runbooks.ts) (`npm run check:runbooks` in `.github/workflows/ci.yml` and `scripts/check-quality.ts`) to fail pull requests with actionable remediation hints when schema migrations, `src/env.ts` keys, module toggles, backup schema versions, or Docker Compose guards drift from `CHANGELOG.md` and `docs/upgrading.md`.
 - Updated PR template (`.github/pull_request_template.md`) and contributing guide (`.github/CONTRIBUTING.md`) with release categorization and adopter action tracking.
 - Exempted stateless read-only (`GET` and `HEAD`) probe requests to `/api/live`, `/api/health`, and `/api/ready` in [`src/middleware.ts`](./src/middleware.ts) from `ALLOWED_HOSTS` domain matching while enforcing syntactic `Host` validation (`isHostSyntaxValid` in [`src/utils/hostValidation.ts`](./src/utils/hostValidation.ts)) and `Cache-Control: no-store`, simplifying loopback container `/api/live` healthchecks across [`Dockerfile`](./Dockerfile), [`docker-compose.yml`](./docker-compose.yml), and [`docker-compose.rollout.yml`](./docker-compose.rollout.yml).
+- Standardized releases on three-part Semantic Versioning (`v2.1.0`, advancing past legacy `v2.0.2`), added the prebuilt GHCR Docker Compose overlay ([`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml), attached to GitHub Releases with `SHA256SUMS` and OIDC provenance alongside post-publish anonymous GHCR manifest verification in [`.github/workflows/release.yml`](./.github/workflows/release.yml)), added [`scripts/prepare-release.ts`](./scripts/prepare-release.ts) with static version-parity checks (`npm run check:version-parity`), and populated `package.json` metadata (`description`, `repository`, `homepage`, `keywords`).
 
 ### ⚠️ Breaking Changes & Migration Guide
 

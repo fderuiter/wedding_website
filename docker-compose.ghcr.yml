@@ -1,0 +1,15 @@
+# Prebuilt GHCR Container Overlay
+# Layer on top of docker-compose.yml to pull published multi-platform images without local builds:
+#   docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+# Optionally pin a specific SemVer release tag (defaults to latest):
+#   WEDDING_IMAGE_TAG=v2.1.0 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+
+services:
+  migration:
+    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}
+    pull_policy: always
+
+  app:
+    build: !reset null
+    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}
+    pull_policy: always

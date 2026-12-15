@@ -162,7 +162,24 @@ sudo certbot --nginx -d wedding.mydomain.com
 
 ## 6. Build & Deploy Commands
 
-### Initial Build & Start
+### Prebuilt GHCR Deployment (Zero Local Build)
+To deploy without compiling Next.js or Prisma on the VPS, layer `docker-compose.ghcr.yml` on top of `docker-compose.yml`. The overlay clears `build` on `app` and pulls the multi-platform `ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}` image with `pull_policy: always` for both `migration` and `app`:
+```bash
+# Pull the published multi-platform image, generate an admin password hash, and configure .env
+docker pull ghcr.io/fderuiter/wedding_website:latest
+ADMIN_HASH=$(docker run --rm ghcr.io/fderuiter/wedding_website:latest node scripts/generate-password-hash.mjs "replace-with-strong-admin-password")
+GUEST_SECRET=$(openssl rand -hex 32)
+DB_SECRET=$(openssl rand -hex 24)
+
+# Populate .env with DB_PASSWORD, ADMIN_PASSWORD, GUEST_PASSCODE, GUEST_SESSION_SECRET, and ALLOWED_HOSTS
+# Then run migrations and start the app using the prebuilt GHCR overlay:
+docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+
+# Optionally pin a specific SemVer release tag instead of latest:
+WEDDING_IMAGE_TAG=v2.1.0 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+```
+
+### Initial Local Build & Start
 ```bash
 # Clone repository on host
 git clone https://github.com/fderuiter/wedding_website.git /opt/wedding_website

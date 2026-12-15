@@ -173,6 +173,13 @@ export const staticSteps: Step[] = [
     command: 'npm run lint:migrations',
   },
   {
+    name: 'Verify Release Version Parity',
+    script: 'check:version-parity',
+    command: 'npm run check:version-parity',
+    remediation:
+      'Version parity drift detected between package.json, package-lock.json, and CHANGELOG.md.\nRun "npm run check:version-parity" locally (or "npx tsx scripts/prepare-release.ts <X.Y.Z>" when cutting a release) so package.json, package-lock.json, and the latest versioned heading in CHANGELOG.md share the same three-part SemVer version.',
+  },
+  {
     name: 'Verify Documentation Synchronization',
     script: 'check:doc-sync',
     command: 'npm run check:doc-sync',

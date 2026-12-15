@@ -184,6 +184,10 @@ describe('check-quality', () => {
     expect(staticSteps.some((s) => s.script === 'check:standalone' || s.command === 'npm run check:standalone')).toBe(
       true
     );
+    expect(staticSteps.some((s) => s.script === 'check:version-parity' && s.command === 'npm run check:version-parity')).toBe(
+      true
+    );
+    expect(pkg.scripts['check:version-parity']).toBe('npx tsx scripts/prepare-release.ts --check');
     const proseStep = staticSteps.find((s) => s.command === 'python3 scripts/check-doc-prose.py');
     expect(proseStep).toBeDefined();
     expect(proseStep?.remediation).toContain('scripts/check-doc-prose.py');

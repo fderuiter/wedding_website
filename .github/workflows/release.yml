@@ -186,6 +186,7 @@ jobs:
           bash scripts/ghcr-release-promotion.sh extract-release-sboms
 
       - name: Build Track C Source Bundle, Compute SHA256SUMS & Extract Changelog Notes
+        timeout-minutes: 5
         env:
           TAG_NAME: ${{ steps.resolve.outputs.tag_name }}
           TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
@@ -194,6 +195,58 @@ jobs:
         run: |
           ASSETS_DIR="/tmp/release-bundle/assets"
           SOURCE_TARBALL="wedding-website-${TAG_NAME}.tar.gz"
+          EXPECTED_VERSION="${TAG_NAME#v}"
+          EXPECTED_VERSION="${EXPECTED_VERSION%%+*}"
+
+          for required_file in package.json package-lock.json CHANGELOG.md docker-compose.ghcr.yml; do
+            FILE_ENTRY=$(git ls-tree "$TARGET_SHA" -- "$required_file")
+            if [ -z "$FILE_ENTRY" ]; then
+              echo "::error::${required_file} is missing at target commit '${TARGET_SHA}'."
+              exit 1
+            fi
+            read -r FILE_MODE FILE_TYPE _ <<< "$FILE_ENTRY"
+            if [ "$FILE_TYPE" != "blob" ] || { [ "$FILE_MODE" != "100644" ] && [ "$FILE_MODE" != "100755" ]; }; then
+              echo "::error::${required_file} at target commit '${TARGET_SHA}' must be a regular file blob (found mode '${FILE_MODE}', type '${FILE_TYPE}')."
+              exit 1
+            fi
+          done
+
+          PKG_VERSION=$(git show "${TARGET_SHA}:package.json" | jq -r '.version // empty')
+          LOCK_VERSION=$(git show "${TARGET_SHA}:package-lock.json" | jq -r '.version // empty')
+          LOCK_ROOT_VERSION=$(git show "${TARGET_SHA}:package-lock.json" | jq -r '.packages[""].version // empty')
+          if [ "$PKG_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::package.json version '${PKG_VERSION}' at '${TARGET_SHA}' does not match release tag '${TAG_NAME}' ('${EXPECTED_VERSION}')."
+            exit 1
+          fi
+          if [ "$LOCK_VERSION" != "$EXPECTED_VERSION" ] || [ "$LOCK_ROOT_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::package-lock.json version ('${LOCK_VERSION}' / '${LOCK_ROOT_VERSION}') at '${TARGET_SHA}' does not match release tag '${TAG_NAME}' ('${EXPECTED_VERSION}')."
+            exit 1
+          fi
+
+          TARGET_CHANGELOG=$(mktemp "${RUNNER_TEMP:-/tmp}/release-changelog.XXXXXX")
+          trap 'rm -f "${TARGET_CHANGELOG:-}"' EXIT
+          git show "${TARGET_SHA}:CHANGELOG.md" > "$TARGET_CHANGELOG"
+
+          LATEST_CHANGELOG_VERSION=$(awk '
+            /^```|^~~~/ { in_fence = !in_fence; next }
+            !in_fence && /^## \[/ {
+              line = $0
+              sub(/^## \[/, "", line)
+              sub(/\].*$/, "", line)
+              if (tolower(line) != "unreleased") {
+                print line
+                exit
+              }
+            }
+          ' "$TARGET_CHANGELOG")
+          if [ "$LATEST_CHANGELOG_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Latest versioned CHANGELOG.md heading '[${LATEST_CHANGELOG_VERSION}]' at '${TARGET_SHA}' does not match release tag '${TAG_NAME}' ('${EXPECTED_VERSION}')."
+            exit 1
+          fi
+
+          git show "${TARGET_SHA}:docker-compose.ghcr.yml" > "${ASSETS_DIR}/docker-compose.ghcr.yml"
+          chmod 0644 "${ASSETS_DIR}/docker-compose.ghcr.yml"
+
           git archive \
             --format=tar.gz \
             --prefix="wedding-website-${TAG_NAME#v}/" \
@@ -202,6 +255,7 @@ jobs:
           bash scripts/release-integrity.sh generate-sums \
             --dir "$ASSETS_DIR" \
             --output "${ASSETS_DIR}/SHA256SUMS" \
+            "docker-compose.ghcr.yml" \
             "sbom-amd64.spdx.json" \
             "sbom-arm64.spdx.json" \
             "sbom-index.spdx.json" \
@@ -209,25 +263,11 @@ jobs:
           bash scripts/release-integrity.sh verify-sums \
             --dir "$ASSETS_DIR" \
             --manifest "${ASSETS_DIR}/SHA256SUMS" \
+            "docker-compose.ghcr.yml" \
             "sbom-amd64.spdx.json" \
             "sbom-arm64.spdx.json" \
             "sbom-index.spdx.json" \
             "$SOURCE_TARBALL"
-
-          CHANGELOG_ENTRY=$(git ls-tree "$TARGET_SHA" -- CHANGELOG.md)
-          if [ -z "$CHANGELOG_ENTRY" ]; then
-            echo "::error::CHANGELOG.md is missing at target commit '${TARGET_SHA}'."
-            exit 1
-          fi
-          read -r CHANGELOG_MODE CHANGELOG_TYPE _ <<< "$CHANGELOG_ENTRY"
-          if [ "$CHANGELOG_TYPE" != "blob" ] || { [ "$CHANGELOG_MODE" != "100644" ] && [ "$CHANGELOG_MODE" != "100755" ]; }; then
-            echo "::error::CHANGELOG.md at target commit '${TARGET_SHA}' must be a regular file blob (found mode '${CHANGELOG_MODE}', type '${CHANGELOG_TYPE}')."
-            exit 1
-          fi
-
-          TARGET_CHANGELOG=$(mktemp "${RUNNER_TEMP:-/tmp}/release-changelog.XXXXXX")
-          trap 'rm -f "${TARGET_CHANGELOG:-}"' EXIT
-          git show "${TARGET_SHA}:CHANGELOG.md" > "$TARGET_CHANGELOG"
 
           bash scripts/release-integrity.sh extract-changelog-notes \
             "$TARGET_CHANGELOG" \
@@ -239,6 +279,7 @@ jobs:
             echo ""
             echo "### 🔐 Attested Release Artifacts & Verification"
             echo "- **Multi-Platform Container Image**: \`ghcr.io/${REPO_LOWER}:${TAG_NAME}\` (\`ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}\`)"
+            echo "- **Prebuilt GHCR Compose Overlay**: \`docker-compose.ghcr.yml\` (run \`docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d\`)"
             echo "- **Source Revision**: \`${TARGET_SHA}\`"
             echo "- **Track C Host Archive**: \`${SOURCE_TARBALL}\` (verify via \`gh attestation verify\` and \`sha256sum --check --strict SHA256SUMS\`)"
             echo "- **SPDX 2.3 SBOMs**: \`sbom-index.spdx.json\`, \`sbom-amd64.spdx.json\`, \`sbom-arm64.spdx.json\`"
@@ -305,6 +346,7 @@ jobs:
           done < "$SUMS_FILE"
 
           EXPECTED_LIST=$(printf '%s\n' \
+            "docker-compose.ghcr.yml" \
             "sbom-amd64.spdx.json" \
             "sbom-arm64.spdx.json" \
             "sbom-index.spdx.json" \
@@ -334,6 +376,7 @@ jobs:
         with:
           subject-path: |
             /tmp/release-bundle/assets/SHA256SUMS
+            /tmp/release-bundle/assets/docker-compose.ghcr.yml
             /tmp/release-bundle/assets/sbom-index.spdx.json
             /tmp/release-bundle/assets/sbom-amd64.spdx.json
             /tmp/release-bundle/assets/sbom-arm64.spdx.json
@@ -370,6 +413,7 @@ jobs:
               --repo "$REPO" \
               --clobber \
               "${ASSETS_DIR}/SHA256SUMS" \
+              "${ASSETS_DIR}/docker-compose.ghcr.yml" \
               "${ASSETS_DIR}/sbom-index.spdx.json" \
               "${ASSETS_DIR}/sbom-amd64.spdx.json" \
               "${ASSETS_DIR}/sbom-arm64.spdx.json" \
@@ -380,6 +424,7 @@ jobs:
               --verify-tag \
               "${RELEASE_FLAGS[@]}" \
               "${ASSETS_DIR}/SHA256SUMS" \
+              "${ASSETS_DIR}/docker-compose.ghcr.yml" \
               "${ASSETS_DIR}/sbom-index.spdx.json" \
               "${ASSETS_DIR}/sbom-amd64.spdx.json" \
               "${ASSETS_DIR}/sbom-arm64.spdx.json" \
@@ -391,5 +436,57 @@ jobs:
             echo "- **Release Tag:** \`${TAG_NAME}\`"
             echo "- **Source Commit:** \`${TARGET_SHA}\`"
             echo "- **GHCR Index Digest:** \`${INDEX_DIGEST}\`"
-            echo "- **Attested Assets:** \`SHA256SUMS\`, \`sbom-index.spdx.json\`, \`sbom-amd64.spdx.json\`, \`sbom-arm64.spdx.json\`, \`${SOURCE_TARBALL}\`"
+            echo "- **Attested Assets:** \`SHA256SUMS\`, \`docker-compose.ghcr.yml\`, \`sbom-index.spdx.json\`, \`sbom-amd64.spdx.json\`, \`sbom-arm64.spdx.json\`, \`${SOURCE_TARBALL}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Anonymous GHCR Manifest Pullability
+        timeout-minutes: 2
+        env:
+          REPO: ${{ github.repository }}
+          TAG_NAME: ${{ needs.prepare-release.outputs.tag_name }}
+          MAKE_LATEST: ${{ needs.prepare-release.outputs.make_latest }}
+        run: |
+          REPO_LOWER=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
+          ANON_TOKEN=$(curl -fsS --connect-timeout 5 --max-time 15 \
+            "https://ghcr.io/token?scope=repository:${REPO_LOWER}:pull" \
+            | jq -r '.token // empty')
+          if [ -z "$ANON_TOKEN" ]; then
+            echo "::error::Failed to obtain anonymous GHCR pull token for '${REPO_LOWER}'."
+            exit 1
+          fi
+
+          verify_anonymous_manifest() {
+            local ref_tag="$1"
+            local manifest_body
+            local http_status
+            manifest_body=$(mktemp "${RUNNER_TEMP:-/tmp}/ghcr-manifest.XXXXXX")
+            http_status=$(curl -sS --connect-timeout 5 --max-time 15 \
+              -o "$manifest_body" \
+              -w '%{http_code}' \
+              -H "Authorization: Bearer ${ANON_TOKEN}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/${REPO_LOWER}/manifests/${ref_tag}")
+
+            if [ "$http_status" != "200" ]; then
+              rm -f "$manifest_body"
+              echo "::error::Anonymous GHCR manifest check for 'ghcr.io/${REPO_LOWER}:${ref_tag}' returned HTTP ${http_status} (expected 200). Ensure the GHCR package visibility is set to Public."
+              exit 1
+            fi
+
+            if ! jq -e '
+              (.manifests | type == "array") and
+              ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | length > 0) and
+              ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")] | length > 0)
+            ' "$manifest_body" >/dev/null 2>&1; then
+              rm -f "$manifest_body"
+              echo "::error::Anonymous GHCR manifest for 'ghcr.io/${REPO_LOWER}:${ref_tag}' is not a valid linux/amd64 + linux/arm64 multi-platform OCI index."
+              exit 1
+            fi
+            rm -f "$manifest_body"
+            echo "Verified anonymous pullability for ghcr.io/${REPO_LOWER}:${ref_tag} (HTTP 200, multi-platform OCI index)."
+          }
+
+          verify_anonymous_manifest "$TAG_NAME"
+          if [ "$MAKE_LATEST" = "true" ]; then
+            verify_anonymous_manifest "latest"
+          fi

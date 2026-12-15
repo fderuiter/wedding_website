@@ -1479,12 +1479,13 @@ for (const file of process.argv.slice(2)) {
   });
 
   describe('.githooks/pre-push', () => {
-    it('registers type-check, lint, lint:unused, check:audit, and all 11 check:static scripts without destructive git commands', () => {
+    it('registers type-check, lint, lint:unused, check:audit, and all 13 check:static scripts without destructive git commands', () => {
       const hookContent = fs.readFileSync(PRE_PUSH_PATH, 'utf-8');
       expect(hookContent).toContain("{ name: 'ESLint code linting', script: 'lint' }");
       expect(hookContent).toContain("{ name: 'Security dependency audit', script: 'check:audit' }");
       expect(hookContent).toContain("script: 'check:standalone'");
       expect(hookContent).toContain("'--static-only'");
+      expect(hookContent).toContain("{ name: 'Release version parity check', script: 'check:version-parity' }");
       expect(hookContent).toContain("{ name: 'Documentation synchronization check', script: 'check:doc-sync' }");
       expect(hookContent).toContain('worktree');
       expect(hookContent).not.toMatch(/\bgit\s+stash\b|['"]stash['"]/);
@@ -1492,7 +1493,7 @@ for (const file of process.argv.slice(2)) {
       expect(hookContent).not.toMatch(/\bgit\s+checkout\b|['"]checkout['"]/);
     });
 
-    it('passes in place when HEAD and tracked files match the pushed commit, executing all fourteen standard checks in parallel', () => {
+    it('passes in place when HEAD and tracked files match the pushed commit, executing all sixteen standard checks in parallel', () => {
       fs.writeFileSync(path.join(tempDir, 'notes.txt'), 'non-manifest commit\n');
       execSync('git add notes.txt && git commit -m "Update notes without touching manifests"', {
         cwd: tempDir,
@@ -1521,6 +1522,7 @@ for (const file of process.argv.slice(2)) {
         'npm:check:spec-contracts',
         'npm:check:prisma',
         'npm:lint:migrations',
+        'npm:check:version-parity',
         'npm:check:doc-sync',
       ];
       expect(executed).toHaveLength(expectedChecks.length);
@@ -2114,6 +2116,7 @@ for (const file of process.argv.slice(2)) {
               'check:spec-contracts': 'node -e "process.exit(0)"',
               'check:prisma': 'node -e "process.exit(0)"',
               'lint:migrations': 'node -e "process.exit(0)"',
+              'check:version-parity': 'node -e "process.exit(0)"',
               'check:doc-sync': 'node -e "process.exit(0)"',
               'check:audit': 'node -e "process.exit(0)"',
             },

@@ -1,6 +1,24 @@
 {
   "name": "wedding_website",
-  "version": "0.1.0",
+  "version": "2.1.0",
+  "description": "Open-source, self-hostable wedding website and custom gift registry with multi-event RSVPs, seating charts, photo moderation, and interactive 3D scenes.",
+  "homepage": "https://fderuiter.github.io/wedding_website/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fderuiter/wedding_website.git"
+  },
+  "keywords": [
+    "wedding",
+    "wedding-website",
+    "rsvp",
+    "gift-registry",
+    "seating-chart",
+    "nextjs",
+    "prisma",
+    "postgresql",
+    "self-hosted",
+    "docker"
+  ],
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-or-later",
@@ -80,6 +98,7 @@
     "docs:sync": "npx tsx scripts/generate-openapi.ts && npx tsx scripts/generate-docs.ts --skip-openapi",
     "check:setup-guides": "npx tsx scripts/verify-setup-guides.ts",
     "check:spec-contracts": "npx tsx scripts/verify-spec-contracts.ts",
+    "check:version-parity": "npx tsx scripts/prepare-release.ts --check",
     "check:static": "npx tsx scripts/check-quality.ts --static",
     "check:pre-push": "npx tsx scripts/check-quality.ts --pre-push",
     "check:quality": "npx tsx scripts/check-quality.ts",

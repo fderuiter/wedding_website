@@ -15,6 +15,7 @@ export const DOCKER_OR_DEPS_EXACT_PATHS = new Set([
   '.env.ci',
   'docker-compose.yml',
   'docker-compose.ci.yml',
+  'docker-compose.ghcr.yml',
   'docker-compose.rollout.yml',
   'package.json',
   'package-lock.json',

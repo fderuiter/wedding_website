@@ -4107,14 +4107,17 @@ export function verifyDeploymentRunbooks(
     const adopterActionLineMatch = topReleaseBody.match(
       /^>\s*\*\*Adopter Action Required\*\*:\s*(Yes|No)\b.*$/m
     );
+    const hasPost010AdopterActionYes = /^>\s*\*\*Adopter Action Required\*\*:\s*Yes\b/m.test(
+      post010Body
+    );
     if (!adopterActionLineMatch) {
       errors.push(
         `CHANGELOG.md (${topReleaseHeading}): Missing \`> **Adopter Action Required**: Yes|No\` callout (Remediation: Add the Adopter Action Required callout per docs/versioning.md)`
       );
     } else if (
       hasPost010BreakingOrSchemaChanges &&
-      releaseCount === 1 &&
-      adopterActionLineMatch[1] !== 'Yes'
+      releaseCount >= 1 &&
+      !hasPost010AdopterActionYes
     ) {
       errors.push(
         `CHANGELOG.md (${topReleaseHeading}): Sets \`Adopter Action Required: No\` despite ${postBaselineMigrations.length} post-0.1.0 migrations, ${post010EnvKeys.length} added envSchema keys, and ${composeContract.requiredVars.length} Docker Compose \`:?\` guards (Remediation: Set \`> **Adopter Action Required**: Yes\` and document operator migration steps in CHANGELOG.md)`
