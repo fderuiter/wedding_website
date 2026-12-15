@@ -1,4 +1,8 @@
 import { ARCHETYPE_PRESETS, type ArchetypeId } from '@/lib/sampleData/archetypes';
+import {
+  getArchetypeSchedule,
+  getArchetypeScheduleFromWeddingDate,
+} from '@/lib/sampleData/relativeDates';
 import type { RegistryShippingAddress } from '@/features/registry';
 import { DEFAULT_MODULE_CONFIG } from '@/lib/modules';
 import { splitMemberFullName } from '@/utils/invitationValidation';
@@ -194,7 +198,6 @@ interface ArchetypeMeta {
   latitude: number;
   longitude: number;
   timezone: string;
-  weddingDate: string;
   themePreset: 'classic' | 'modern' | 'romantic';
   colorPrimary: string;
   colorSecondary: string;
@@ -217,11 +220,10 @@ const ARCHETYPE_META: Record<ArchetypeId, ArchetypeMeta> = {
     latitude: 44.9778,
     longitude: -93.265,
     timezone: 'America/Chicago',
-    weddingDate: '2026-09-19T16:00:00.000Z',
     themePreset: 'classic',
     colorPrimary: '#991B1B',
     colorSecondary: '#B45309',
-    paymentHandle: '@AlexAndTaylor2026',
+    paymentHandle: '@AlexAndTaylorDemo',
     heroSubtitle: 'Join us under the oaks in Minneapolis',
     storyText:
       'Welcome to our wedding showcase! From coffee dates along the riverfront to weekends baking at home, we cannot wait to gather our favorite people under one roof.\n\nExplore the weekend schedule, RSVP with your invitation code, or browse our registry below.',
@@ -241,7 +243,6 @@ const ARCHETYPE_META: Record<ArchetypeId, ArchetypeMeta> = {
     latitude: 25.6938,
     longitude: -80.1628,
     timezone: 'America/New_York',
-    weddingDate: '2026-11-14T17:00:00.000Z',
     themePreset: 'modern',
     colorPrimary: '#0F766E',
     colorSecondary: '#0369A1',
@@ -265,7 +266,6 @@ const ARCHETYPE_META: Record<ArchetypeId, ArchetypeMeta> = {
     latitude: 38.2919,
     longitude: -122.458,
     timezone: 'America/Los_Angeles',
-    weddingDate: '2026-10-10T16:30:00.000Z',
     themePreset: 'romantic',
     colorPrimary: '#831843',
     colorSecondary: '#6D28D9',
@@ -284,12 +284,21 @@ export function isValidArchetypeId(value: unknown): value is ArchetypeId {
   return value === 'classic' || value === 'destination' || value === 'romantic';
 }
 
+export interface BuildArchetypeSeedOptions {
+  referenceDate?: Date;
+  anchorWeddingDate?: Date | string;
+}
+
 export function buildArchetypeSeedSnapshot(
   archetype: ArchetypeId = 'classic',
+  options?: BuildArchetypeSeedOptions,
 ): StaticDemoSnapshot {
   const resolvedArchetype: ArchetypeId = isValidArchetypeId(archetype) ? archetype : 'classic';
   const preset = ARCHETYPE_PRESETS[resolvedArchetype];
   const meta = ARCHETYPE_META[resolvedArchetype];
+  const schedule = options?.anchorWeddingDate
+    ? getArchetypeScheduleFromWeddingDate(resolvedArchetype, options.anchorWeddingDate)
+    : getArchetypeSchedule(resolvedArchetype, options?.referenceDate);
   const nowIso = '2026-05-01T12:00:00.000Z';
 
   const media: DemoMediaRecord[] = [];
@@ -326,7 +335,7 @@ export function buildArchetypeSeedSnapshot(
       itemType: item.itemType ?? 'PHYSICAL',
       paymentHandleType: isGroup ? 'Venmo' : null,
       paymentHandle: isGroup ? meta.paymentHandle : null,
-      vendorUrl: item.itemType === 'PHYSICAL' ? `https://example.com/shop/${itemId}` : null,
+      vendorUrl: item.vendorUrl ?? null,
       isGroupGift: isGroup,
       isMostWanted: Boolean(item.isMostWanted),
       displayOrder: idx,
@@ -349,7 +358,7 @@ export function buildArchetypeSeedSnapshot(
     note: store.note ?? null,
     displayOrder: idx,
     isVisible: store.isVisible !== false,
-    isSample: false,
+    isSample: true,
     createdAt: nowIso,
     updatedAt: nowIso,
   }));
@@ -614,7 +623,7 @@ export function buildArchetypeSeedSnapshot(
       promoCode: item.promoCode ?? null,
       bookingUrl: item.promoCode ? item.website : null,
       roomRate: item.roomRate ?? null,
-      cutoffDate: item.promoCode ? '2026-08-15' : null,
+      cutoffDate: item.promoCode ? schedule.hotelCutoffDate : null,
       shuttleInfo: item.promoCode ? 'Complimentary shuttle departs 45 minutes before ceremony.' : null,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -626,8 +635,8 @@ export function buildArchetypeSeedSnapshot(
       id: 'sub-1',
       title: 'Welcome Dinner & Cocktails',
       description: 'Join us for drinks and welcoming appetizers as guests arrive.',
-      startTime: '2026-09-18T18:00:00.000Z',
-      endTime: '2026-09-18T21:00:00.000Z',
+      startTime: schedule.resolveEventIso(-1, '18:00'),
+      endTime: schedule.resolveEventIso(-1, '21:00'),
       locationName: 'Sunset Terrace',
       location: `${meta.venueAddress}, ${meta.venueCity}`,
       attireRules: 'Cocktail Chic',
@@ -642,8 +651,8 @@ export function buildArchetypeSeedSnapshot(
       id: 'sub-2',
       title: 'Wedding Ceremony',
       description: `Exchange of vows at ${meta.venueName}.`,
-      startTime: '2026-09-19T15:30:00.000Z',
-      endTime: '2026-09-19T16:30:00.000Z',
+      startTime: schedule.resolveEventIso(0, '15:30'),
+      endTime: schedule.resolveEventIso(0, '16:30'),
       locationName: resolvedArchetype === 'classic' ? 'Grand Oak Lawn' : meta.venueName,
       location: `${meta.venueAddress}, ${meta.venueCity}`,
       attireRules: 'Formal / Black Tie Optional',
@@ -658,8 +667,8 @@ export function buildArchetypeSeedSnapshot(
       id: 'sub-3',
       title: 'Reception & Dancing',
       description: 'Dinner, toasts, and dancing late into the night.',
-      startTime: '2026-09-19T17:00:00.000Z',
-      endTime: '2026-09-19T23:30:00.000Z',
+      startTime: schedule.resolveEventIso(0, '17:00'),
+      endTime: schedule.resolveEventIso(0, '23:30'),
       locationName:
         resolvedArchetype === 'classic' ? 'Lakeside Ballroom' : 'Grand Pavilion Ballroom',
       location: `${meta.venueAddress}, ${meta.venueCity}`,
@@ -709,8 +718,8 @@ export function buildArchetypeSeedSnapshot(
       id: 'sub-4',
       title: 'Farewell Brunch',
       description: 'Coffee, pastries, and farewell embraces before departures.',
-      startTime: '2026-09-20T10:00:00.000Z',
-      endTime: '2026-09-20T13:00:00.000Z',
+      startTime: schedule.resolveEventIso(1, '10:00'),
+      endTime: schedule.resolveEventIso(1, '13:00'),
       locationName: resolvedArchetype === 'classic' ? 'Garden Pavilion' : 'Garden Conservatory',
       location: `${meta.venueAddress}, ${meta.venueCity}`,
       attireRules: 'Casual',
@@ -919,7 +928,7 @@ export function buildArchetypeSeedSnapshot(
     brideName: meta.partner1Name,
     groomName: meta.partner2Name,
     subdomain: null,
-    weddingDate: meta.weddingDate,
+    weddingDate: schedule.weddingDateIso,
     baseUrl: 'https://showcase.wedding-demo.org',
     venueName: meta.venueName,
     venueAddress: meta.venueAddress,

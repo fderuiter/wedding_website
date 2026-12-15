@@ -458,21 +458,38 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     );
 
     await expect(page.locator('main#main-content')).toBeVisible();
+    await expect(page.getByRole('timer')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('The wedding day is here!');
     await expectZeroAxeViolations(page);
 
-    // Switch archetypes & theme presets live via DemoToolbar
+    // Switch archetypes & theme presets live via DemoToolbar and verify live countdowns
     await page.getByTestId('demo-archetype-select').selectOption('destination');
     await expect(page.getByTestId('demo-sample-code-button')).toContainText('RODRIGUEZ2026');
+    await expect(page.getByRole('timer')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('The wedding day is here!');
     await page.getByTestId('demo-theme-preset-select').selectOption('romantic');
     await expectZeroAxeViolations(page);
+    await page.getByTestId('demo-archetype-select').selectOption('romantic');
+    await expect(page.getByRole('timer')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('The wedding day is here!');
     await page.getByTestId('demo-theme-preset-select').selectOption('classic');
     await page.getByTestId('demo-archetype-select').selectOption('classic');
+    await expect(page.getByRole('timer')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('The wedding day is here!');
     await page.screenshot({ path: '/tmp/pages-demo-guest.png', animations: 'disabled' });
 
     // Gift Registry Interactive Contribution + Storage Persistence + Reset Demo
-    await page.goto(`${origin}${DEMO_BASE_PATH}/registry`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${origin}${DEMO_BASE_PATH}/registry/`, { waitUntil: 'domcontentloaded' });
     await waitForDemoHydration(page);
     await expect(page.locator('body')).toContainText('KitchenAid Stand Mixer');
+    await expect(page.locator('a[href*="example.com"]')).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid="external-store-registries-section"] a[href]')
+    ).toHaveCount(0);
+    await expect(
+      page.locator('[data-testid^="external-store-locked-"]').first()
+    ).toBeVisible();
+    await expectZeroAxeViolations(page);
 
     const contributeEndpoint = withBasePath('/api/registry/contribute', DEMO_BASE_PATH);
     const targetItemId = 'reg-classic-3';
@@ -534,6 +551,18 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       return json.data?.amountContributed ?? json.amountContributed ?? -1;
     }, itemEndpoint);
     expect(resetAmount).toBe(initialAmount);
+
+    // Things to Do & Hotel Blocks: zero example.com links and zero expired cutoff banners across all archetypes
+    await page.goto(`${origin}${DEMO_BASE_PATH}/things-to-do/`, { waitUntil: 'domcontentloaded' });
+    await waitForDemoHydration(page);
+    for (const archetype of ['classic', 'destination', 'romantic'] as const) {
+      await page.getByTestId('demo-archetype-select').selectOption(archetype);
+      await expect(page.locator('a[href*="example.com"]')).toHaveCount(0);
+      await expect(page.getByTestId('hotel-cutoff-expired-banner')).toHaveCount(0);
+    }
+    await page.getByTestId('demo-archetype-select').selectOption('classic');
+    await expectZeroAxeViolations(page);
+    await page.screenshot({ path: '/tmp/pages-demo-things-to-do.png', animations: 'disabled' });
 
     // First-Run Setup Wizard Persona & Accessibility
     await page.getByTestId('demo-persona-setup').click();

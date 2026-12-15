@@ -29,6 +29,7 @@ import {
   invalidateOnboardingMilestones,
   invalidateSampleDataCaches,
 } from '@/lib/adminCacheSync';
+import { getArchetypeSchedule } from '@/lib/sampleData/relativeDates';
 import {
   FEATURE_METADATA,
   resolveModuleConfig,
@@ -432,7 +433,11 @@ function SetupWizardContent({
     const patch: Record<string, unknown> = {};
     if (!partner1Name) patch.partner1Name = demo?.configOverrides.partner1Name || 'Alex';
     if (!partner2Name) patch.partner2Name = demo?.configOverrides.partner2Name || 'Taylor';
-    if (!weddingDate) patch.weddingDate = demo?.configOverrides.weddingDate || '2026-09-19';
+    if (!weddingDate) {
+      patch.weddingDate =
+        demo?.configOverrides.weddingDate ||
+        getArchetypeSchedule('classic').weddingDateOnly;
+    }
     if (!baseUrl) patch.baseUrl = 'https://ourwedding-showcase.org';
     if (!venueName) patch.venueName = demo?.configOverrides.venueName || 'The Glasshouse Estate';
     if (!venueCity) patch.venueCity = demo?.configOverrides.venueCity || 'Chicago';

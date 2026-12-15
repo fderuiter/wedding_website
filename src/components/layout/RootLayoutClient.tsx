@@ -482,7 +482,7 @@ export default function RootLayoutClient({
   });
 
   const layoutTree = (
-    <DemoProvider enabled={isStaticExport}>
+    <DemoProvider enabled={isStaticExport} serverWeddingDate={config.weddingDate}>
       <RootLayoutInner
         config={config}
         faqs={faqs}
