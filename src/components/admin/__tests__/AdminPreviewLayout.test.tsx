@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import AdminPreviewLayout from '../AdminPreviewLayout';
@@ -705,5 +705,93 @@ describe('AdminPreviewLayout studio draft preservation & accessibility', () => {
     expect(editorTab).toHaveAttribute('aria-selected', 'true');
 
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('omits mobile tabs and exposes named region landmarks on desktop (>= 768px) viewports, transitioning cleanly to tabpanels on mobile (< 768px)', async () => {
+    const originalMatchMedia = window.matchMedia;
+    let isDesktopMatches = true;
+    const listeners = new Set<() => void>();
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: jest.fn((query: string) => ({
+        matches: query.includes('768px') ? isDesktopMatches : false,
+        media: query,
+        onchange: null,
+        addEventListener: (_event: string, cb: () => void) => listeners.add(cb),
+        removeEventListener: (_event: string, cb: () => void) => listeners.delete(cb),
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })),
+    });
+
+    try {
+      const { container } = render(
+        <ToastProvider>
+          <AdminPreviewLayout
+            previewUrl="/things-to-do"
+            draftType="attractions"
+            draftData={[]}
+          >
+            <MockStudioEditor />
+          </AdminPreviewLayout>
+        </ToastProvider>
+      );
+
+      // Desktop (>= 768px): mobile tabs are unmounted, panes expose named regions with preserved IDs
+      expect(screen.queryByTestId('studio-mobile-tabs')).not.toBeInTheDocument();
+      expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+      expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
+
+      const leftPane = screen.getByTestId('studio-left-pane');
+      const rightPane = screen.getByTestId('studio-right-pane');
+
+      expect(leftPane).toHaveAttribute('id', 'studio-left-pane');
+      expect(leftPane).toHaveAttribute('role', 'region');
+      expect(leftPane).toHaveAttribute('aria-label', 'Studio editor');
+      expect(leftPane).not.toHaveAttribute('aria-labelledby');
+
+      expect(rightPane).toHaveAttribute('id', 'studio-right-pane');
+      expect(rightPane).toHaveAttribute('role', 'region');
+      expect(rightPane).toHaveAttribute('aria-label', 'Studio preview');
+      expect(rightPane).not.toHaveAttribute('aria-labelledby');
+
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Transition to mobile (< 768px): mobile tabs mount and panes switch to valid tabpanels
+      act(() => {
+        isDesktopMatches = false;
+        listeners.forEach((cb) => cb());
+      });
+
+      const mobileTabs = screen.getByTestId('studio-mobile-tabs');
+      expect(mobileTabs).toHaveAttribute('role', 'tablist');
+      expect(within(mobileTabs).getByTestId('studio-mobile-tab-editor')).toHaveAttribute(
+        'aria-controls',
+        'studio-left-pane'
+      );
+      expect(within(mobileTabs).getByTestId('studio-mobile-tab-preview')).toHaveAttribute(
+        'aria-controls',
+        'studio-right-pane'
+      );
+
+      expect(leftPane).toHaveAttribute('role', 'tabpanel');
+      expect(leftPane).toHaveAttribute('aria-labelledby', 'studio-mobile-tab-editor');
+      expect(leftPane).not.toHaveAttribute('aria-label');
+
+      expect(rightPane).toHaveAttribute('role', 'tabpanel');
+      expect(rightPane).toHaveAttribute('aria-labelledby', 'studio-mobile-tab-preview');
+      expect(rightPane).not.toHaveAttribute('aria-label');
+
+      expect(await axe(container)).toHaveNoViolations();
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });

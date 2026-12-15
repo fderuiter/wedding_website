@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { Icon } from '@/components/ui/Icon';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { formatDate } from '@/utils/intl';
 import { apiClient } from '@/features/admin';
 import { withBasePath } from '@/lib/basePath';
@@ -351,6 +352,7 @@ export default function AdminPreviewLayout({
   };
 
   const iframeSrc = buildPreviewIframeSrc(resolvedPreviewUrl);
+  const isDesktop = useMediaQuery('(min-width: 768px)');
 
   return (
     <div
@@ -362,37 +364,40 @@ export default function AdminPreviewLayout({
       }}
     >
       {/* Mobile Full-Width Workspace Switcher */}
-      <SegmentedTabs<'editor' | 'preview'>
-        aria-label="Studio workspace views"
-        data-testid="studio-mobile-tabs"
-        variant="underline"
-        layout="stretch"
-        value={activeMobilePane}
-        onChange={selectMobilePane}
-        className="md:hidden shrink-0 z-20"
-        tabs={[
-          {
-            value: 'editor',
-            id: 'studio-mobile-tab-editor',
-            panelId: 'studio-left-pane',
-            'data-testid': 'studio-mobile-tab-editor',
-            label: 'Editor',
-          },
-          {
-            value: 'preview',
-            id: 'studio-mobile-tab-preview',
-            panelId: 'studio-right-pane',
-            'data-testid': 'studio-mobile-tab-preview',
-            label: 'Live Preview',
-          },
-        ]}
-      />
+      {!isDesktop && (
+        <SegmentedTabs<'editor' | 'preview'>
+          aria-label="Studio workspace views"
+          data-testid="studio-mobile-tabs"
+          variant="underline"
+          layout="stretch"
+          value={activeMobilePane}
+          onChange={selectMobilePane}
+          className="md:hidden shrink-0 z-20"
+          tabs={[
+            {
+              value: 'editor',
+              id: 'studio-mobile-tab-editor',
+              panelId: 'studio-left-pane',
+              'data-testid': 'studio-mobile-tab-editor',
+              label: 'Editor',
+            },
+            {
+              value: 'preview',
+              id: 'studio-mobile-tab-preview',
+              panelId: 'studio-right-pane',
+              'data-testid': 'studio-mobile-tab-preview',
+              label: 'Live Preview',
+            },
+          ]}
+        />
+      )}
 
       {/* Editor Pane */}
       <div
         id="studio-left-pane"
-        role="tabpanel"
-        aria-labelledby="studio-mobile-tab-editor"
+        role={isDesktop ? 'region' : 'tabpanel'}
+        aria-label={isDesktop ? 'Studio editor' : undefined}
+        aria-labelledby={isDesktop ? undefined : 'studio-mobile-tab-editor'}
         data-testid="studio-left-pane"
         data-scroll-region=""
         className={`${
@@ -563,8 +568,9 @@ export default function AdminPreviewLayout({
       {/* Preview Pane */}
       <div
         id="studio-right-pane"
-        role="tabpanel"
-        aria-labelledby="studio-mobile-tab-preview"
+        role={isDesktop ? 'region' : 'tabpanel'}
+        aria-label={isDesktop ? 'Studio preview' : undefined}
+        aria-labelledby={isDesktop ? undefined : 'studio-mobile-tab-preview'}
         data-testid="studio-right-pane"
         className={`${
           activeMobilePane === 'preview' ? 'flex' : 'hidden'

@@ -686,4 +686,41 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
       global.fetch = originalFetch;
     }
   });
+
+  it('links every tab aria-controls to a mounted shared SegmentedTabPanel across 3-tab and 4-tab FAQ modes with zero axe violations', async () => {
+    const { container } = renderOpenHelpDialog(
+      {
+        ...sampleConfig,
+        faqs: [
+          {
+            id: 'faq-a11y-1',
+            question: 'Is parking available?',
+            answer: 'Complimentary valet parking is included.',
+            isVisible: true,
+          },
+        ],
+      },
+      'passcode'
+    );
+
+    const panel = screen.getByRole('tabpanel');
+    const panelId = panel.getAttribute('id');
+    expect(panelId).toBeTruthy();
+    expect(panelId).toMatch(/-panel$/);
+    expect(panel).toHaveAttribute('tabIndex', '0');
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(4);
+    for (const tab of tabs) {
+      const controlsId = tab.getAttribute('aria-controls');
+      expect(controlsId).toBe(panelId);
+      expect(document.getElementById(controlsId!)).toBe(panel);
+    }
+
+    const faqTab = screen.getByRole('tab', { name: /Wedding Q&A/i });
+    fireEvent.click(faqTab);
+    expect(panel).toHaveAttribute('aria-labelledby', faqTab.getAttribute('id'));
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

@@ -25,6 +25,7 @@ import type {
 } from '@/features/sub-events';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
+import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { useGuestHelp } from '@/components/guest/GuestHelpModal';
 import { joinEventLocations, resolveDirectionsUrl } from '@/utils/maps';
 import {
@@ -752,7 +753,6 @@ export default function InteractiveTimeline({
   }, [normalizedEvents]);
 
   const [activeCategory, setActiveCategory] = useState<string>('All');
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const activeCategorySlug = useMemo(() => slugifyCategory(activeCategory), [activeCategory]);
 
@@ -841,28 +841,6 @@ export default function InteractiveTimeline({
     },
     []
   );
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      nextIndex = (index + 1) % categories.length;
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      nextIndex = (index - 1 + categories.length) % categories.length;
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      nextIndex = 0;
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      nextIndex = categories.length - 1;
-    }
-
-    if (nextIndex !== null) {
-      setActiveCategory(categories[nextIndex]);
-      tabRefs.current[nextIndex]?.focus();
-    }
-  };
 
   const exportableEvents = useMemo(
     () =>
@@ -980,8 +958,14 @@ export default function InteractiveTimeline({
 
       {/* Category Filter Tabs */}
       {categories.length > 1 && (
-        <div className="flex flex-wrap justify-center gap-2 mb-10" role="tablist" aria-label="Schedule category filters">
-          {categories.map((cat, index) => {
+        <SegmentedTabs
+          variant="custom"
+          aria-label="Schedule category filters"
+          panelId="timeline-events-panel"
+          tabListClassName="flex flex-wrap justify-center gap-2 mb-10"
+          value={activeCategory}
+          onChange={setActiveCategory}
+          tabs={categories.map((cat) => {
             const isActive = activeCategory.toLowerCase() === cat.toLowerCase();
             const catSlug = slugifyCategory(cat);
             const catColor = globalCategoryColors[cat] || globalCategoryColors[cat.toLowerCase()];
@@ -1003,28 +987,16 @@ export default function InteractiveTimeline({
               };
             }
 
-            return (
-              <button
-                key={cat}
-                ref={(el) => {
-                  tabRefs.current[index] = el;
-                }}
-                id={`timeline-tab-${catSlug}`}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-controls="timeline-events-panel"
-                tabIndex={isActive ? 0 : -1}
-                style={tabStyle}
-                className="px-5 py-2 rounded-full text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary shadow-[var(--shadow-sm)] hover:opacity-90"
-                onClick={() => setActiveCategory(cat)}
-                onKeyDown={(e) => handleKeyDown(e, index)}
-              >
-                {cat}
-              </button>
-            );
+            return {
+              value: cat,
+              id: `timeline-tab-${catSlug}`,
+              label: cat,
+              style: tabStyle,
+              className:
+                'px-5 py-2 rounded-full text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary shadow-[var(--shadow-sm)] hover:opacity-90',
+            };
           })}
-        </div>
+        />
       )}
 
       {/* Schedule RSVP Deadline or Closed Notice (when not hoisted by parent portal) */}
@@ -1059,11 +1031,10 @@ export default function InteractiveTimeline({
       )}
 
       {/* Timeline Event Cards or EmptyState */}
-      <div
+      <SegmentedTabPanel
         id="timeline-events-panel"
-        role="tabpanel"
-        aria-labelledby={`timeline-tab-${activeCategorySlug}`}
-        tabIndex={0}
+        tabId={`timeline-tab-${activeCategorySlug}`}
+        active={categories.length > 1}
       >
         {filteredEvents.length === 0 ? (
           <EmptyState
@@ -1357,7 +1328,7 @@ export default function InteractiveTimeline({
             ))}
           </div>
         )}
-      </div>
+      </SegmentedTabPanel>
     </section>
   );
 }

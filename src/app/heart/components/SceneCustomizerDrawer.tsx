@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { Overlay } from '@/components/ui/Overlay';
+import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import type {
   Scene3DAnimationId,
   Scene3DAssetId,
@@ -186,12 +187,6 @@ export function SceneCustomizerDrawer({
   const [activeTab, setActiveTab] = useState<CustomizerTab>('asset');
   const [isMobileModal, setIsMobileModal] = useState<boolean>(() => isMobileDrawerViewport());
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
-  const tabRefs = useRef<Record<CustomizerTab, HTMLButtonElement | null>>({
-    asset: null,
-    motion: null,
-    lighting: null,
-    backdrop: null,
-  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -224,26 +219,6 @@ export function SceneCustomizerDrawer({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, isMobileModal, onClose]);
-
-  const handleTabKeyDown = (event: React.KeyboardEvent, currentIndex: number) => {
-    let nextIndex: number | null = null;
-    if (event.key === 'ArrowRight') {
-      nextIndex = (currentIndex + 1) % TABS.length;
-    } else if (event.key === 'ArrowLeft') {
-      nextIndex = (currentIndex - 1 + TABS.length) % TABS.length;
-    } else if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (event.key === 'End') {
-      nextIndex = TABS.length - 1;
-    }
-
-    if (nextIndex !== null) {
-      event.preventDefault();
-      const nextTab = TABS[nextIndex].id;
-      setActiveTab(nextTab);
-      tabRefs.current[nextTab]?.focus();
-    }
-  };
 
   if (!isOpen) {
     return null;
@@ -295,47 +270,36 @@ export function SceneCustomizerDrawer({
           </button>
         </div>
 
-        <div
-          role="tablist"
+        <SegmentedTabs<CustomizerTab>
+          variant="custom"
           aria-label="Scene customization tabs"
-          className="grid grid-cols-4 gap-1 border-b border-white/10"
-        >
-          {TABS.map((tab, idx) => {
+          idPrefix="scene"
+          panelId="scene-customizer-panel"
+          tabListClassName="grid grid-cols-4 gap-1 border-b border-white/10"
+          value={activeTab}
+          onChange={setActiveTab}
+          tabs={TABS.map((tab) => {
             const isSelected = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[tab.id] = el;
-                }}
-                id={`scene-tab-${tab.id}`}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                aria-controls={`scene-panel-${tab.id}`}
-                tabIndex={isSelected ? 0 : -1}
-                onClick={() => setActiveTab(tab.id)}
-                onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                className={`flex flex-col items-center gap-1 border-b-2 pb-2 pt-1 text-xs font-medium tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f2ca50] ${
-                  isSelected
-                    ? 'border-[#f2ca50] font-semibold text-[#f2ca50]'
-                    : 'border-transparent text-[#d0c5af] hover:text-[#e6e1e5]'
-                }`}
-              >
-                <TabIcon tab={tab.id} />
-                <span>{tab.label}</span>
-              </button>
-            );
+            return {
+              value: tab.id,
+              id: `scene-tab-${tab.id}`,
+              label: tab.label,
+              icon: <TabIcon tab={tab.id} />,
+              className: `flex flex-col items-center gap-1 border-b-2 pb-2 pt-1 text-xs font-medium tracking-wide transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f2ca50] ${
+                isSelected
+                  ? 'border-[#f2ca50] font-semibold text-[#f2ca50]'
+                  : 'border-transparent text-[#d0c5af] hover:text-[#e6e1e5]'
+              }`,
+            };
           })}
-        </div>
+        />
       </div>
 
       {/* Middle Scrollable Panel */}
-      <div
-        id={`scene-panel-${activeTab}`}
-        role="tabpanel"
-        aria-labelledby={`scene-tab-${activeTab}`}
-        className="flex-1 overflow-y-auto py-4 pr-1"
+      <SegmentedTabPanel
+        id="scene-customizer-panel"
+        tabId={`scene-tab-${activeTab}`}
+        className="flex-1 overflow-y-auto py-4 pr-1 focus-visible:ring-[#f2ca50]"
       >
         {activeTab === 'asset' && (
           <div className="flex flex-col gap-4">
@@ -511,7 +475,7 @@ export function SceneCustomizerDrawer({
             </p>
           </div>
         )}
-      </div>
+      </SegmentedTabPanel>
 
       {/* Sticky Footer */}
       <div className="flex flex-col gap-2 border-t border-white/10 pt-4">

@@ -1,6 +1,9 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { axe, toHaveNoViolations } from 'jest-axe';
 import HeartClient from '../HeartClient';
+
+expect.extend(toHaveNoViolations);
 import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { ThemeProvider } from '@/components/ThemeProvider';
@@ -531,5 +534,48 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
         process.env.NEXT_PUBLIC_BASE_PATH = previousBasePath;
       }
     }
+  });
+
+  it('links every tab aria-controls to the mounted focusable scene-customizer-panel and passes axe', async () => {
+    const { container } = render(
+      <SceneCustomizerDrawer
+        isOpen={true}
+        onClose={jest.fn()}
+        activeScene={{
+          asset: 'extruded-heart',
+          animation: 'classic-spin',
+          lighting: 'candlelight-studio',
+          backdrop: 'starlight-noir',
+        }}
+        primaryColor="#B91C1C"
+        secondaryColor="#F2CA50"
+        onSelectAsset={jest.fn()}
+        onSelectAnimation={jest.fn()}
+        onSelectLighting={jest.fn()}
+        onSelectBackdrop={jest.fn()}
+        onResetDefaults={jest.fn()}
+        isAdmin={false}
+      />,
+    );
+
+    const panel = screen.getByRole('tabpanel');
+    expect(panel).toHaveAttribute('id', 'scene-customizer-panel');
+    expect(panel).toHaveAttribute('aria-labelledby', 'scene-tab-asset');
+    expect(panel).toHaveAttribute('tabIndex', '0');
+    expect(panel).toHaveClass('overflow-y-auto', 'focus-visible:ring-2');
+
+    const tabs = screen.getAllByRole('tab');
+    expect(tabs).toHaveLength(4);
+    for (const tab of tabs) {
+      const controlsId = tab.getAttribute('aria-controls');
+      expect(controlsId).toBe('scene-customizer-panel');
+      expect(document.getElementById(controlsId!)).toBe(panel);
+    }
+
+    // Switching tabs updates aria-labelledby while keeping the shared panel mounted
+    fireEvent.click(screen.getByRole('tab', { name: 'Motion' }));
+    expect(panel).toHaveAttribute('aria-labelledby', 'scene-tab-motion');
+
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

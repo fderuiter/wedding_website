@@ -457,6 +457,7 @@ export default function HeartClient({
       : 'bottom-16';
   const [interacted, setInteracted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+  const [hasToggledPause, setHasToggledPause] = useState(false);
   const [scale, setScale] = useState(0.6);
   const [resetKey, setResetKey] = useState(0);
   const [canvasInstanceKey, setCanvasInstanceKey] = useState(0);
@@ -527,6 +528,7 @@ export default function HeartClient({
   }, []);
   const handleTogglePause = useCallback(() => {
     setIsPaused((prev) => !prev);
+    setHasToggledPause(true);
   }, []);
   const handleContextLost = useCallback(() => {
     setIsContextLost(true);
@@ -668,6 +670,11 @@ export default function HeartClient({
       : `Interactive 3D ${activeAssetTitle}`;
   const isRuntimeFallback = isContextLost || hasSceneError;
   const isFallbackActive = webglSupported === false || isRuntimeFallback;
+  const pauseAnnouncement = hasToggledPause
+    ? isPaused
+      ? 'Animation paused.'
+      : 'Animation resumed.'
+    : '';
 
   return (
     <div
@@ -678,6 +685,15 @@ export default function HeartClient({
     >
       <h1 className="sr-only">{pageHeading}</h1>
       <div
+        className="sr-only"
+        role={pauseAnnouncement ? 'status' : undefined}
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="heart-animation-status"
+      >
+        {pauseAnnouncement}
+      </div>
+      <div
         className={`absolute top-0 z-[60] m-4 flex flex-wrap justify-end gap-2 transition-all duration-300 ${
           isDrawerOpen ? 'right-0 sm:right-[376px]' : 'right-0'
         }`}
@@ -686,7 +702,6 @@ export default function HeartClient({
           type="button"
           variant="inverse"
           size="sm"
-          pressed={isPaused}
           onClick={handleTogglePause}
         >
           {isPaused ? 'Resume Animation' : 'Pause Animation'}

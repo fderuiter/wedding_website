@@ -710,7 +710,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
   });
 
-  it('toggles Pause Animation / Resume Animation with aria-pressed, halts WebGL and fallback motion, and renders keyboard hint (WCAG 2.2.2)', () => {
+  it('toggles Pause Animation / Resume Animation without aria-pressed, announces state via polite status, halts WebGL and fallback motion, and renders keyboard hint (WCAG 2.2.2)', () => {
     const { unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
 
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
@@ -718,7 +718,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     );
 
     const pauseBtn = screen.getByRole('button', { name: 'Pause Animation' });
-    expect(pauseBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(pauseBtn).not.toHaveAttribute('aria-pressed');
 
     // Unpaused frame rotates Sparkles and idle heart
     advancePhysicsFrame();
@@ -728,7 +728,11 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     // Pause animation
     fireEvent.click(pauseBtn);
     const resumeBtn = screen.getByRole('button', { name: 'Resume Animation' });
-    expect(resumeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(resumeBtn).not.toHaveAttribute('aria-pressed');
+    const animationStatus = screen.getByTestId('heart-animation-status');
+    expect(animationStatus).toHaveAttribute('role', 'status');
+    expect(animationStatus).toHaveAttribute('aria-live', 'polite');
+    expect(animationStatus).toHaveTextContent('Animation paused.');
 
     mockMainBodyApi.setRotation.mockClear();
     const pausedSparklesY = mockSparklesPoints.rotation.y;
@@ -738,10 +742,10 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     // Resume animation
     fireEvent.click(resumeBtn);
-    expect(screen.getByRole('button', { name: 'Pause Animation' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Pause Animation' })).not.toHaveAttribute(
       'aria-pressed',
-      'false',
     );
+    expect(screen.getByTestId('heart-animation-status')).toHaveTextContent('Animation resumed.');
     advancePhysicsFrame();
     expect(mockSparklesPoints.rotation.y).toBeGreaterThan(pausedSparklesY);
     expect(mockMainBodyApi.setRotation).toHaveBeenCalled();
@@ -759,10 +763,10 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(fallbackSvg).toHaveClass('animate-pulse');
 
     fireEvent.click(screen.getByRole('button', { name: 'Pause Animation' }));
-    expect(screen.getByRole('button', { name: 'Resume Animation' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Resume Animation' })).not.toHaveAttribute(
       'aria-pressed',
-      'true',
     );
+    expect(screen.getByTestId('heart-animation-status')).toHaveTextContent('Animation paused.');
     expect(fallbackSvg).toHaveClass('animate-none');
     expect(fallbackSvg).not.toHaveClass('animate-pulse');
   });
@@ -893,7 +897,8 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
       advancePhysicsFrame();
 
-      expect(screen.getByRole('status')).toHaveTextContent('I love you!');
+      const statusRegions = screen.getAllByRole('status');
+      expect(statusRegions.some((el) => el.textContent?.includes('I love you!'))).toBe(true);
       expect(
         screen.getByRole('button', {
           name: /Secret message revealed: I love you!/,
@@ -1207,9 +1212,8 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     // Pause idle animation and verify directional buttons still work
     fireEvent.click(screen.getByRole('button', { name: 'Pause Animation' }));
-    expect(screen.getByRole('button', { name: 'Resume Animation' })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Resume Animation' })).not.toHaveAttribute(
       'aria-pressed',
-      'true',
     );
 
     fireEvent.click(downButton);
