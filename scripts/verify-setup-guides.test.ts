@@ -40,7 +40,7 @@ function copyFixtureFiles(srcRoot: string, destRoot: string): void {
     'docs/developer-setup.md',
     'docs/runtime-contract.md',
     'docs/versioning.md',
-    '.github/CONTRIBUTING.md',
+    'CONTRIBUTING.md',
     '.github/TESTING.md',
     'AGENTS.md',
     '.github/ISSUE_TEMPLATE/documentation.yml',
@@ -194,7 +194,7 @@ describe('verify-setup-guides contract check', () => {
   });
 
   it('rejects stale issue template names, /app/src/utils/ container paths, non-strict lint claims, and missing shared pre-push profile reference in CONTRIBUTING.md', () => {
-    const contributingPath = path.join(tempDir, '.github/CONTRIBUTING.md');
+    const contributingPath = path.join(tempDir, 'CONTRIBUTING.md');
     const driftedContributing = fs
       .readFileSync(contributingPath, 'utf8')
       .replace(/Documentation Improvement/g, 'Docs Improvement')
@@ -323,7 +323,7 @@ describe('verify-setup-guides contract check', () => {
         'scripts/check-quality.ts: prePushSteps must include "lint:unused"',
         'scripts/check-quality.ts: prePushSteps must exclude heavy step "docs:build"',
         '.githooks/pre-push: Must invoke "check:standalone" with "--static-only" so pre-push runs without a prior .next build',
-        '.github/CONTRIBUTING.md: "npm run check:doc-sync" documentation is missing DEFAULT_DOC_FILES entry "GENERATED_SCHEMAS.md"',
+        'CONTRIBUTING.md: "npm run check:doc-sync" documentation is missing DEFAULT_DOC_FILES entry "GENERATED_SCHEMAS.md"',
       ])
     );
   });
@@ -680,7 +680,7 @@ describe('verify-setup-guides contract check', () => {
         .replace('/blob/main/CONTRIBUTING.md', '/blob/main/.github/CONTRIBUTING.md')
     );
 
-    const contributingPath = path.join(tempDir, '.github/CONTRIBUTING.md');
+    const contributingPath = path.join(tempDir, 'CONTRIBUTING.md');
     fs.writeFileSync(
       contributingPath,
       fs
@@ -715,7 +715,7 @@ describe('verify-setup-guides contract check', () => {
         'src/app/project-info/ProjectInfoClient.tsx: Must list supported hosting target "Railway & Render" from DEPLOYMENT.md Support Tier Matrix',
         'src/app/project-info/ProjectInfoClient.tsx: Must prescribe "npm ci" rather than "npm install"',
         'src/app/project-info/ProjectInfoClient.tsx: Must link CONTRIBUTING.md to root "CONTRIBUTING.md"',
-        '.github/CONTRIBUTING.md: "Run All Quality Checks" (npm run quality) summary must include "npm run build:export"',
+        'CONTRIBUTING.md: "Run All Quality Checks" (npm run quality) summary must include "npm run build:export"',
         'docs/developer-setup.md: Missing interactive demo runtime module documentation for "src/lib/staticDemo/runtime.ts"',
         'README.md: Must cross-link to canonical demo setup guide "docs/developer-setup.md" (verified via rewriteMarkdownLinks -> /development/developer-setup)',
       ])

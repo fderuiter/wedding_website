@@ -632,7 +632,7 @@ export function verifySetupGuides(
     'docs/developer-setup.md',
     'docs/runtime-contract.md',
     'docs/versioning.md',
-    '.github/CONTRIBUTING.md',
+    'CONTRIBUTING.md',
     '.github/TESTING.md',
     'AGENTS.md',
     '.github/ISSUE_TEMPLATE/documentation.yml',
@@ -717,7 +717,7 @@ export function verifySetupGuides(
     'utf8'
   );
   const versioningRaw = fs.readFileSync(path.join(repoRoot, 'docs/versioning.md'), 'utf8');
-  const contributingRaw = fs.readFileSync(path.join(repoRoot, '.github/CONTRIBUTING.md'), 'utf8');
+  const contributingRaw = fs.readFileSync(path.join(repoRoot, 'CONTRIBUTING.md'), 'utf8');
   const testingRaw = fs.readFileSync(path.join(repoRoot, '.github/TESTING.md'), 'utf8');
   const agentsRaw = fs.readFileSync(path.join(repoRoot, 'AGENTS.md'), 'utf8');
   const docIssueTemplateRaw = fs.readFileSync(
@@ -1260,7 +1260,7 @@ export function verifySetupGuides(
   }
   for (const [docLabel, docText] of [
     ['AGENTS.md', agentsRaw],
-    ['.github/CONTRIBUTING.md', contributingRaw],
+    ['CONTRIBUTING.md', contributingRaw],
   ] as const) {
     if (
       !docText.includes(UNIFIED_ESLINT_LINT_STAGED_KEY) ||
@@ -1651,27 +1651,27 @@ export function verifySetupGuides(
     }
   }
 
-  // 4. .github/CONTRIBUTING.md canonical contribution, scaffold, pre-commit & doc-sync checks
+  // 4. CONTRIBUTING.md canonical contribution, scaffold, pre-commit & doc-sync checks
   const docTemplateName =
     parseIssueTemplateFrontmatterName(docIssueTemplateRaw) ?? 'Documentation Improvement';
   if (!contributingRaw.includes(docTemplateName)) {
     errors.push(
-      `.github/CONTRIBUTING.md: Must cite exact issue template name "${docTemplateName}" from .github/ISSUE_TEMPLATE/documentation.yml`
+      `CONTRIBUTING.md: Must cite exact issue template name "${docTemplateName}" from .github/ISSUE_TEMPLATE/documentation.yml`
     );
   }
   if (/\bDocs Improvement\b/.test(contributingRaw)) {
     errors.push(
-      `.github/CONTRIBUTING.md: Contains stale issue template name "Docs Improvement" instead of "${docTemplateName}"`
+      `CONTRIBUTING.md: Contains stale issue template name "Docs Improvement" instead of "${docTemplateName}"`
     );
   }
   if (contributingRaw.includes('/app/src/')) {
     errors.push(
-      '.github/CONTRIBUTING.md: Must use repository-relative "src/utils/" instead of container path "/app/src/..."'
+      'CONTRIBUTING.md: Must use repository-relative "src/utils/" instead of container path "/app/src/..."'
     );
   }
   if (/not super strict/i.test(contributingRaw) || /`npm run lint`\s+might help/i.test(contributingRaw)) {
     errors.push(
-      '.github/CONTRIBUTING.md: Must not describe npm run lint as non-strict or optional'
+      'CONTRIBUTING.md: Must not describe npm run lint as non-strict or optional'
     );
   }
   for (const requiredRuleToken of [
@@ -1688,7 +1688,7 @@ export function verifySetupGuides(
     'TESTING.md',
   ]) {
     if (!contributingRaw.includes(requiredRuleToken)) {
-      errors.push(`.github/CONTRIBUTING.md: Missing required contributor reference "${requiredRuleToken}"`);
+      errors.push(`CONTRIBUTING.md: Missing required contributor reference "${requiredRuleToken}"`);
     }
   }
   const contributingCommitSection =
@@ -1699,7 +1699,7 @@ export function verifySetupGuides(
     !contributingCommitSection.includes('lint-staged')
   ) {
     errors.push(
-      '.github/CONTRIBUTING.md: Commit Your Changes section must document ".githooks/pre-commit" running "npx lint-staged"'
+      'CONTRIBUTING.md: Commit Your Changes section must document ".githooks/pre-commit" running "npx lint-staged"'
     );
   }
   if (
@@ -1708,17 +1708,17 @@ export function verifySetupGuides(
     !contributingCommitSection.includes('package-lock.json')
   ) {
     errors.push(
-      '.github/CONTRIBUTING.md: Commit Your Changes section must document ephemeral staged snapshot ("git write-tree" / "scripts/quality/worktree-cache.mjs") and manifest routing ("package-lock.json")'
+      'CONTRIBUTING.md: Commit Your Changes section must document ephemeral staged snapshot ("git write-tree" / "scripts/quality/worktree-cache.mjs") and manifest routing ("package-lock.json")'
     );
   }
   if (/\bgit\s+stash\b/i.test(contributingCommitSection)) {
     errors.push(
-      '.github/CONTRIBUTING.md: Commit Your Changes section must not prescribe or document "git stash"'
+      'CONTRIBUTING.md: Commit Your Changes section must not prescribe or document "git stash"'
     );
   }
   if (/\bsequential\s+workspace\s+checks\b/i.test(contributingCommitSection)) {
     errors.push(
-      '.github/CONTRIBUTING.md: Commit Your Changes section must not claim sequential workspace checks run during pre-commit'
+      'CONTRIBUTING.md: Commit Your Changes section must not claim sequential workspace checks run during pre-commit'
     );
   }
 
@@ -1727,7 +1727,7 @@ export function verifySetupGuides(
     contributingRaw;
   if (!contributingPushSection.includes('.githooks/pre-push')) {
     errors.push(
-      '.github/CONTRIBUTING.md: Push to Your Fork section must document ".githooks/pre-push"'
+      'CONTRIBUTING.md: Push to Your Fork section must document ".githooks/pre-push"'
     );
   }
   if (
@@ -1736,7 +1736,7 @@ export function verifySetupGuides(
     !contributingPushSection.includes('node_modules/.prisma')
   ) {
     errors.push(
-      '.github/CONTRIBUTING.md: Push to Your Fork section must document "--untracked-files=normal", ".route-manifest.json" route-digest hydration, and "node_modules/.prisma" schema isolation'
+      'CONTRIBUTING.md: Push to Your Fork section must document "--untracked-files=normal", ".route-manifest.json" route-digest hydration, and "node_modules/.prisma" schema isolation'
     );
   }
   if (
@@ -1744,7 +1744,7 @@ export function verifySetupGuides(
     !contributingPushSection.includes('scripts/check-quality.ts')
   ) {
     errors.push(
-      '.github/CONTRIBUTING.md: Push to Your Fork section must reference shared pre-push profile ("npm run check:pre-push" / "scripts/check-quality.ts")'
+      'CONTRIBUTING.md: Push to Your Fork section must reference shared pre-push profile ("npm run check:pre-push" / "scripts/check-quality.ts")'
     );
   }
 
@@ -1755,13 +1755,13 @@ export function verifySetupGuides(
   const contributingDocSyncLines = extractDocSyncBulletLines(contributingRaw);
   if (!contributingDocSyncLines.includes('docs:sync')) {
     errors.push(
-      '.github/CONTRIBUTING.md: "npm run check:doc-sync" documentation must also reference "npm run docs:sync"'
+      'CONTRIBUTING.md: "npm run check:doc-sync" documentation must also reference "npm run docs:sync"'
     );
   }
   for (const docFile of defaultDocFiles) {
     if (!contributingDocSyncLines.includes(docFile)) {
       errors.push(
-        `.github/CONTRIBUTING.md: "npm run check:doc-sync" documentation is missing DEFAULT_DOC_FILES entry "${docFile}"`
+        `CONTRIBUTING.md: "npm run check:doc-sync" documentation is missing DEFAULT_DOC_FILES entry "${docFile}"`
       );
     }
   }
@@ -2005,7 +2005,7 @@ export function verifySetupGuides(
     'e2e/helpers/auth.ts',
     'docs/developer-setup.md',
     '.github/TESTING.md',
-    '.github/CONTRIBUTING.md',
+    'CONTRIBUTING.md',
   ]) {
     if (!agentsRaw.includes(agentsCrossRef)) {
       errors.push(`AGENTS.md: Missing canonical cross-reference "${agentsCrossRef}"`);
@@ -2347,7 +2347,7 @@ function verifyContributingQualityAndDemoGuides(
     const qualitySummary = qualitySectionMatch ? qualitySectionMatch[0] : '';
     if (!qualitySummary.includes('npm run build:export')) {
       errors.push(
-        '.github/CONTRIBUTING.md: "Run All Quality Checks" (npm run quality) summary must include "npm run build:export"'
+        'CONTRIBUTING.md: "Run All Quality Checks" (npm run quality) summary must include "npm run build:export"'
       );
     }
   }

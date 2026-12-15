@@ -70,7 +70,7 @@ describe('check-doc-links', () => {
 
     write('README.md');
     write('.git/HEAD.md');
-    write('.github/CONTRIBUTING.md');
+    write('.github/TESTING.md');
     write('.github/ISSUE_TEMPLATE/bug.md');
     write('docs-portal/index.md');
     write('docs-portal/api/index.md');
@@ -85,8 +85,8 @@ describe('check-doc-links', () => {
       .sort();
 
     expect(found).toEqual([
-      '.github/CONTRIBUTING.md',
       '.github/ISSUE_TEMPLATE/bug.md',
+      '.github/TESTING.md',
       'README.md',
       'docs-portal/api/index.md',
       'docs-portal/index.md',
