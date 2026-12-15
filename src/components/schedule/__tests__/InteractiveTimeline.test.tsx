@@ -227,12 +227,20 @@ describe('InteractiveTimeline Component', () => {
     expect(statusRegion).toHaveTextContent('Showing 1 event for Ceremony');
   });
 
-  it('omits filter tabs and status region when only one category exists', () => {
+  it('omits filter tabs, status region, and tabpanel semantics when only one category exists and passes axe', async () => {
     const singleCategoryEvents: ContentNodeDTO[] = [sampleEvents[0]];
-    render(<InteractiveTimeline events={singleCategoryEvents} timezone="UTC" />);
+    const { container } = render(<InteractiveTimeline events={singleCategoryEvents} timezone="UTC" />);
 
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
+
+    const panel = container.querySelector('#timeline-events-panel');
+    expect(panel).toBeInTheDocument();
+    expect(panel).not.toHaveAttribute('role');
+    expect(panel).not.toHaveAttribute('aria-labelledby');
+    expect(panel).not.toHaveAttribute('tabIndex');
+    expect(await axe(container)).toHaveNoViolations();
   });
 
   it('applies custom category accent colors when provided in event categoryColors or structured tags', () => {

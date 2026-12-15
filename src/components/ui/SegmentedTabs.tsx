@@ -16,6 +16,7 @@ export interface SegmentedTabItem<T extends string = string> {
   panelId?: string;
   content?: React.ReactNode;
   className?: string;
+  style?: React.CSSProperties;
   onPointerEnter?: React.PointerEventHandler<HTMLButtonElement>;
   onMouseEnter?: React.MouseEventHandler<HTMLButtonElement>;
   onFocus?: React.FocusEventHandler<HTMLButtonElement>;
@@ -36,15 +37,17 @@ export type SegmentedTabsProps<T extends string = string> = Omit<
     idPrefix?: string;
     panelId?: string;
     size?: 'sm' | 'md';
-    variant?: 'segmented' | 'pills' | 'underline' | 'outline';
+    variant?: 'segmented' | 'pills' | 'underline' | 'outline' | 'custom';
     layout?: 'auto' | 'stretch';
     showActiveIcon?: boolean;
+    tabListClassName?: string;
     panelClassName?: string;
   };
 
 export interface SegmentedTabPanelProps extends React.ComponentPropsWithRef<'div'> {
   id: string;
-  tabId: string;
+  tabId?: string;
+  active?: boolean;
 }
 
 function slugifyTabValue(val: string): string {
@@ -74,12 +77,26 @@ function findNextEnabledTabIndex<T extends string>(
 export function SegmentedTabPanel({
   id,
   tabId,
+  active = true,
   className,
   tabIndex = 0,
   children,
   ref,
   ...props
 }: SegmentedTabPanelProps) {
+  if (!active) {
+    return (
+      <div
+        ref={ref}
+        id={id}
+        className={className}
+        {...props}
+      >
+        {children}
+      </div>
+    );
+  }
+
   return (
     <div
       ref={ref}
@@ -106,6 +123,7 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
     variant = 'segmented',
     layout = 'auto',
     showActiveIcon,
+    tabListClassName,
     className,
     panelClassName,
     'aria-label': ariaLabel,
@@ -182,21 +200,23 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
   const activeTabId = activeTabItem ? getTabId(activeTabItem) : `${resolvedPrefix}-tab-0`;
 
   const containerStyles =
-    variant === 'pills'
-      ? layout === 'stretch'
-        ? 'grid grid-flow-col auto-cols-fr w-full gap-3'
-        : 'flex flex-wrap items-center justify-center gap-3'
-      : variant === 'underline'
+    variant === 'custom'
+      ? ''
+      : variant === 'pills'
         ? layout === 'stretch'
-          ? 'flex w-full border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800'
-          : 'flex flex-wrap items-center border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800'
-        : variant === 'outline'
+          ? 'grid grid-flow-col auto-cols-fr w-full gap-3'
+          : 'flex flex-wrap items-center justify-center gap-3'
+        : variant === 'underline'
           ? layout === 'stretch'
-            ? 'grid grid-flow-col auto-cols-fr w-full gap-2 border-b border-gray-200 dark:border-gray-700 pb-3'
-            : 'flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-700 pb-3'
-          : layout === 'stretch'
-            ? 'grid grid-flow-col auto-cols-fr w-full rounded-xl bg-gray-100 dark:bg-gray-900/70 p-1'
-            : 'inline-flex flex-wrap items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700';
+            ? 'flex w-full border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800'
+            : 'flex flex-wrap items-center border-b border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800'
+          : variant === 'outline'
+            ? layout === 'stretch'
+              ? 'grid grid-flow-col auto-cols-fr w-full gap-2 border-b border-gray-200 dark:border-gray-700 pb-3'
+              : 'flex flex-wrap gap-2 border-b border-gray-200 dark:border-gray-700 pb-3'
+            : layout === 'stretch'
+              ? 'grid grid-flow-col auto-cols-fr w-full rounded-xl bg-gray-100 dark:bg-gray-900/70 p-1'
+              : 'inline-flex flex-wrap items-center rounded-lg bg-gray-100 dark:bg-gray-800 p-1 border border-gray-200 dark:border-gray-700';
 
   const tablistElement = (
     <div
@@ -204,7 +224,7 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
       role="tablist"
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
-      className={cn(containerStyles, className)}
+      className={cn(tabListClassName ?? containerStyles, className)}
       {...rest}
     >
       {tabs.map((tab, index) => {
@@ -267,12 +287,17 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
             onMouseEnter={tab.onMouseEnter}
             onFocus={tab.onFocus}
             onKeyDown={(e) => handleKeyDown(e, index)}
-            className={cn(
-              'inline-flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))] focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 disabled:opacity-50 disabled:cursor-not-allowed',
-              sizeStyles[size],
-              tabVariantStyles,
-              tab.className
-            )}
+            style={tab.style}
+            className={
+              variant === 'custom'
+                ? cn('disabled:opacity-50 disabled:cursor-not-allowed', tab.className)
+                : cn(
+                  'inline-flex items-center justify-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))] focus-visible:forced-colors:outline focus-visible:forced-colors:outline-2 disabled:opacity-50 disabled:cursor-not-allowed',
+                  sizeStyles[size],
+                  tabVariantStyles,
+                  tab.className
+                )
+            }
           >
             {tab.icon !== undefined ? (
               tab.icon
@@ -283,7 +308,11 @@ export function SegmentedTabs<T extends string = string>(props: SegmentedTabsPro
                 aria-hidden="true"
               />
             ) : null}
-            <span>{tab.label}</span>
+            {tab.icon !== undefined || tab.count !== undefined || (isActive && shouldShowDefaultActiveIcon) ? (
+              <span>{tab.label}</span>
+            ) : (
+              tab.label
+            )}
             {tab.count !== undefined && (
               <span
                 data-testid="tab-count-badge"

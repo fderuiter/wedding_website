@@ -621,17 +621,17 @@ describe('PhotoGalleryClient', () => {
       expect(screen.getByRole('dialog')).toBeInTheDocument();
 
       const closeBtn = screen.getByTestId('lightbox-close-btn');
-      const nextBtn = screen.getByTestId('lightbox-next-btn');
+      const captionRegion = screen.getByTestId('lightbox-caption');
 
-      // Tabbing from last focusable element wraps to first
-      nextBtn.focus();
-      expect(nextBtn).toHaveFocus();
+      // Tabbing from last focusable element (scrollable caption region) wraps to first
+      captionRegion.focus();
+      expect(captionRegion).toHaveFocus();
       fireEvent.keyDown(document, { key: 'Tab' });
       expect(closeBtn).toHaveFocus();
 
       // Shift+Tab from first focusable element wraps to last
       fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
-      expect(nextBtn).toHaveFocus();
+      expect(captionRegion).toHaveFocus();
     });
 
     it('navigates via chevron clicks and wraps continuously around edges', async () => {
@@ -1024,7 +1024,7 @@ describe('PhotoGalleryClient', () => {
     expect(screen.getByAltText('Garden Vows')).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
 
-    // Open lightbox on curated photo: counter is polite role="status" without prohibited generic aria-label, caption is aria-hidden
+    // Open lightbox on curated photo: counter is polite role="status" without prohibited generic aria-label, caption is an accessible focusable region
     fireEvent.click(curatedThumb);
     const counter = screen.getByTestId('lightbox-counter');
     expect(counter).toHaveAttribute('role', 'status');
@@ -1032,7 +1032,12 @@ describe('PhotoGalleryClient', () => {
     expect(counter).toHaveAttribute('aria-atomic', 'true');
     expect(counter).not.toHaveAttribute('aria-label');
     expect(counter).toHaveTextContent('Photo 1 of 1: Garden Vows');
-    expect(screen.getByTestId('lightbox-caption')).toHaveAttribute('aria-hidden', 'true');
+    const captionRegion = screen.getByTestId('lightbox-caption');
+    expect(captionRegion).not.toHaveAttribute('aria-hidden');
+    expect(captionRegion).toHaveAttribute('role', 'region');
+    expect(captionRegion).toHaveAttribute('aria-label', 'Photo caption');
+    expect(captionRegion).toHaveAttribute('tabIndex', '0');
+    expect(captionRegion).toHaveClass('focus-visible:ring-2');
     expect(await axe(container)).toHaveNoViolations();
 
     // Close lightbox and switch to Guest Uploads tab
@@ -1065,7 +1070,7 @@ describe('PhotoGalleryClient', () => {
     expect(mainEl.closest('[inert]')).not.toBeNull();
     expect(Array.from(document.body.children).some((el) => el.hasAttribute('inert'))).toBe(true);
     const closeBtn = screen.getByTestId('lightbox-close-btn');
-    const nextBtn = screen.getByTestId('lightbox-next-btn');
+    const captionRegion = screen.getByTestId('lightbox-caption');
     expect(closeBtn).toHaveFocus();
 
     // Simulate focus dropping outside the modal onto document.body, then press Tab
@@ -1077,7 +1082,18 @@ describe('PhotoGalleryClient', () => {
 
     closeBtn.blur();
     fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
-    expect(nextBtn).toHaveFocus();
+    expect(captionRegion).toHaveFocus();
+
+    // ArrowLeft and ArrowRight call preventDefault() so the page does not scroll while switching photos
+    const rightEvent = new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true });
+    fireEvent(window, rightEvent);
+    expect(rightEvent.defaultPrevented).toBe(true);
+    expect(screen.getByTestId('lightbox-caption')).toHaveTextContent('Photo Two');
+
+    const leftEvent = new KeyboardEvent('keydown', { key: 'ArrowLeft', cancelable: true });
+    fireEvent(window, leftEvent);
+    expect(leftEvent.defaultPrevented).toBe(true);
+    expect(screen.getByTestId('lightbox-caption')).toHaveTextContent('Photo One');
   });
 
   describe('Single-photo Save downloads and 30-second gallery sync polling', () => {

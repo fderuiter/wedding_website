@@ -388,4 +388,79 @@ describe('SegmentedTabs', () => {
     expect(firstOutline).toHaveAttribute('tabIndex', '-1');
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('supports per-tab style, tabListClassName, custom variant, and active={false} on SegmentedTabPanel with zero axe violations', async () => {
+    function CustomPanelDemo({ showTabs }: { showTabs: boolean }) {
+      const [active, setActive] = useState<'alpha' | 'beta'>('alpha');
+      return (
+        <div>
+          {showTabs && (
+            <SegmentedTabs
+              variant="custom"
+              aria-label="Custom styled tabs"
+              panelId="custom-shared-panel"
+              tabListClassName="flex gap-2 custom-tablist"
+              value={active}
+              onChange={setActive}
+              tabs={[
+                {
+                  value: 'alpha',
+                  id: 'custom-tab-alpha',
+                  label: 'Alpha',
+                  style: { backgroundColor: 'rgb(10, 20, 30)', color: 'rgb(255, 255, 255)' },
+                  className: 'custom-tab-btn',
+                },
+                {
+                  value: 'beta',
+                  id: 'custom-tab-beta',
+                  label: 'Beta',
+                  style: { backgroundColor: 'rgb(240, 240, 240)', color: 'rgb(17, 17, 17)' },
+                  className: 'custom-tab-btn',
+                },
+              ]}
+            />
+          )}
+          <SegmentedTabPanel
+            id="custom-shared-panel"
+            tabId={`custom-tab-${active}`}
+            active={showTabs}
+            data-testid="custom-shared-panel"
+          >
+            <p>Active content: {active}</p>
+          </SegmentedTabPanel>
+        </div>
+      );
+    }
+
+    const { container, rerender } = render(<CustomPanelDemo showTabs={true} />);
+
+    const tablist = screen.getByRole('tablist', { name: 'Custom styled tabs' });
+    expect(tablist).toHaveClass('flex', 'gap-2', 'custom-tablist');
+    expect(tablist).not.toHaveClass('bg-gray-100');
+
+    const alphaTab = screen.getByRole('tab', { name: 'Alpha' });
+    const betaTab = screen.getByRole('tab', { name: 'Beta' });
+    expect(alphaTab).toHaveStyle({ backgroundColor: 'rgb(10, 20, 30)', color: 'rgb(255, 255, 255)' });
+    expect(alphaTab).toHaveClass('custom-tab-btn');
+    expect(alphaTab).toHaveAttribute('aria-controls', 'custom-shared-panel');
+    expect(betaTab).toHaveAttribute('aria-controls', 'custom-shared-panel');
+
+    const activePanel = screen.getByTestId('custom-shared-panel');
+    expect(activePanel).toHaveAttribute('role', 'tabpanel');
+    expect(activePanel).toHaveAttribute('aria-labelledby', 'custom-tab-alpha');
+    expect(activePanel).toHaveAttribute('tabIndex', '0');
+    expect(await axe(container)).toHaveNoViolations();
+
+    // When active={false}, SegmentedTabPanel renders a plain div without tabpanel semantics or tabIndex
+    rerender(<CustomPanelDemo showTabs={false} />);
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument();
+
+    const plainPanel = screen.getByTestId('custom-shared-panel');
+    expect(plainPanel).toHaveAttribute('id', 'custom-shared-panel');
+    expect(plainPanel).not.toHaveAttribute('role');
+    expect(plainPanel).not.toHaveAttribute('aria-labelledby');
+    expect(plainPanel).not.toHaveAttribute('tabIndex');
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

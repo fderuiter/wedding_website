@@ -103,8 +103,10 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft') {
+        e.preventDefault();
         handlePrev();
       } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
         handleNext();
       }
     };
@@ -227,8 +229,10 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
 
             {lightboxPrimaryCaption && (
               <div
-                aria-hidden="true"
-                className="absolute bottom-4 left-1/2 -translate-x-1/2 text-center bg-stone-950/90 border border-white/10 px-4 py-2 rounded-2xl max-w-2xl max-h-28 overflow-y-auto pointer-events-auto shadow-lg"
+                role="region"
+                aria-label="Photo caption"
+                tabIndex={0}
+                className="absolute bottom-4 left-1/2 -translate-x-1/2 text-center bg-stone-950/90 border border-white/10 px-4 py-2 rounded-2xl max-w-2xl max-h-28 overflow-y-auto pointer-events-auto shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 data-testid="lightbox-caption"
               >
                 <p className="text-white text-sm font-medium break-words">

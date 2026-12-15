@@ -13,6 +13,7 @@ import { QueryClientContext, useQuery } from '@tanstack/react-query';
 import { Dialog } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { Icon, type IconName } from '@/components/ui/Icon';
+import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import { useTheme } from '@/components/ThemeProvider';
 import { sanitizeUrl } from '@/utils/urlSafety';
 import {
@@ -231,12 +232,6 @@ function GuestHelpModalView({
   const setActiveCategory = (category: GuestHelpCategory) => {
     setCategoryOverride({ key: modalKey, category });
   };
-  const tabRefs = useRef<Record<GuestHelpCategory, HTMLButtonElement | null>>({
-    passcode: null,
-    dietary: null,
-    registry: null,
-    faq: null,
-  });
 
   const p1 = sanitizeConfigText(config?.partner1Name || config?.brideName, 60);
   const p2 = sanitizeConfigText(config?.partner2Name || config?.groomName, 60);
@@ -393,26 +388,6 @@ function GuestHelpModalView({
 
   const activeTab = resolvedTabs.find((t) => t.id === activeCategory) ?? resolvedTabs[0];
 
-  const onTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    const len = resolvedTabs.length;
-    const next =
-      e.key === 'ArrowRight'
-        ? (idx + 1) % len
-        : e.key === 'ArrowLeft'
-          ? (idx - 1 + len) % len
-          : e.key === 'Home'
-            ? 0
-            : e.key === 'End'
-              ? len - 1
-              : null;
-    if (next !== null) {
-      e.preventDefault();
-      const target = resolvedTabs[next];
-      setActiveCategory(target.id);
-      tabRefs.current[target.id]?.focus();
-    }
-  };
-
   return (
     <Dialog
       ref={ref}
@@ -451,56 +426,43 @@ function GuestHelpModalView({
           </button>
         </div>
 
-        <div
-          role="tablist"
+        <SegmentedTabs<GuestHelpCategory>
+          variant="custom"
           aria-label="Guest help topics"
-          className={cn(
+          panelId={`${baseId}-panel`}
+          tabListClassName={cn(
             'grid gap-1 px-6 pt-2.5 border-b border-gray-200 dark:border-zinc-800 bg-gray-50/70 dark:bg-zinc-900/60',
             resolvedTabs.length > 3 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
           )}
-        >
-          {resolvedTabs.map((tab, idx) => {
+          value={activeTab.id}
+          onChange={setActiveCategory}
+          tabs={resolvedTabs.map((tab) => {
             const selected = tab.id === activeTab.id;
-            return (
-              <button
-                key={tab.id}
-                ref={(el) => {
-                  tabRefs.current[tab.id] = el;
-                }}
-                type="button"
-                role="tab"
-                id={`${baseId}-tab-${tab.id}`}
-                aria-selected={selected}
-                aria-controls={`${baseId}-panel-${tab.id}`}
-                tabIndex={selected ? 0 : -1}
-                onClick={() => setActiveCategory(tab.id)}
-                onKeyDown={(e) => onTabKeyDown(e, idx)}
-                className={cn(
-                  'inline-flex items-center justify-center gap-1.5 px-2 py-2.5 text-xs sm:text-sm font-semibold border-b-2 rounded-t-md',
-                  FOCUS_RING,
-                  selected
-                    ? 'border-[var(--color-primary,#B91C1C)] text-[var(--color-primary-text,var(--color-primary,#B91C1C))] dark:text-zinc-50 bg-white dark:bg-zinc-800'
-                    : 'border-transparent text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-zinc-200'
-                )}
-              >
-                <Icon name={tab.icon} className="h-3.5 w-3.5 hidden sm:inline-block shrink-0" />
-                <span>{tab.label}</span>
-              </button>
-            );
+            return {
+              value: tab.id,
+              id: `${baseId}-tab-${tab.id}`,
+              label: tab.label,
+              icon: <Icon name={tab.icon} className="h-3.5 w-3.5 hidden sm:inline-block shrink-0" />,
+              className: cn(
+                'inline-flex items-center justify-center gap-1.5 px-2 py-2.5 text-xs sm:text-sm font-semibold border-b-2 rounded-t-md',
+                FOCUS_RING,
+                selected
+                  ? 'border-[var(--color-primary,#B91C1C)] text-[var(--color-primary-text,var(--color-primary,#B91C1C))] dark:text-zinc-50 bg-white dark:bg-zinc-800'
+                  : 'border-transparent text-gray-600 hover:text-gray-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+              ),
+            };
           })}
-        </div>
+        />
 
         <div className="px-6 py-5 space-y-4">
-          <div
-            role="tabpanel"
-            id={`${baseId}-panel-${activeTab.id}`}
-            aria-labelledby={`${baseId}-tab-${activeTab.id}`}
+          <SegmentedTabPanel
+            id={`${baseId}-panel`}
+            tabId={`${baseId}-tab-${activeTab.id}`}
             data-testid={
               activeTab.id === 'dietary' && !isRsvpCurrentlyOpen
                 ? 'help-modal-rsvp-closed'
                 : undefined
             }
-            tabIndex={0}
             className={cn('space-y-3 rounded-lg', FOCUS_RING)}
           >
             <h3 className={cn('text-sm sm:text-base', HEADING_SM_CLS)}>{activeTab.heading}</h3>
@@ -585,7 +547,7 @@ function GuestHelpModalView({
                 }}
               />
             )}
-          </div>
+          </SegmentedTabPanel>
 
           <section
             ref={contactSectionRef}
