@@ -2728,4 +2728,482 @@ describe('PhotoGalleryClient', () => {
       }
     });
   });
+
+  describe('Tab Error Recovery and Progressive Lightbox Pagination', () => {
+    it.each([
+      {
+        label: 'HTTP 500 response',
+        setupFailure: (spy: jest.SpyInstance) => {
+          spy.mockResolvedValueOnce({
+            ok: false,
+            status: 500,
+            headers: new Headers(),
+            json: async () => ({ error: 'Internal Server Error' }),
+          } as unknown as Response);
+        },
+      },
+      {
+        label: 'malformed JSON payload',
+        setupFailure: (spy: jest.SpyInstance) => {
+          spy.mockResolvedValueOnce({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ success: true, unexpected: 'shape' }),
+          } as unknown as Response);
+        },
+      },
+      {
+        label: 'thrown network error',
+        setupFailure: (spy: jest.SpyInstance) => {
+          spy.mockRejectedValueOnce(new Error('Network offline'));
+        },
+      },
+    ])(
+      'shows accessible inline error panel with Try Again button and error toast on initial guest tab $label, then recovers on retry',
+      async ({ setupFailure }) => {
+        const fetchSpy = jest.spyOn(global, 'fetch');
+        setupFailure(fetchSpy);
+        fetchSpy.mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'guest-1',
+                url: '/uploads/guest-1.jpg',
+                title: 'Guest Toast',
+                isGuestUpload: true,
+                createdAt: '2026-06-20T20:00:00.000Z',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+            counts: { curated: 1, guest: 1 },
+          }),
+        } as unknown as Response);
+
+        try {
+          const { container } = render(
+            <ToastProvider>
+              <PhotoGalleryClient
+                defaultTab="curated"
+                initialPhotos={[
+                  {
+                    id: 'curated-1',
+                    url: '/uploads/curated-1.jpg',
+                    title: 'Curated Photo 1',
+                    category: 'curated',
+                  },
+                ]}
+                initialCounts={{ curated: 1, guest: 48 }}
+                initialPagination={{
+                  curated: { nextCursor: null, hasMore: false, loaded: true },
+                  guest: { nextCursor: null, hasMore: true, loaded: false },
+                }}
+              />
+            </ToastProvider>
+          );
+
+          fireEvent.click(screen.getByTestId('tab-guest'));
+
+          const errorPanel = await screen.findByTestId('guest-photos-error-state');
+          expect(errorPanel).toHaveAttribute('role', 'alert');
+          expect(errorPanel).toHaveTextContent('Could not load guest photos');
+          expect(screen.queryByTestId('guest-photos-empty-state')).not.toBeInTheDocument();
+          expect(screen.queryByText('No guest photos yet')).not.toBeInTheDocument();
+
+          // Error toast is also triggered
+          const alerts = screen.getAllByRole('alert');
+          expect(alerts.some((el) => /could not load guest photos/i.test(el.textContent || ''))).toBe(
+            true
+          );
+
+          // Switching away and back does not auto-retry in a loop
+          fireEvent.click(screen.getByTestId('tab-curated'));
+          fireEvent.click(screen.getByTestId('tab-guest'));
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+          // Accessibility check on the inline error state
+          const results = await axe(container);
+          expect(results).toHaveNoViolations();
+
+          // Clicking Try Again clears the error and loads the guest grid
+          fireEvent.click(screen.getByTestId('retry-tab-load-btn'));
+
+          await waitFor(() => {
+            expect(screen.getByTestId('guest-photos-grid')).toBeInTheDocument();
+          });
+          expect(screen.queryByTestId('guest-photos-error-state')).not.toBeInTheDocument();
+          expect(screen.getByRole('button', { name: /View Guest Toast/i })).toBeInTheDocument();
+          expect(fetchSpy).toHaveBeenCalledTimes(2);
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      }
+    );
+
+    it('renders curated tab inline error recovery panel instead of empty state when initial curated tab load fails', async () => {
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 500,
+          headers: new Headers(),
+          json: async () => ({ error: 'Server error' }),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'curated-1',
+                url: '/uploads/curated-1.jpg',
+                title: 'First Dance',
+                category: 'curated',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+            counts: { curated: 1, guest: 1 },
+          }),
+        } as unknown as Response);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="guest"
+            initialPhotos={[
+              {
+                id: 'guest-1',
+                url: '/uploads/guest-1.jpg',
+                title: 'Guest 1',
+                category: 'guest',
+                isGuestUpload: true,
+              },
+            ]}
+            initialCounts={{ curated: 12, guest: 1 }}
+            initialPagination={{
+              curated: { nextCursor: null, hasMore: true, loaded: false },
+              guest: { nextCursor: null, hasMore: false, loaded: true },
+            }}
+          />
+        );
+
+        fireEvent.click(screen.getByTestId('tab-curated'));
+
+        const errorPanel = await screen.findByTestId('curated-photos-error-state');
+        expect(errorPanel).toHaveAttribute('role', 'alert');
+        expect(errorPanel).toHaveTextContent('Could not load curated photos');
+        expect(screen.queryByTestId('curated-photos-empty-state')).not.toBeInTheDocument();
+
+        fireEvent.click(screen.getByTestId('retry-tab-load-btn'));
+        await waitFor(() => {
+          expect(screen.getByTestId('curated-photos-grid')).toBeInTheDocument();
+        });
+        expect(screen.getByRole('button', { name: /View First Dance/i })).toBeInTheDocument();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('keeps loaded tiles visible, pauses VisibilitySentinel, and shows Retry Loading More when an append fetch fails', async () => {
+      const observers: Array<{
+        callback: IntersectionObserverCallback;
+        disconnect: jest.Mock;
+        options?: IntersectionObserverInit;
+      }> = [];
+      const originalIO = global.IntersectionObserver;
+      global.IntersectionObserver = jest.fn(
+        (callback: IntersectionObserverCallback, options?: IntersectionObserverInit) => {
+          const disconnect = jest.fn();
+          observers.push({ callback, disconnect, options });
+          return {
+            observe: jest.fn(),
+            unobserve: jest.fn(),
+            disconnect,
+            root: null,
+            rootMargin: options?.rootMargin ?? '0px',
+            thresholds: [],
+            takeRecords: () => [],
+          };
+        }
+      ) as unknown as typeof IntersectionObserver;
+
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          headers: new Headers(),
+          json: async () => ({ error: 'Unavailable' }),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'curated-3',
+                url: '/uploads/c3.jpg',
+                title: 'Curated 3',
+                category: 'curated',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+            counts: { curated: 3, guest: 0 },
+          }),
+        } as unknown as Response);
+
+      try {
+        const { container } = render(
+          <ToastProvider>
+            <PhotoGalleryClient
+              defaultTab="curated"
+              initialPhotos={[
+                { id: 'curated-1', url: '/uploads/c1.jpg', title: 'Curated 1', category: 'curated' },
+                { id: 'curated-2', url: '/uploads/c2.jpg', title: 'Curated 2', category: 'curated' },
+              ]}
+              initialCounts={{ curated: 3, guest: 0 }}
+              initialPagination={{
+                curated: { nextCursor: 'cursor-1', hasMore: true, loaded: true },
+                guest: { nextCursor: null, hasMore: false, loaded: true },
+              }}
+            />
+          </ToastProvider>
+        );
+
+        expect(screen.getByTestId('photos-load-more-sentinel')).toBeInTheDocument();
+
+        // Click Load More Photos -> fails with HTTP 503
+        fireEvent.click(screen.getByTestId('load-more-photos-btn'));
+
+        const errorBanner = await screen.findByTestId('photos-load-more-error');
+        expect(errorBanner).toHaveAttribute('role', 'alert');
+        expect(screen.getByTestId('retry-load-more-btn')).toHaveTextContent('Retry Loading More');
+
+        // Existing tiles remain visible and VisibilitySentinel is unmounted/disconnected
+        expect(screen.getByTestId('photo-thumbnail-0')).toBeInTheDocument();
+        expect(screen.getByTestId('photo-thumbnail-1')).toBeInTheDocument();
+        expect(screen.queryByTestId('photos-load-more-sentinel')).not.toBeInTheDocument();
+        const sentinelObserver = observers.find((obs) => obs.options?.rootMargin === '200px');
+        expect(sentinelObserver).toBeDefined();
+        expect(sentinelObserver?.disconnect).toHaveBeenCalled();
+
+        // Accessibility check on populated append error state
+        const results = await axe(container);
+        expect(results).toHaveNoViolations();
+
+        // Explicit retry succeeds and appends the next page
+        fireEvent.click(screen.getByTestId('retry-load-more-btn'));
+        await waitFor(() => {
+          expect(screen.getByTestId('photo-thumbnail-2')).toBeInTheDocument();
+        });
+        expect(screen.queryByTestId('photos-load-more-error')).not.toBeInTheDocument();
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        fetchSpy.mockRestore();
+        global.IntersectionObserver = originalIO;
+      }
+    });
+
+    it('displays full 48-photo album count in PhotoLightbox, prefetches near boundary, and auto-advances from photo 24 to photo 25', async () => {
+      const firstPagePhotos = Array.from({ length: 24 }, (_, idx) => ({
+        id: `curated-${idx + 1}`,
+        url: `/uploads/curated-${idx + 1}.jpg`,
+        title: `Curated Photo ${idx + 1}`,
+        category: 'curated' as const,
+      }));
+      const secondPagePhotos = Array.from({ length: 24 }, (_, idx) => ({
+        id: `curated-${idx + 25}`,
+        url: `/uploads/curated-${idx + 25}.jpg`,
+        title: `Curated Photo ${idx + 25}`,
+        category: 'curated' as const,
+      }));
+
+      let resolvePage2!: (value: Response) => void;
+      const page2Promise = new Promise<Response>((resolve) => {
+        resolvePage2 = resolve;
+      });
+
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() => page2Promise);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={firstPagePhotos}
+            initialCounts={{ curated: 48, guest: 0 }}
+            initialPagination={{
+              curated: { nextCursor: 'cursor-page-2', hasMore: true, loaded: true },
+              guest: { nextCursor: null, hasMore: false, loaded: true },
+            }}
+          />
+        );
+
+        // Open photo 1 of 48
+        fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
+        const counter = screen.getByTestId('lightbox-counter');
+        expect(counter).toHaveTextContent('1 / 48');
+        expect(counter).toHaveTextContent('Photo 1 of 48: Curated Photo 1');
+        expect(fetchSpy).not.toHaveBeenCalled();
+
+        // Preserve PR #1664 accessible lightbox caption region
+        const captionRegion = screen.getByTestId('lightbox-caption');
+        expect(captionRegion).toHaveAttribute('role', 'region');
+        expect(captionRegion).toHaveAttribute('aria-label', 'Photo caption');
+        expect(captionRegion).toHaveAttribute('tabindex', '0');
+        expect(captionRegion).not.toHaveAttribute('aria-hidden');
+
+        // Close and jump to photo 21 (index 20 -> 3 away from loaded boundary) to trigger prefetch
+        fireEvent.click(screen.getByTestId('lightbox-close-btn'));
+        fireEvent.click(screen.getByTestId('photo-thumbnail-20'));
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('21 / 48');
+
+        await waitFor(() => {
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+          expect(fetchSpy).toHaveBeenCalledWith(
+            '/api/photos?category=curated&limit=24&includeQr=false&cursor=cursor-page-2',
+            expect.objectContaining({ cache: 'no-store' })
+          );
+        });
+
+        // Advance to photo 24 while page 2 is still in-flight
+        const arrowRightEvent = new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          bubbles: true,
+          cancelable: true,
+        });
+        fireEvent(window, arrowRightEvent);
+        expect(arrowRightEvent.defaultPrevented).toBe(true);
+        fireEvent.keyDown(window, { key: 'ArrowRight' });
+        fireEvent.keyDown(window, { key: 'ArrowRight' });
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('24 / 48');
+
+        // Pressing ArrowRight on photo 24 requests auto-advance instead of wrapping to photo 1
+        fireEvent.keyDown(window, { key: 'ArrowRight' });
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('24 / 48');
+        expect(screen.getByTestId('lightbox-loading-more')).toBeInTheDocument();
+
+        // Resolve page 2 -> automatically advances to photo 25 of 48
+        await act(async () => {
+          resolvePage2({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              success: true,
+              photos: secondPagePhotos,
+              nextCursor: null,
+              hasMore: false,
+              counts: { curated: 48, guest: 0 },
+            }),
+          } as unknown as Response);
+        });
+
+        await waitFor(() => {
+          expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('25 / 48');
+        });
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent(
+          'Photo 25 of 48: Curated Photo 25'
+        );
+        expect(screen.getByTestId('lightbox-image')).toHaveAttribute(
+          'src',
+          '/uploads/curated-25.jpg'
+        );
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it('stays on photo 24 and displays an accessible inline Retry banner inside PhotoLightbox when on-demand fetch fails', async () => {
+      const firstPagePhotos = Array.from({ length: 24 }, (_, idx) => ({
+        id: `curated-${idx + 1}`,
+        url: `/uploads/curated-${idx + 1}.jpg`,
+        title: `Curated Photo ${idx + 1}`,
+        category: 'curated' as const,
+      }));
+
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 500,
+          headers: new Headers(),
+          json: async () => ({ error: 'Database timeout' }),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({
+            success: true,
+            photos: [
+              {
+                id: 'curated-25',
+                url: '/uploads/curated-25.jpg',
+                title: 'Curated Photo 25',
+                category: 'curated',
+              },
+            ],
+            nextCursor: null,
+            hasMore: false,
+            counts: { curated: 25, guest: 0 },
+          }),
+        } as unknown as Response);
+
+      try {
+        const { container } = render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={firstPagePhotos}
+            initialCounts={{ curated: 25, guest: 0 }}
+            initialPagination={{
+              curated: { nextCursor: 'cursor-page-2', hasMore: true, loaded: true },
+              guest: { nextCursor: null, hasMore: false, loaded: true },
+            }}
+          />
+        );
+
+        // Open photo 24 (index 23) directly -> triggers fetch which fails with HTTP 500
+        fireEvent.click(screen.getByTestId('photo-thumbnail-23'));
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('24 / 25');
+
+        const errorBanner = await screen.findByTestId('lightbox-load-more-error');
+        expect(errorBanner).toHaveAttribute('role', 'alert');
+        expect(screen.getByTestId('lightbox-retry-btn')).toHaveTextContent('Retry');
+        // Remains on photo 24 and keeps dialog open
+        expect(screen.getByRole('dialog', { name: 'Photo Preview' })).toBeInTheDocument();
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('24 / 25');
+
+        // Zero axe violations on lightbox with inline error banner
+        const results = await axe(container);
+        expect(results).toHaveNoViolations();
+
+        // Clicking Retry fetches page 2 and advances directly to photo 25
+        fireEvent.click(screen.getByTestId('lightbox-retry-btn'));
+
+        await waitFor(() => {
+          expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('25 / 25');
+        });
+        expect(screen.getByTestId('lightbox-image')).toHaveAttribute(
+          'src',
+          '/uploads/curated-25.jpg'
+        );
+        expect(screen.queryByTestId('lightbox-load-more-error')).not.toBeInTheDocument();
+        expect(fetchSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  });
 });

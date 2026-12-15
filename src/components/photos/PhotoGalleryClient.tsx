@@ -486,6 +486,10 @@ export function PhotoGalleryClient({
   initialPagination,
 }: PhotoGalleryClientProps) {
   const toast = useOptionalToast();
+  const toastRef = useRef(toast);
+  useEffect(() => {
+    toastRef.current = toast;
+  }, [toast]);
   const demo = useOptionalDemo();
   const demoOverrides = useStaticDemoPageOverrides();
   const isDemoMode = Boolean(demo?.isDemoMode);
@@ -518,6 +522,18 @@ export function PhotoGalleryClient({
     curated: false,
     guest: false,
   });
+  const [tabErrors, setTabErrors] = useState<Record<PhotoCategory, string | null>>({
+    curated: null,
+    guest: null,
+  });
+  const tabErrorsRef = useRef<Record<PhotoCategory, string | null>>({
+    curated: null,
+    guest: null,
+  });
+  const setTabError = useCallback((tab: PhotoCategory, message: string | null) => {
+    tabErrorsRef.current = { ...tabErrorsRef.current, [tab]: message };
+    setTabErrors((prev) => (prev[tab] === message ? prev : { ...prev, [tab]: message }));
+  }, []);
 
   const initialLatestTimestamp = useMemo(
     () => getMaxPhotoTimestamp(initialPhotos),
@@ -681,19 +697,29 @@ export function PhotoGalleryClient({
   );
 
   const loadMoreForTab = useCallback(
-    async (tab: PhotoCategory) => {
+    async (tab: PhotoCategory): Promise<boolean> => {
       if (isDemoMode || demoOverrides || hasDraftOverride) {
-        return;
+        return false;
       }
       if (loadingTabsRef.current[tab]) {
-        return;
+        return false;
       }
       const currentState = tabPaginationRef.current[tab];
       if (currentState.loaded && (!currentState.hasMore || !currentState.nextCursor)) {
-        return;
+        return false;
       }
 
+      const tabLabel = tab === 'curated' ? 'curated photos' : 'guest photos';
+      const isInitialTabLoad = !currentState.loaded;
+      const failureMessage = isInitialTabLoad
+        ? 'We ran into a connection issue while loading this album. Your photos are still safe.'
+        : `Could not load more ${tabLabel}. Please try again.`;
+      const toastMessage = isInitialTabLoad
+        ? `Could not load ${tabLabel}. Please try again.`
+        : failureMessage;
+
       loadingTabsRef.current[tab] = true;
+      setTabError(tab, null);
       setLoadingTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
       try {
         const params = new URLSearchParams({
@@ -709,7 +735,9 @@ export function PhotoGalleryClient({
           credentials: 'same-origin',
         });
         if (!response.ok || typeof response.json !== 'function') {
-          return;
+          setTabError(tab, failureMessage);
+          toastRef.current?.addToast(toastMessage, 'error');
+          return false;
         }
         const payload = await response.json();
         const rawList: unknown[] | null = Array.isArray(payload?.photos)
@@ -719,7 +747,11 @@ export function PhotoGalleryClient({
             : Array.isArray(payload?.data)
               ? payload.data
               : null;
-        if (!rawList) return;
+        if (!rawList) {
+          setTabError(tab, failureMessage);
+          toastRef.current?.addToast(toastMessage, 'error');
+          return false;
+        }
 
         const nextPagePhotos = normalizeInitialPhotos(rawList as (PublicPhotoItem | string)[]);
         const nextMax = getMaxPhotoTimestamp(rawList as (PublicPhotoItem | string)[]);
@@ -770,21 +802,26 @@ export function PhotoGalleryClient({
           tabPaginationRef.current = nextState;
           return nextState;
         });
+        setTabError(tab, null);
+        return true;
       } catch {
-        // Preserve already-loaded photos on transient network errors
+        // Preserve already-loaded photos and expose explicit inline retry controls
+        setTabError(tab, failureMessage);
+        toastRef.current?.addToast(toastMessage, 'error');
+        return false;
       } finally {
         loadingTabsRef.current[tab] = false;
         setLoadingTabs((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
       }
     },
-    [demoOverrides, hasDraftOverride, isDemoMode]
+    [demoOverrides, hasDraftOverride, isDemoMode, setTabError]
   );
 
   // If the client opened with ?tab=<unloaded> (e.g. from URL search param), fetch its first page
   useEffect(() => {
     if (isDemoMode || demoOverrides || hasDraftOverride) return;
     const state = tabPaginationRef.current[activeTab];
-    if (!state.loaded && state.hasMore) {
+    if (!state.loaded && state.hasMore && !tabErrorsRef.current[activeTab]) {
       void loadMoreForTab(activeTab);
     }
   }, [activeTab, demoOverrides, hasDraftOverride, isDemoMode, loadMoreForTab]);
@@ -1050,11 +1087,28 @@ export function PhotoGalleryClient({
     ? Math.max(serverCounts.guest, guestPhotos.length)
     : guestPhotos.length;
 
+  const isLivePaginationDisabled = hasDraftOverride || isDemoMode || Boolean(demoOverrides);
+  const effectiveCuratedPagination = isLivePaginationDisabled
+    ? DEFAULT_TAB_PAGINATION
+    : tabPagination.curated;
+  const effectiveGuestPagination = isLivePaginationDisabled
+    ? DEFAULT_TAB_PAGINATION
+    : tabPagination.guest;
   const activeTabPagination =
-    hasDraftOverride || isDemoMode || demoOverrides
-      ? DEFAULT_TAB_PAGINATION
-      : tabPagination[activeTab];
+    activeTab === 'curated' ? effectiveCuratedPagination : effectiveGuestPagination;
   const activeTabHasMore = activeTabPagination.hasMore;
+  const curatedTabError = isLivePaginationDisabled ? null : tabErrors.curated;
+  const guestTabError = isLivePaginationDisabled ? null : tabErrors.guest;
+  const activeTabError = activeTab === 'curated' ? curatedTabError : guestTabError;
+  const activeTabTotalCount = activeTab === 'curated' ? curatedCount : guestCount;
+  const showCuratedInitialError =
+    curatedPhotos.length === 0 &&
+    !loadingTabs.curated &&
+    (Boolean(curatedTabError) || (!effectiveCuratedPagination.loaded && curatedCount > 0));
+  const showGuestInitialError =
+    guestPhotos.length === 0 &&
+    !loadingTabs.guest &&
+    (Boolean(guestTabError) || (!effectiveGuestPagination.loaded && guestCount > 0));
 
   const visibleSelectedUrls = visiblePhotos.filter((p) => selectedUrls.has(p.url));
   const visibleSelectedCount = visibleSelectedUrls.length;
@@ -1165,6 +1219,12 @@ export function PhotoGalleryClient({
     activeTabRef.current = tab;
     setActiveTab(tab);
     lightboxStore.setAnchor(null);
+    if (!isDemoMode && !demoOverrides && !hasDraftOverride) {
+      const state = tabPaginationRef.current[tab];
+      if (!state.loaded && state.hasMore && !tabErrorsRef.current[tab]) {
+        void loadMoreForTab(tab);
+      }
+    }
   };
 
   const handleActivateGuestUpload = () => {
@@ -1204,7 +1264,7 @@ export function PhotoGalleryClient({
   }, [lightboxStore, requestFocusHandoff]);
 
   const handleLoadMoreCurrentTab = useCallback(() => {
-    void loadMoreForTab(activeTabRef.current);
+    return loadMoreForTab(activeTabRef.current);
   }, [loadMoreForTab]);
 
   const handleDownload = async (
@@ -1429,21 +1489,52 @@ export function PhotoGalleryClient({
               </div>
               {activeTabHasMore && (
                 <div className="flex flex-col items-center gap-3 pt-4">
-                  <VisibilitySentinel
-                    onVisible={handleLoadMoreCurrentTab}
-                    rootMargin="200px"
-                    data-testid="photos-load-more-sentinel"
-                  />
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleLoadMoreCurrentTab}
-                    disabled={loadingTabs.curated}
-                    data-testid="load-more-photos-btn"
-                    aria-label="Load more curated photos"
-                  >
-                    {loadingTabs.curated ? 'Loading more photos...' : 'Load More Photos'}
-                  </Button>
+                  {curatedTabError ? (
+                    <div
+                      role="alert"
+                      data-testid="photos-load-more-error"
+                      className="w-full max-w-lg rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left"
+                    >
+                      <div className="flex items-center gap-2.5 text-sm text-stone-800 dark:text-stone-100">
+                        <Icon
+                          name="AlertTriangle"
+                          className="w-4 h-4 shrink-0 text-red-700 dark:text-red-300"
+                          aria-hidden="true"
+                        />
+                        <span>{curatedTabError}</span>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleLoadMoreCurrentTab}
+                        disabled={loadingTabs.curated}
+                        data-testid="retry-load-more-btn"
+                        className="shrink-0 inline-flex items-center gap-1.5"
+                      >
+                        <Icon name="RotateCw" className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Retry Loading More</span>
+                      </Button>
+                    </div>
+                  ) : (
+                    <>
+                      <VisibilitySentinel
+                        onVisible={handleLoadMoreCurrentTab}
+                        rootMargin="200px"
+                        data-testid="photos-load-more-sentinel"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={handleLoadMoreCurrentTab}
+                        disabled={loadingTabs.curated}
+                        data-testid="load-more-photos-btn"
+                        aria-label="Load more curated photos"
+                      >
+                        {loadingTabs.curated ? 'Loading more photos...' : 'Load More Photos'}
+                      </Button>
+                    </>
+                  )}
                 </div>
               )}
             </>
@@ -1456,6 +1547,33 @@ export function PhotoGalleryClient({
             >
               <Icon name="Loader2" className="w-6 h-6 animate-spin text-primary" aria-hidden="true" />
               <p className="text-sm text-[var(--color-muted-text,#4b5563)]">Loading curated photos...</p>
+            </div>
+          ) : showCuratedInitialError ? (
+            <div
+              role="alert"
+              data-testid="curated-photos-error-state"
+              className="rounded-2xl border border-dashed border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/25 px-8 py-12 text-center flex flex-col items-center justify-center"
+            >
+              <div className="w-14 h-14 rounded-full bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 flex items-center justify-center mb-4">
+                <Icon name="AlertTriangle" className="w-7 h-7" aria-hidden="true" />
+              </div>
+              <h3 className="text-lg font-semibold text-stone-900 dark:text-stone-100 mb-2">
+                Could not load curated photos
+              </h3>
+              <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mb-6">
+                {curatedTabError ||
+                  'We ran into a connection issue while loading this album. Your photos are still safe.'}
+              </p>
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => void loadMoreForTab('curated')}
+                data-testid="retry-tab-load-btn"
+                className="inline-flex items-center gap-2 rounded-full px-6"
+              >
+                <Icon name="RotateCw" className="w-4 h-4" aria-hidden="true" />
+                <span>Try Again</span>
+              </Button>
             </div>
           ) : (
             <div
@@ -1538,21 +1656,52 @@ export function PhotoGalleryClient({
                 </div>
                 {activeTabHasMore && (
                   <div className="flex flex-col items-center gap-3 pt-4">
-                    <VisibilitySentinel
-                      onVisible={handleLoadMoreCurrentTab}
-                      rootMargin="200px"
-                      data-testid="photos-load-more-sentinel"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={handleLoadMoreCurrentTab}
-                      disabled={loadingTabs.guest}
-                      data-testid="load-more-photos-btn"
-                      aria-label="Load more guest photos"
-                    >
-                      {loadingTabs.guest ? 'Loading more photos...' : 'Load More Photos'}
-                    </Button>
+                    {guestTabError ? (
+                      <div
+                        role="alert"
+                        data-testid="photos-load-more-error"
+                        className="w-full max-w-lg rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/80 dark:bg-red-950/30 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left"
+                      >
+                        <div className="flex items-center gap-2.5 text-sm text-stone-800 dark:text-stone-100">
+                          <Icon
+                            name="AlertTriangle"
+                            className="w-4 h-4 shrink-0 text-red-700 dark:text-red-300"
+                            aria-hidden="true"
+                          />
+                          <span>{guestTabError}</span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={handleLoadMoreCurrentTab}
+                          disabled={loadingTabs.guest}
+                          data-testid="retry-load-more-btn"
+                          className="shrink-0 inline-flex items-center gap-1.5"
+                        >
+                          <Icon name="RotateCw" className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Retry Loading More</span>
+                        </Button>
+                      </div>
+                    ) : (
+                      <>
+                        <VisibilitySentinel
+                          onVisible={handleLoadMoreCurrentTab}
+                          rootMargin="200px"
+                          data-testid="photos-load-more-sentinel"
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={handleLoadMoreCurrentTab}
+                          disabled={loadingTabs.guest}
+                          data-testid="load-more-photos-btn"
+                          aria-label="Load more guest photos"
+                        >
+                          {loadingTabs.guest ? 'Loading more photos...' : 'Load More Photos'}
+                        </Button>
+                      </>
+                    )}
                   </div>
                 )}
               </>
@@ -1565,6 +1714,33 @@ export function PhotoGalleryClient({
               >
                 <Icon name="Loader2" className="w-6 h-6 animate-spin text-primary" aria-hidden="true" />
                 <p className="text-sm text-[var(--color-muted-text,#4b5563)]">Loading guest photos...</p>
+              </div>
+            ) : showGuestInitialError ? (
+              <div
+                role="alert"
+                data-testid="guest-photos-error-state"
+                className="rounded-2xl border border-dashed border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/25 px-8 py-12 text-center flex flex-col items-center justify-center"
+              >
+                <div className="w-14 h-14 rounded-full bg-red-100 dark:bg-red-900/40 text-red-700 dark:text-red-300 flex items-center justify-center mb-4">
+                  <Icon name="AlertTriangle" className="w-7 h-7" aria-hidden="true" />
+                </div>
+                <h3 className="text-lg font-semibold text-stone-900 dark:text-stone-100 mb-2">
+                  Could not load guest photos
+                </h3>
+                <p className="text-sm text-stone-600 dark:text-stone-300 max-w-md mb-6">
+                  {guestTabError ||
+                    'We ran into a connection issue while loading this album. Your photos are still safe.'}
+                </p>
+                <Button
+                  type="button"
+                  variant="primary"
+                  onClick={() => void loadMoreForTab('guest')}
+                  data-testid="retry-tab-load-btn"
+                  className="inline-flex items-center gap-2 rounded-full px-6"
+                >
+                  <Icon name="RotateCw" className="w-4 h-4" aria-hidden="true" />
+                  <span>Try Again</span>
+                </Button>
               </div>
             ) : (
               <div
@@ -1592,6 +1768,11 @@ export function PhotoGalleryClient({
       <PhotoLightbox
         store={lightboxStore}
         visiblePhotos={visiblePhotos}
+        totalCount={activeTabTotalCount}
+        hasMore={activeTabHasMore}
+        isLoadingMore={loadingTabs[activeTab]}
+        loadMoreError={activeTabError}
+        onLoadMore={handleLoadMoreCurrentTab}
         triggerButtonRef={triggerButtonRef}
         onClose={closeLightbox}
       />

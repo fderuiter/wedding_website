@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Icon } from '@/components/ui/Icon';
 import { MediaImage } from '@/components/MediaImage';
 import { Overlay } from '@/components/ui/Overlay';
@@ -11,6 +11,8 @@ import {
   type NormalizedPhotoItem,
   type PhotoSlideAnchor,
 } from './photoGalleryHelpers';
+
+const LIGHTBOX_PREFETCH_THRESHOLD = 3;
 
 export interface PhotoLightboxStore {
   getSnapshot: () => PhotoSlideAnchor | null;
@@ -41,6 +43,11 @@ export function createPhotoLightboxStore(): PhotoLightboxStore {
 interface PhotoLightboxProps {
   store: PhotoLightboxStore;
   visiblePhotos: readonly NormalizedPhotoItem[];
+  totalCount?: number;
+  hasMore?: boolean;
+  isLoadingMore?: boolean;
+  loadMoreError?: string | null;
+  onLoadMore?: () => Promise<boolean> | void;
   triggerButtonRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
 }
@@ -48,6 +55,11 @@ interface PhotoLightboxProps {
 export const PhotoLightbox = React.memo(function PhotoLightbox({
   store,
   visiblePhotos,
+  totalCount,
+  hasMore = false,
+  isLoadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
   triggerButtonRef,
   onClose,
 }: PhotoLightboxProps) {
@@ -57,9 +69,14 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
     store.getSnapshot
   );
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const pendingAdvanceFromLengthRef = useRef<number | null>(null);
+  const pendingAdvanceSawLoadingRef = useRef(false);
+  const lastPrefetchedLengthRef = useRef<number | null>(null);
+  const [isAdvancingToNextPage, setIsAdvancingToNextPage] = useState(false);
 
   const visiblePhotosCount = visiblePhotos.length;
-  const hasMultiplePhotos = visiblePhotosCount > 1;
+  const effectiveTotalCount = Math.max(totalCount ?? visiblePhotosCount, visiblePhotosCount);
+  const hasMultiplePhotos = effectiveTotalCount > 1 || hasMore;
 
   const selectedPhotoIndex = useMemo(() => {
     if (!openPhotoAnchor) return null;
@@ -74,8 +91,108 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
       ? visiblePhotos[selectedPhotoIndex]
       : null;
 
+  const isLightboxOpen = Boolean(currentPhoto && selectedPhotoIndex !== null);
+  const isAtLoadedBoundary =
+    selectedPhotoIndex !== null && selectedPhotoIndex === visiblePhotosCount - 1;
+
+  const clearPendingAdvance = useCallback(() => {
+    pendingAdvanceFromLengthRef.current = null;
+    pendingAdvanceSawLoadingRef.current = false;
+    setIsAdvancingToNextPage(false);
+  }, []);
+
+  const triggerLoadMore = useCallback(
+    (advanceOnComplete: boolean) => {
+      if (!onLoadMore) return;
+      if (advanceOnComplete) {
+        pendingAdvanceFromLengthRef.current = visiblePhotosCount;
+        pendingAdvanceSawLoadingRef.current = isLoadingMore;
+        setIsAdvancingToNextPage(true);
+      }
+      if (!isLoadingMore) {
+        lastPrefetchedLengthRef.current = visiblePhotosCount;
+        const result = onLoadMore();
+        if (advanceOnComplete && result && typeof (result as Promise<boolean>).then === 'function') {
+          void (result as Promise<boolean>).then((succeeded) => {
+            if (!succeeded && pendingAdvanceFromLengthRef.current !== null) {
+              clearPendingAdvance();
+            }
+          });
+        }
+      }
+    },
+    [clearPendingAdvance, isLoadingMore, onLoadMore, visiblePhotosCount]
+  );
+
+  // Reset pagination tracking when lightbox closes
+  useEffect(() => {
+    if (!isLightboxOpen) {
+      clearPendingAdvance();
+      lastPrefetchedLengthRef.current = null;
+    }
+  }, [clearPendingAdvance, isLightboxOpen]);
+
+  // Clear prefetch guard when new photos arrive so the next boundary can prefetch
+  useEffect(() => {
+    if (
+      lastPrefetchedLengthRef.current !== null &&
+      visiblePhotosCount > lastPrefetchedLengthRef.current
+    ) {
+      lastPrefetchedLengthRef.current = null;
+    }
+  }, [visiblePhotosCount]);
+
+  // Prefetch the next page when within 3 photos of the loaded boundary
+  useEffect(() => {
+    if (!isLightboxOpen || selectedPhotoIndex === null) return;
+    if (!hasMore || isLoadingMore || loadMoreError || !onLoadMore) return;
+    const distanceFromBoundary = visiblePhotosCount - 1 - selectedPhotoIndex;
+    if (
+      distanceFromBoundary <= LIGHTBOX_PREFETCH_THRESHOLD &&
+      lastPrefetchedLengthRef.current !== visiblePhotosCount
+    ) {
+      lastPrefetchedLengthRef.current = visiblePhotosCount;
+      void onLoadMore();
+    }
+  }, [
+    hasMore,
+    isLightboxOpen,
+    isLoadingMore,
+    loadMoreError,
+    onLoadMore,
+    selectedPhotoIndex,
+    visiblePhotosCount,
+  ]);
+
+  // Advance automatically to the first newly appended photo once the page finishes loading
+  useEffect(() => {
+    const pendingLength = pendingAdvanceFromLengthRef.current;
+    if (pendingLength === null) return;
+
+    if (isLoadingMore) {
+      pendingAdvanceSawLoadingRef.current = true;
+    }
+
+    if (visiblePhotosCount > pendingLength) {
+      const nextTarget = visiblePhotos[pendingLength];
+      clearPendingAdvance();
+      if (nextTarget) {
+        store.setAnchor({
+          ...(nextTarget.id ? { id: nextTarget.id } : {}),
+          url: nextTarget.url,
+        });
+      }
+      return;
+    }
+
+    if (!isLoadingMore && (pendingAdvanceSawLoadingRef.current || Boolean(loadMoreError))) {
+      clearPendingAdvance();
+    }
+  }, [clearPendingAdvance, isLoadingMore, loadMoreError, store, visiblePhotos, visiblePhotosCount]);
+
   const handlePrev = useCallback(() => {
-    if (!hasMultiplePhotos || selectedPhotoIndex === null) return;
+    if (visiblePhotosCount <= 1 || selectedPhotoIndex === null) return;
+    clearPendingAdvance();
     const prevIndex = selectedPhotoIndex === 0 ? visiblePhotosCount - 1 : selectedPhotoIndex - 1;
     const target = visiblePhotos[prevIndex];
     if (!target) return;
@@ -83,20 +200,50 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
       ...(target.id ? { id: target.id } : {}),
       url: target.url,
     });
-  }, [hasMultiplePhotos, selectedPhotoIndex, store, visiblePhotos, visiblePhotosCount]);
+  }, [clearPendingAdvance, selectedPhotoIndex, store, visiblePhotos, visiblePhotosCount]);
 
   const handleNext = useCallback(() => {
     if (!hasMultiplePhotos || selectedPhotoIndex === null) return;
-    const nextIndex = selectedPhotoIndex === visiblePhotosCount - 1 ? 0 : selectedPhotoIndex + 1;
-    const target = visiblePhotos[nextIndex];
-    if (!target) return;
+    if (selectedPhotoIndex === visiblePhotosCount - 1) {
+      if (hasMore && onLoadMore) {
+        triggerLoadMore(true);
+        return;
+      }
+      if (visiblePhotosCount <= 1) return;
+      const firstTarget = visiblePhotos[0];
+      if (!firstTarget) return;
+      store.setAnchor({
+        ...(firstTarget.id ? { id: firstTarget.id } : {}),
+        url: firstTarget.url,
+      });
+      return;
+    }
+    clearPendingAdvance();
+    const nextTarget = visiblePhotos[selectedPhotoIndex + 1];
+    if (!nextTarget) return;
     store.setAnchor({
-      ...(target.id ? { id: target.id } : {}),
-      url: target.url,
+      ...(nextTarget.id ? { id: nextTarget.id } : {}),
+      url: nextTarget.url,
     });
-  }, [hasMultiplePhotos, selectedPhotoIndex, store, visiblePhotos, visiblePhotosCount]);
+  }, [
+    clearPendingAdvance,
+    hasMore,
+    hasMultiplePhotos,
+    onLoadMore,
+    selectedPhotoIndex,
+    store,
+    triggerLoadMore,
+    visiblePhotos,
+    visiblePhotosCount,
+  ]);
 
-  const isLightboxOpen = Boolean(currentPhoto && selectedPhotoIndex !== null);
+  const handleRetryLoadMore = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      triggerLoadMore(isAtLoadedBoundary);
+    },
+    [isAtLoadedBoundary, triggerLoadMore]
+  );
 
   useEffect(() => {
     if (!isLightboxOpen) return;
@@ -116,6 +263,8 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isLightboxOpen, handlePrev, handleNext]);
+
+  const isNextButtonBusy = isAtLoadedBoundary && hasMore && (isLoadingMore || isAdvancingToNextPage);
 
   return (
     <Overlay
@@ -162,10 +311,10 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
               data-testid="lightbox-counter"
             >
               <span aria-hidden="true">
-                {selectedPhotoIndex + 1} / {visiblePhotos.length}
+                {selectedPhotoIndex + 1} / {effectiveTotalCount}
               </span>
               <span className="sr-only">
-                {`Photo ${selectedPhotoIndex + 1} of ${visiblePhotos.length}: ${lightboxAccessibleLabel}`}
+                {`Photo ${selectedPhotoIndex + 1} of ${effectiveTotalCount}: ${lightboxAccessibleLabel}`}
               </span>
             </div>
 
@@ -194,11 +343,49 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
               <span>Save</span>
             </a>
 
+            {/* Inline Page Fetch Loading Status */}
+            {isNextButtonBusy && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="lightbox-loading-more"
+                onClick={(e) => e.stopPropagation()}
+                className="absolute top-16 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-stone-950/95 border border-white/15 text-white text-xs font-medium shadow-lg"
+              >
+                <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                <span>Loading more photos...</span>
+              </div>
+            )}
+
+            {/* Compact Inline Error Banner */}
+            {loadMoreError && !isLoadingMore && (
+              <div
+                role="alert"
+                data-testid="lightbox-load-more-error"
+                onClick={(e) => e.stopPropagation()}
+                className="absolute top-16 left-1/2 -translate-x-1/2 z-20 flex items-center gap-3 px-4 py-2 rounded-full bg-red-950/95 border border-red-400/50 text-white text-xs sm:text-sm shadow-lg max-w-[calc(100%-2rem)]"
+              >
+                <Icon name="AlertTriangle" className="w-4 h-4 shrink-0 text-red-300" aria-hidden="true" />
+                <span className="truncate">{loadMoreError}</span>
+                {onLoadMore && (
+                  <button
+                    type="button"
+                    onClick={handleRetryLoadMore}
+                    data-testid="lightbox-retry-btn"
+                    className="shrink-0 inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white text-red-950 hover:bg-red-50 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
+                  >
+                    <Icon name="RotateCw" className="w-3 h-3" aria-hidden="true" />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {/* Previous Navigation Button */}
             <button
               type="button"
               onClick={handlePrev}
-              disabled={!hasMultiplePhotos}
+              disabled={visiblePhotosCount <= 1}
               className="absolute left-2 sm:left-4 z-10 p-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
               aria-label="Previous photo"
               data-testid="lightbox-prev-btn"
@@ -210,12 +397,17 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
             <button
               type="button"
               onClick={handleNext}
-              disabled={!hasMultiplePhotos}
+              disabled={!hasMultiplePhotos || isNextButtonBusy}
+              aria-busy={isNextButtonBusy || undefined}
               className="absolute right-2 sm:right-4 z-10 p-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
-              aria-label="Next photo"
+              aria-label={isNextButtonBusy ? 'Loading next photo' : 'Next photo'}
               data-testid="lightbox-next-btn"
             >
-              <Icon name="ChevronRight" className="w-6 h-6" />
+              {isNextButtonBusy ? (
+                <Icon name="Loader2" className="w-6 h-6 animate-spin" />
+              ) : (
+                <Icon name="ChevronRight" className="w-6 h-6" />
+              )}
             </button>
 
             <MediaImage
