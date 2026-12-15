@@ -646,6 +646,7 @@ const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
       { name: 'householdName', kind: 'text' },
       { name: 'partyGroup', kind: 'text' },
       { name: 'partyTags', kind: 'text[]', defaultValue: [] },
+      { name: 'searchNameKeys', kind: 'text[]', defaultValue: [] },
       { name: 'extraFields', kind: 'jsonb' },
       { name: 'used', kind: 'boolean', defaultValue: false },
       { name: 'usedAt', kind: 'timestamp' },

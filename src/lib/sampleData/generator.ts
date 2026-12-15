@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ARCHETYPE_PRESETS, type ArchetypeId } from './archetypes';
@@ -278,6 +279,12 @@ export async function generateSampleData(
         householdName: guest.householdName ?? null,
         partyGroup: guest.partyGroup ?? null,
         partyTags: guest.partyTags ?? [],
+        searchNameKeys: computeGuestSearchNameKeys({
+          guestName: guest.guestName,
+          plusOneFirstName: guest.plusOneFirstName ?? null,
+          plusOneLastName: guest.plusOneLastName ?? null,
+          members: guest.members,
+        }),
         plusOneAllocations: guest.plusOneAllocations ?? 0,
         plusOneFirstName: guest.plusOneFirstName ?? null,
         plusOneLastName: guest.plusOneLastName ?? null,

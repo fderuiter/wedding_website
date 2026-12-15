@@ -530,6 +530,7 @@ const BackupInvitationCodeSchema = z.object({
   tableId: z.string().max(255).nullable().optional(),
   seatNumber: z.number().int().nullable().optional(),
   plusOneSeatNumbers: z.array(z.number().int()).optional(),
+  searchNameKeys: z.array(z.string()).optional(),
   isSample: z.boolean().optional(),
   createdAt: z.date(),
   updatedAt: z.date(),

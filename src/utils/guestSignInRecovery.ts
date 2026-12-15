@@ -332,6 +332,27 @@ function collectCandidateNameForms(invite: RecoverableInvitationRecord): Set<str
   return candidates;
 }
 
+export interface GuestSearchNameKeysInput {
+  guestName?: string | null;
+  plusOneFirstName?: string | null;
+  plusOneLastName?: string | null;
+  members?: ReadonlyArray<RecoverableMemberRecord> | null;
+}
+
+export function computeGuestSearchNameKeys(
+  invite: GuestSearchNameKeysInput,
+): string[] {
+  const forms = collectCandidateNameForms({
+    id: '',
+    code: '',
+    guestName: typeof invite.guestName === 'string' ? invite.guestName : '',
+    plusOneFirstName: invite.plusOneFirstName ?? null,
+    plusOneLastName: invite.plusOneLastName ?? null,
+    members: invite.members ? [...invite.members] : null,
+  });
+  return Array.from(forms).sort();
+}
+
 function readExtraFieldString(extraFields: unknown, keys: string[]): string | null {
   if (!extraFields) return null;
   let parsed: unknown = extraFields;
@@ -623,57 +644,6 @@ export function findUnambiguousRecoverableInvitation<T extends RecoverableInvita
   }
 
   return matches[0];
-}
-
-export function extractSignificantRecoveryNameSearchGroups(
-  parsed: Extract<ParsedRecoveryIdentifier, { kind: 'name' }>,
-): string[][] {
-  const rawTokens = parsed.fullName
-    .trim()
-    .split(/[\s\u2010-\u2015-]+/)
-    .filter(Boolean);
-
-  const groups: string[][] = [];
-  for (const rawToken of rawTokens) {
-    const normalizedToken = normalizeNameForComparison(rawToken);
-    if (!normalizedToken || HONORIFIC_AND_CONNECTOR_TOKENS.has(normalizedToken)) {
-      continue;
-    }
-    if (!/[\p{L}\p{N}]/u.test(normalizedToken)) {
-      continue;
-    }
-
-    const variants = new Set<string>();
-    const lowerRaw = rawToken.toLowerCase();
-    variants.add(normalizedToken);
-    if (lowerRaw !== normalizedToken) {
-      variants.add(lowerRaw);
-    }
-
-    const punctuationParts = lowerRaw
-      .split(/[.,'`’"]+/)
-      .map((part) => part.trim())
-      .filter((part) => part.length >= 2 && /[\p{L}\p{N}]/u.test(part));
-    for (const part of punctuationParts) {
-      const normalizedPart = normalizeNameForComparison(part);
-      if (normalizedPart && !HONORIFIC_AND_CONNECTOR_TOKENS.has(normalizedPart)) {
-        variants.add(normalizedPart);
-      }
-      if (!HONORIFIC_AND_CONNECTOR_TOKENS.has(part)) {
-        variants.add(part);
-      }
-    }
-
-    if (/^[odl][a-z]{3,}$/i.test(normalizedToken)) {
-      variants.add(normalizedToken.slice(1));
-    } else if (/^[a-z]{2}$/i.test(normalizedToken)) {
-      variants.add(`${normalizedToken[0]}.${normalizedToken[1]}`);
-    }
-
-    groups.push(Array.from(variants));
-  }
-
-  return groups;
 }
 
 const householdRecoveryCooldownMap = new Map<string, number>();

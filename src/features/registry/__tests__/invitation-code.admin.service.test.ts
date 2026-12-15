@@ -210,6 +210,7 @@ describe('InvitationCodeAdminService', () => {
         plusOneAllocations: 1,
         plusOneFirstName: 'Sarah',
         plusOneLastName: 'Doe',
+        searchNameKeys: ['john doe', 'sarah doe'],
         extraFields: { Table: '5' },
         used: false,
       });
@@ -252,6 +253,7 @@ describe('InvitationCodeAdminService', () => {
             plusOneAllocations: 0,
             plusOneFirstName: null,
             plusOneLastName: null,
+            searchNameKeys: ['new guest 2'],
             extraFields: undefined,
             used: false,
           },

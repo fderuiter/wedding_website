@@ -10,7 +10,6 @@ import {
 import {
   ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
   buildGuestNameSearchWhere,
-  findFallbackGuestSearchCandidates,
 } from '@/core/auth/guestSearch.server';
 import { getAppConfig } from '@/lib/config';
 import { isBootstrapFlagEnabled } from '@/lib/guestPortalBootstrap';
@@ -100,16 +99,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     take: 50,
   });
 
-  let matchedInvitations = findMatchingInvitationsByName(candidates, parsedName.data);
-
-  if (matchedInvitations.length === 0) {
-    const fallbackCandidates = await findFallbackGuestSearchCandidates({
-      include: NAME_LOOKUP_INCLUDE,
-    });
-    if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) {
-      matchedInvitations = findMatchingInvitationsByName(fallbackCandidates, parsedName.data);
-    }
-  }
+  const matchedInvitations = findMatchingInvitationsByName(candidates, parsedName.data);
 
   if (matchedInvitations.length === 0) {
     return NextResponse.json(

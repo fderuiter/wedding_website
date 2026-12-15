@@ -12455,6 +12455,12 @@
                               "maximum": 9007199254740991
                             }
                           },
+                          "searchNameKeys": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
                           "isSample": {
                             "type": "boolean"
                           },
@@ -14409,6 +14415,12 @@
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991
+                          }
+                        },
+                        "searchNameKeys": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
                           }
                         },
                         "isSample": {

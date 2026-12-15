@@ -278,6 +278,7 @@ model InvitationCode {
   householdName      String?
   partyGroup         String?
   partyTags          String[]      @default([])
+  searchNameKeys     String[]      @default([])
   extraFields        Json?
   used               Boolean       @default(false)
   usedAt             DateTime?
@@ -299,6 +300,7 @@ model InvitationCode {
   @@index([guestName])
   @@index([tableId])
   @@index([partyTags], type: Gin)
+  @@index([searchNameKeys], type: Gin)
   @@index([extraFields], type: Gin)
 }
 

@@ -22,6 +22,7 @@ import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import {
   RECOVERY_CONFIRMATION_MESSAGE,
+  computeGuestSearchNameKeys,
   markHouseholdRecoverySent,
 } from '@/utils/guestSignInRecovery';
 
@@ -85,6 +86,16 @@ describe('POST /api/guest/recover — PostgreSQL Index & <10 KB Wire-Transfer In
             plusOneLastName: 'Oswald',
             partyGroup: 'Bride Family',
             partyTags: ['VIP', 'rehearsal-dinner'],
+            searchNameKeys: computeGuestSearchNameKeys({
+              guestName: 'John & Eleanor Vance',
+              plusOneFirstName: 'Clara',
+              plusOneLastName: 'Oswald',
+              members: [
+                { fullName: 'Eleanor Vance', firstName: 'Eleanor', lastName: 'Vance', role: 'PRIMARY' },
+                { fullName: 'Clara Oswald', firstName: 'Clara', lastName: 'Oswald', role: 'PARTNER' },
+                { fullName: 'Toby Vance', firstName: 'Toby', lastName: 'Vance', role: 'CHILD' },
+              ],
+            }),
             extraFields: { phone: '+15552345678', contactEmail: 'vance.family@example.org' },
             isSample: false,
           };
@@ -103,6 +114,9 @@ describe('POST /api/guest/recover — PostgreSQL Index & <10 KB Wire-Transfer In
             country: 'United States',
             dietaryNotes: 'No shellfish',
             partyTags: ['friends'],
+            searchNameKeys: computeGuestSearchNameKeys({
+              guestName: "Sean O'Connor",
+            }),
             extraFields: { phone: '+15558765432' },
             isSample: false,
           };
@@ -126,6 +140,15 @@ describe('POST /api/guest/recover — PostgreSQL Index & <10 KB Wire-Transfer In
           plusOneLastName: `Last${num}`,
           partyGroup: 'General Invited',
           partyTags: i % 25 === 0 ? ['address-collection'] : ['invited', 'ceremony'],
+          searchNameKeys: computeGuestSearchNameKeys({
+            guestName: `Household Primary ${num} & Partner Surname${num}`,
+            plusOneFirstName: `Companion${num}`,
+            plusOneLastName: `Last${num}`,
+            members: [
+              { fullName: `Household Primary ${num}`, firstName: 'Household', lastName: `Surname${num}`, role: 'PRIMARY' },
+              { fullName: `Partner Surname${num}`, firstName: 'Partner', lastName: `Surname${num}`, role: 'PARTNER' },
+            ],
+          }),
           extraFields: {
             phone: `+1555019${num}`,
             notes: 'Imported from master spreadsheet with extended metadata payload',
@@ -277,6 +300,7 @@ describe('POST /api/guest/recover — PostgreSQL Index & <10 KB Wire-Transfer In
     const indexNames = rows.map((r) => r.indexname);
     expect(indexNames).toContain('InvitationCode_email_idx');
     expect(indexNames).toContain('InvitationCode_guestName_idx');
+    expect(indexNames).toContain('InvitationCode_searchNameKeys_idx');
   });
 
   it('transfers under 10 KB from PostgreSQL across unmatched, matched email/name/apostrophe/extraFields, and 0 bytes on cooldown-suppressed requests with 1,000 seeded households', async () => {

@@ -1,51 +1,19 @@
 /** @jest-environment node */
 
-jest.mock('@/lib/prisma', () => ({
-  prisma: {
-    $queryRaw: jest.fn(),
-    invitationCode: {
-      findMany: jest.fn(),
-    },
-  },
-}));
-
-import { Prisma } from '@prisma/client';
-import { prisma } from '@/lib/prisma';
 import {
   ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
   ELIGIBLE_GUEST_INVITATION_WHERE,
-  FALLBACK_GUEST_SEARCH_LIMIT,
+  buildGuestNameSearchKeys,
   buildGuestNameSearchWhere,
-  findFallbackGuestSearchCandidates,
 } from '@/core/auth/guestSearch.server';
-import { parseGuestLookupFullName } from '@/utils/guestSignInRecovery';
-
-const mockFindMany = prisma.invitationCode.findMany as jest.Mock;
+import {
+  computeGuestSearchNameKeys,
+  findMatchingInvitationsByName,
+  parseGuestLookupFullName,
+} from '@/utils/guestSignInRecovery';
 
 describe('guestSearch.server', () => {
-  const originalDatabaseUrl = process.env.DATABASE_URL;
-  const originalQueryRaw = prisma.$queryRaw;
-
-  beforeEach(() => {
-    jest.clearAllMocks();
-    (prisma as unknown as { $queryRaw?: unknown }).$queryRaw = originalQueryRaw;
-    if (originalDatabaseUrl === undefined) {
-      delete process.env.DATABASE_URL;
-    } else {
-      process.env.DATABASE_URL = originalDatabaseUrl;
-    }
-  });
-
-  afterEach(() => {
-    (prisma as unknown as { $queryRaw?: unknown }).$queryRaw = originalQueryRaw;
-    if (originalDatabaseUrl === undefined) {
-      delete process.env.DATABASE_URL;
-    } else {
-      process.env.DATABASE_URL = originalDatabaseUrl;
-    }
-  });
-
-  describe('ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY & buildGuestNameSearchWhere', () => {
+  describe('ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY', () => {
     it('filters out CHILD members and orders by displayOrder ascending', () => {
       expect(ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY).toEqual({
         where: { role: { not: 'CHILD' } },
@@ -61,100 +29,141 @@ describe('guestSearch.server', () => {
         },
       });
     });
+  });
 
-    it('builds eligible where predicates with CHILD exclusion on member matches', () => {
-      const parsed = parseGuestLookupFullName('Dr. Sean O\'Connor');
+  describe('buildGuestNameSearchKeys & buildGuestNameSearchWhere', () => {
+    it('queries searchNameKeys via hasSome with normalized and honorific-stripped keys alongside eligibility filters', () => {
+      const parsed = parseGuestLookupFullName("Dr. Sean O'Connor");
       expect(parsed.ok).toBe(true);
       if (!parsed.ok) return;
 
+      expect(buildGuestNameSearchKeys(parsed.data)).toEqual([
+        'dr sean oconnor',
+        'sean oconnor',
+      ]);
+
       const where = buildGuestNameSearchWhere(parsed.data);
-      expect(where).toMatchObject(ELIGIBLE_GUEST_INVITATION_WHERE);
-      expect(where.OR).toEqual(
-        expect.arrayContaining([
-          { guestName: { equals: "Dr. Sean O'Connor", mode: 'insensitive' } },
-        ])
-      );
-      const serialized = JSON.stringify(where);
-      expect(serialized).toContain('"role":{"not":"CHILD"}');
-      expect(serialized).toContain('"sean"');
-      expect(serialized).toContain('"connor"');
+      expect(where).toEqual({
+        ...ELIGIBLE_GUEST_INVITATION_WHERE,
+        searchNameKeys: {
+          hasSome: ['dr sean oconnor', 'sean oconnor'],
+        },
+      });
+    });
+
+    it('deduplicates keys when normalizedName and strippedHonorificName are identical', () => {
+      const parsed = parseGuestLookupFullName('José García');
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+
+      expect(buildGuestNameSearchKeys(parsed.data)).toEqual(['jose garcia']);
+      expect(buildGuestNameSearchWhere(parsed.data)).toEqual({
+        ...ELIGIBLE_GUEST_INVITATION_WHERE,
+        searchNameKeys: {
+          hasSome: ['jose garcia'],
+        },
+      });
+    });
+
+    it('normalizes hyphens and punctuation for searchNameKeys hasSome lookup', () => {
+      const parsed = parseGuestLookupFullName('Mary-Jane Smith');
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) return;
+
+      expect(buildGuestNameSearchKeys(parsed.data)).toEqual(['mary jane smith']);
     });
   });
 
-  describe('findFallbackGuestSearchCandidates', () => {
-    it('qualifies InvitationCode and HouseholdMember with custom ?schema= from DATABASE_URL', async () => {
-      process.env.DATABASE_URL =
-        'postgresql://wedding:secret@localhost:5432/wedding_db?schema=custom_schema';
-      const mockQueryRaw = prisma.$queryRaw as jest.Mock;
-      mockQueryRaw.mockResolvedValueOnce([{ id: 'inv-accent-1' }]);
-      mockFindMany.mockResolvedValueOnce([{ id: 'inv-accent-1', code: 'GARCIA26' }]);
-
-      const result = await findFallbackGuestSearchCandidates({
-        include: { members: ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY },
+  describe('computeGuestSearchNameKeys parity', () => {
+    it('captures diacritics, hyphens, apostrophes, honorifics, couples, plus-ones, and adult members while excluding CHILD members', () => {
+      const keys = computeGuestSearchNameKeys({
+        guestName: "Dr. José & María-Elena O'Connor",
+        plusOneFirstName: 'Clara',
+        plusOneLastName: 'Oswald',
+        members: [
+          {
+            fullName: "Dr. José O'Connor",
+            firstName: 'José',
+            lastName: "O'Connor",
+            role: 'PRIMARY',
+          },
+          {
+            fullName: 'Renée Dupont',
+            firstName: 'Renée',
+            lastName: 'Dupont',
+            role: 'PARTNER',
+          },
+          {
+            fullName: 'Timmy Child',
+            firstName: 'Timmy',
+            lastName: 'Child',
+            role: 'CHILD',
+          },
+        ],
       });
 
-      expect(result).toEqual([{ id: 'inv-accent-1', code: 'GARCIA26' }]);
-      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
-
-      const sqlArg = mockQueryRaw.mock.calls[0][0] as Prisma.Sql;
-      expect(sqlArg.sql).toContain('FROM "custom_schema"."InvitationCode" ic');
-      expect(sqlArg.sql).toContain('FROM "custom_schema"."HouseholdMember" hm');
-      expect(sqlArg.sql).toContain("AND hm.role <> 'CHILD'");
-      expect(sqlArg.values).toEqual([FALLBACK_GUEST_SEARCH_LIMIT]);
-
-      expect(mockFindMany).toHaveBeenCalledWith({
-        where: {
-          ...ELIGIBLE_GUEST_INVITATION_WHERE,
-          id: { in: ['inv-accent-1'] },
-        },
-        include: { members: ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY },
-        take: FALLBACK_GUEST_SEARCH_LIMIT,
-      });
+      expect(keys).toContain('jose oconnor');
+      expect(keys).toContain('dr jose oconnor');
+      expect(keys).toContain('maria elena oconnor');
+      expect(keys).toContain('clara oswald');
+      expect(keys).toContain('renee dupont');
+      expect(keys).not.toContain('timmy child');
     });
 
-    it('defaults to the "public" schema when DATABASE_URL omits ?schema=', async () => {
-      process.env.DATABASE_URL = 'postgresql://wedding:secret@localhost:5432/wedding_db';
-      const mockQueryRaw = prisma.$queryRaw as jest.Mock;
-      mockQueryRaw.mockResolvedValueOnce([]);
-
-      const result = await findFallbackGuestSearchCandidates({
-        select: {
-          id: true,
-          code: true,
-          members: ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
+    it('preserves exact matching parity with findMatchingInvitationsByName and eligibility exclusions', () => {
+      const households = [
+        {
+          id: 'inv-accent',
+          code: 'GARCIA26',
+          guestName: 'José García',
+          isSample: false,
+          partyTags: ['invited'],
+          members: [],
         },
-      });
-
-      expect(result).toEqual([]);
-      expect(mockQueryRaw).toHaveBeenCalledTimes(1);
-
-      const sqlArg = mockQueryRaw.mock.calls[0][0] as Prisma.Sql;
-      expect(sqlArg.sql).toContain('FROM "public"."InvitationCode" ic');
-      expect(sqlArg.sql).toContain('FROM "public"."HouseholdMember" hm');
-      expect(mockFindMany).not.toHaveBeenCalled();
-    });
-
-    it('falls back to a bounded findMany capped at 500 rows when prisma.$queryRaw is absent', async () => {
-      delete (prisma as unknown as { $queryRaw?: unknown }).$queryRaw;
-      mockFindMany.mockResolvedValueOnce([{ id: 'inv-fallback-1' }]);
-
-      const result = await findFallbackGuestSearchCandidates({
-        select: {
-          id: true,
-          members: ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
+        {
+          id: 'inv-couple',
+          code: 'SMITH26',
+          guestName: 'John & Mary-Jane Smith',
+          isSample: false,
+          partyTags: [],
+          members: [],
         },
-      });
-
-      expect(result).toEqual([{ id: 'inv-fallback-1' }]);
-      expect(mockFindMany).toHaveBeenCalledTimes(1);
-      expect(mockFindMany).toHaveBeenCalledWith({
-        where: ELIGIBLE_GUEST_INVITATION_WHERE,
-        select: {
-          id: true,
-          members: ADULT_HOUSEHOLD_MEMBER_SEARCH_QUERY,
+        {
+          id: 'inv-sample',
+          code: 'SAMPLE26',
+          guestName: 'José García',
+          isSample: true,
+          partyTags: [],
+          members: [],
         },
-        take: 500,
-      });
+        {
+          id: 'inv-addr',
+          code: 'ADDR26',
+          guestName: 'José García',
+          isSample: false,
+          partyTags: ['address-collection'],
+          members: [],
+        },
+      ];
+
+      for (const query of ['Jose Garcia', 'John Smith', 'Mary-Jane Smith']) {
+        const parsed = parseGuestLookupFullName(query);
+        expect(parsed.ok).toBe(true);
+        if (!parsed.ok) continue;
+
+        const queryKeys = new Set(buildGuestNameSearchKeys(parsed.data));
+        const dbCandidates = households.filter((h) => {
+          if (h.isSample) return false;
+          if (!h.code) return false;
+          if (h.partyTags.includes('address-collection')) return false;
+          const storedKeys = computeGuestSearchNameKeys(h);
+          return storedKeys.some((k) => queryKeys.has(k));
+        });
+
+        const matched = findMatchingInvitationsByName(dbCandidates, parsed.data);
+        expect(matched).toHaveLength(1);
+        expect(matched[0].id).toBe(query === 'Jose Garcia' ? 'inv-accent' : 'inv-couple');
+      }
     });
   });
 });

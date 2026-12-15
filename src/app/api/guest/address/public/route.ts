@@ -10,6 +10,7 @@ import {
   generateRandomCode,
 } from '@/features/registry';
 import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
+import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 
 function toPlainObject(value: unknown): Record<string, unknown> {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -162,6 +163,31 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     ? splitMemberFullName(partnerFullName)
     : { firstName: null, lastName: null };
 
+  const primarySplit = splitMemberFullName(normalizedGuestName);
+  const searchNameKeys = computeGuestSearchNameKeys({
+    guestName: normalizedGuestName,
+    plusOneFirstName: partnerSplit.firstName,
+    plusOneLastName: partnerSplit.lastName,
+    members: [
+      {
+        fullName: normalizedGuestName,
+        firstName: primarySplit.firstName,
+        lastName: primarySplit.lastName,
+        role: 'PRIMARY',
+      },
+      ...(partnerFullName
+        ? [
+          {
+            fullName: partnerFullName,
+            firstName: partnerSplit.firstName,
+            lastName: partnerSplit.lastName,
+            role: 'PARTNER',
+          },
+        ]
+        : []),
+    ],
+  });
+
   const createData: Record<string, unknown> = {
     code: uniqueCode,
     guestName: normalizedGuestName,
@@ -178,6 +204,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     ...(partnerSplit.firstName ? { plusOneFirstName: partnerSplit.firstName } : {}),
     ...(partnerSplit.lastName ? { plusOneLastName: partnerSplit.lastName } : {}),
     partyTags: ['address-collection'],
+    searchNameKeys,
     used: false,
     ...(Object.keys(extraFields).length > 0 ? { extraFields } : {}),
   };
@@ -195,7 +222,6 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   )?.householdMember;
 
   if (createdInvite?.id && typeof memberDelegate?.createMany === 'function') {
-    const primarySplit = splitMemberFullName(normalizedGuestName);
     const memberRows: Array<Record<string, unknown>> = [
       {
         invitationCodeId: createdInvite.id,
