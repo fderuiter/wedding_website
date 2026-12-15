@@ -40,14 +40,26 @@ export const DemoContext = createContext<DemoContextValue | null>(null);
 
 interface DemoProviderProps {
   enabled: boolean;
+  serverWeddingDate?: Date | string;
   children: React.ReactNode;
 }
 
-export function DemoProvider({ enabled, children }: DemoProviderProps) {
+export function DemoProvider({
+  enabled,
+  serverWeddingDate,
+  children,
+}: DemoProviderProps) {
   if (!enabled) {
     return <>{children}</>;
   }
-  return <ActiveDemoProvider context={DemoContext}>{children}</ActiveDemoProvider>;
+  return (
+    <ActiveDemoProvider
+      context={DemoContext}
+      serverWeddingDate={serverWeddingDate}
+    >
+      {children}
+    </ActiveDemoProvider>
+  );
 }
 
 export function useOptionalDemo(): DemoContextValue | null {

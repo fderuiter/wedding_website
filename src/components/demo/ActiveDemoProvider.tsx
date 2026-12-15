@@ -37,16 +37,25 @@ import type { DemoContextValue } from './DemoContext';
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-let serverSnapshot: StaticDemoSnapshot | null = null;
-function getServerDemoSnapshot(): StaticDemoSnapshot {
-  if (!serverSnapshot) {
-    const seed = buildArchetypeSeedSnapshot('classic');
+let serverSnapshotCache: { key: string; snapshot: StaticDemoSnapshot } | null = null;
+function getServerDemoSnapshot(serverWeddingDate?: Date | string): StaticDemoSnapshot {
+  const key =
+    serverWeddingDate instanceof Date
+      ? serverWeddingDate.toISOString()
+      : typeof serverWeddingDate === 'string'
+        ? serverWeddingDate.trim()
+        : '';
+  if (!serverSnapshotCache || serverSnapshotCache.key !== key) {
+    const seed = buildArchetypeSeedSnapshot(
+      'classic',
+      key ? { anchorWeddingDate: key } : undefined,
+    );
     seed.persona = 'guest';
     seed.isAdminAuthenticated = false;
     seed.isToolbarCollapsed = false;
-    serverSnapshot = seed;
+    serverSnapshotCache = { key, snapshot: seed };
   }
-  return serverSnapshot;
+  return serverSnapshotCache.snapshot;
 }
 
 function getActiveStore(): StaticDemoStore | null {
@@ -95,9 +104,11 @@ function getClientDemoSnapshot(): StaticDemoSnapshot {
 
 export default function ActiveDemoProvider({
   context: Context,
+  serverWeddingDate,
   children,
 }: {
   context: React.Context<DemoContextValue | null>;
+  serverWeddingDate?: Date | string;
   children: React.ReactNode;
 }) {
   const queryClient = useQueryClient();
@@ -127,11 +138,22 @@ export default function ActiveDemoProvider({
     };
   }, []);
 
+  const getHydrationServerSnapshot = useCallback(
+    () => getServerDemoSnapshot(serverWeddingDate),
+    [serverWeddingDate],
+  );
+
   const snapshot = useSyncExternalStore(
     subscribeActiveStore,
     getClientDemoSnapshot,
-    getServerDemoSnapshot,
+    getHydrationServerSnapshot,
   );
+
+  // Synchronize client seed dates after mount so returning sessions with
+  // expired default dates refresh against the visitor's live clock.
+  useEffect(() => {
+    getActiveStore()?.syncSeedDates();
+  }, []);
 
   const activeDataset = useMemo(() => {
     return projectActiveDataset(snapshot);

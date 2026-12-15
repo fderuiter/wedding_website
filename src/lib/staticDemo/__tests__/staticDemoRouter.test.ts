@@ -2524,4 +2524,51 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(page2.hasMore).toBe(false);
     expect(page2.nextCursor).toBeNull();
   });
+
+  test('seeds relative future dates, omits example.com vendor URLs, locks sample external registries, and refreshes expired default dates via syncSeedDates', () => {
+    const refDate = new Date('2026-12-15T18:00:00.000Z');
+    const store = createDemoStore({
+      storage: null,
+      initialArchetype: 'classic',
+      referenceDate: refDate,
+    });
+    const snapshot = store.getSnapshot();
+
+    expect(Date.parse(snapshot.appConfig[0].weddingDate)).toBeGreaterThan(refDate.getTime());
+    for (const item of snapshot.registryItem) {
+      expect(item.vendorUrl).toBeNull();
+      expect(item.isSample).toBe(false);
+      if (item.paymentHandle) {
+        expect(item.paymentHandle).not.toMatch(/example\.com/i);
+        expect(item.paymentHandle).not.toMatch(/^https?:\/\//i);
+      }
+    }
+    expect(snapshot.externalRegistry.length).toBeGreaterThan(0);
+    for (const ext of snapshot.externalRegistry) {
+      expect(ext.isSample).toBe(true);
+    }
+    for (const evt of snapshot.subEvent) {
+      expect(typeof evt.startTime).toBe('string');
+      expect(typeof evt.endTime).toBe('string');
+      expect(Date.parse(evt.startTime as string)).toBeGreaterThan(refDate.getTime());
+      expect(Date.parse(evt.endTime as string)).toBeGreaterThan(
+        Date.parse(evt.startTime as string),
+      );
+    }
+
+    // Simulate a returning visitor opening the demo after the seeded dates have expired
+    const futureVisit = new Date('2028-03-01T12:00:00.000Z');
+    const refreshed = store.syncSeedDates(futureVisit);
+    expect(Date.parse(refreshed.appConfig[0].weddingDate)).toBeGreaterThan(futureVisit.getTime());
+    for (const evt of refreshed.subEvent) {
+      expect(typeof evt.startTime).toBe('string');
+      expect(Date.parse(evt.startTime as string)).toBeGreaterThan(futureVisit.getTime());
+    }
+
+    // Custom configOverrides.weddingDate must not be overwritten by syncSeedDates
+    const customDate = new Date('2026-09-19T16:00:00.000Z');
+    store.updateConfigOverrides({ weddingDate: customDate });
+    const preserved = store.syncSeedDates(futureVisit);
+    expect(preserved.appConfig[0].weddingDate).toBe(customDate.toISOString());
+  });
 });

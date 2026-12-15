@@ -512,6 +512,7 @@ export interface StaticDemoStore {
   updateConfigOverrides: (_overrides: Partial<PublicAppConfig>) => StaticDemoSnapshot;
   applySampleSelection: (_archetype: ArchetypeId, _modules: string[]) => StaticDemoSnapshot;
   setGuestSession: (_session: StaticDemoSnapshot['guestSession']) => StaticDemoSnapshot;
+  syncSeedDates: (_referenceDate?: Date) => StaticDemoSnapshot;
   subscribe: (_listener: () => void) => () => void;
   getSerializedByteLength: () => number;
 }

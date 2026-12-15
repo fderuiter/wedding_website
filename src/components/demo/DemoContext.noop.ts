@@ -7,6 +7,7 @@ export function DemoProvider({
   children,
 }: {
   enabled: boolean;
+  serverWeddingDate?: Date | string;
   children: ReactNode;
 }) {
   return createElement(Fragment, null, children);

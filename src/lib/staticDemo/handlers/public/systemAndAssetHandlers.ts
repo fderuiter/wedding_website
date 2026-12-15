@@ -1,3 +1,4 @@
+import { getArchetypeSchedule } from '@/lib/sampleData/relativeDates';
 import {
   extractVenueDateAndTime,
   subtractCalendarDays,
@@ -14,7 +15,7 @@ function buildClimateForecast(
 ) {
   const dayStr =
     extractVenueDateAndTime(weddingDateIso, timezone || 'UTC').date ||
-    '2026-09-19';
+    getArchetypeSchedule('classic').weddingDateOnly;
   const availStr = subtractCalendarDays(dayStr, 16);
   const absLat = Math.abs(Number.isFinite(latitude) ? latitude : 40.7128);
   const high = absLat < 24 ? 84 : absLat < 45 ? 75 : 68;

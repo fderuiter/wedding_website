@@ -1,6 +1,8 @@
 import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import { getArchetypeSchedule } from '@/lib/sampleData/relativeDates';
 import type { PublicAppConfig } from '@/lib/config';
 import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
+import { evaluateHotelCutoff } from '@/utils/hotelCutoff';
 import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
 import { normalizePartyTags } from '@/utils/invitationValidation';
 import {
@@ -280,6 +282,7 @@ export interface CreateDemoStoreOptions {
   initialPersona?: DemoPersona;
   maxBytes?: number;
   syncAdminLocalStorage?: boolean;
+  referenceDate?: Date;
 }
 
 export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDemoStore {
@@ -373,8 +376,16 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
     }
   };
 
-  const buildSeedForStore = (archetype: ArchetypeId, resetCounter = 0): StaticDemoSnapshot => {
-    const seeded = buildArchetypeSeedSnapshot(archetype);
+  const buildSeedForStore = (
+    archetype: ArchetypeId,
+    resetCounter = 0,
+    referenceDate?: Date,
+  ): StaticDemoSnapshot => {
+    const resolvedRef = referenceDate ?? options.referenceDate;
+    const seeded = buildArchetypeSeedSnapshot(
+      archetype,
+      resolvedRef ? { referenceDate: resolvedRef } : undefined,
+    );
     seeded.resetCounter = resetCounter;
     applyPersonaToDraft(seeded, initialPersona);
     return seeded;
@@ -692,6 +703,53 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
     setGuestSession: (session: StaticDemoSnapshot['guestSession']): StaticDemoSnapshot => {
       const draft = cloneSnapshot(state);
       draft.guestSession = session;
+      return commitDraft(draft);
+    },
+
+    syncSeedDates: (referenceDate?: Date): StaticDemoSnapshot => {
+      if (state.configOverrides?.weddingDate) {
+        return state;
+      }
+      const now = referenceDate ?? options.referenceDate ?? new Date();
+      const cfg = state.appConfig[0];
+      if (!cfg) return state;
+
+      const parsedWeddingMs = Date.parse(cfg.weddingDate);
+      const weddingExpired = !Number.isFinite(parsedWeddingMs) || parsedWeddingMs <= now.getTime();
+      const anySeededHotelExpired = state.attraction.some(
+        (attr) =>
+          attr.id.startsWith('attr-') &&
+          Boolean(attr.promoCode) &&
+          evaluateHotelCutoff(attr.cutoffDate, cfg.timezone, now).isExpired,
+      );
+
+      if (!weddingExpired && !anySeededHotelExpired) {
+        return state;
+      }
+
+      const schedule = getArchetypeSchedule(state.activeArchetype, now);
+      const draft = cloneSnapshot(state);
+      if (draft.appConfig[0]) {
+        draft.appConfig[0].weddingDate = schedule.weddingDateIso;
+      }
+      for (const attr of draft.attraction) {
+        if (attr.id.startsWith('attr-') && attr.promoCode) {
+          attr.cutoffDate = schedule.hotelCutoffDate;
+        }
+      }
+      const seededEventTimes: Record<string, [string, string]> = {
+        'sub-1': [schedule.resolveEventIso(-1, '18:00'), schedule.resolveEventIso(-1, '21:00')],
+        'sub-2': [schedule.resolveEventIso(0, '15:30'), schedule.resolveEventIso(0, '16:30')],
+        'sub-3': [schedule.resolveEventIso(0, '17:00'), schedule.resolveEventIso(0, '23:30')],
+        'sub-4': [schedule.resolveEventIso(1, '10:00'), schedule.resolveEventIso(1, '13:00')],
+      };
+      for (const evt of draft.subEvent) {
+        const pair = seededEventTimes[evt.id];
+        if (pair) {
+          evt.startTime = pair[0];
+          evt.endTime = pair[1];
+        }
+      }
       return commitDraft(draft);
     },
 
