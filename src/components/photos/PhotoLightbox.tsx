@@ -76,7 +76,7 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
 
   const visiblePhotosCount = visiblePhotos.length;
   const effectiveTotalCount = Math.max(totalCount ?? visiblePhotosCount, visiblePhotosCount);
-  const hasMultiplePhotos = effectiveTotalCount > 1 || hasMore;
+  const hasMultiplePhotos = visiblePhotosCount > 1 || (hasMore && Boolean(onLoadMore));
 
   const selectedPhotoIndex = useMemo(() => {
     if (!openPhotoAnchor) return null;
@@ -104,6 +104,9 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
   const triggerLoadMore = useCallback(
     (advanceOnComplete: boolean) => {
       if (!onLoadMore) return;
+      if (advanceOnComplete && pendingAdvanceFromLengthRef.current === visiblePhotosCount) {
+        return;
+      }
       if (advanceOnComplete) {
         pendingAdvanceFromLengthRef.current = visiblePhotosCount;
         pendingAdvanceSawLoadingRef.current = isLoadingMore;
@@ -114,7 +117,7 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
         const result = onLoadMore();
         if (advanceOnComplete && result && typeof (result as Promise<boolean>).then === 'function') {
           void (result as Promise<boolean>).then((succeeded) => {
-            if (!succeeded && pendingAdvanceFromLengthRef.current !== null) {
+            if (!succeeded && pendingAdvanceFromLengthRef.current === visiblePhotosCount) {
               clearPendingAdvance();
             }
           });

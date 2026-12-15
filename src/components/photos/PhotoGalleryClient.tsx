@@ -518,9 +518,9 @@ export function PhotoGalleryClient({
     curated: false,
     guest: false,
   });
-  const loadingTabsRef = useRef<Record<PhotoCategory, boolean>>({
-    curated: false,
-    guest: false,
+  const loadingPromisesRef = useRef<Record<PhotoCategory, Promise<boolean> | null>>({
+    curated: null,
+    guest: null,
   });
   const [tabErrors, setTabErrors] = useState<Record<PhotoCategory, string | null>>({
     curated: null,
@@ -697,16 +697,17 @@ export function PhotoGalleryClient({
   );
 
   const loadMoreForTab = useCallback(
-    async (tab: PhotoCategory): Promise<boolean> => {
+    (tab: PhotoCategory): Promise<boolean> => {
       if (isDemoMode || demoOverrides || hasDraftOverride) {
-        return false;
+        return Promise.resolve(false);
       }
-      if (loadingTabsRef.current[tab]) {
-        return false;
+      const inFlightPromise = loadingPromisesRef.current[tab];
+      if (inFlightPromise) {
+        return inFlightPromise;
       }
       const currentState = tabPaginationRef.current[tab];
       if (currentState.loaded && (!currentState.hasMore || !currentState.nextCursor)) {
-        return false;
+        return Promise.resolve(false);
       }
 
       const tabLabel = tab === 'curated' ? 'curated photos' : 'guest photos';
@@ -718,101 +719,110 @@ export function PhotoGalleryClient({
         ? `Could not load ${tabLabel}. Please try again.`
         : failureMessage;
 
-      loadingTabsRef.current[tab] = true;
       setTabError(tab, null);
       setLoadingTabs((prev) => (prev[tab] ? prev : { ...prev, [tab]: true }));
-      try {
-        const params = new URLSearchParams({
-          category: tab,
-          limit: String(PHOTOS_INITIAL_PAGE_LIMIT),
-          includeQr: 'false',
-        });
-        if (currentState.loaded && currentState.nextCursor) {
-          params.set('cursor', currentState.nextCursor);
-        }
-        const response = await fetch(withBasePath(`/api/photos?${params.toString()}`), {
-          cache: 'no-store',
-          credentials: 'same-origin',
-        });
-        if (!response.ok || typeof response.json !== 'function') {
-          setTabError(tab, failureMessage);
-          toastRef.current?.addToast(toastMessage, 'error');
-          return false;
-        }
-        const payload = await response.json();
-        const rawList: unknown[] | null = Array.isArray(payload?.photos)
-          ? payload.photos
-          : Array.isArray(payload?.data?.photos)
-            ? payload.data.photos
-            : Array.isArray(payload?.data)
-              ? payload.data
-              : null;
-        if (!rawList) {
-          setTabError(tab, failureMessage);
-          toastRef.current?.addToast(toastMessage, 'error');
-          return false;
-        }
 
-        const nextPagePhotos = normalizeInitialPhotos(rawList as (PublicPhotoItem | string)[]);
-        const nextMax = getMaxPhotoTimestamp(rawList as (PublicPhotoItem | string)[]);
-        if (nextMax) {
-          const nextMs = new Date(nextMax).getTime();
-          const currentMs = latestTimestampRef.current
-            ? new Date(latestTimestampRef.current).getTime()
-            : -Infinity;
-          if (!Number.isNaN(nextMs) && nextMs > currentMs) {
-            latestTimestampRef.current = nextMax;
+      let settled = false;
+      const requestPromise = (async (): Promise<boolean> => {
+        try {
+          const params = new URLSearchParams({
+            category: tab,
+            limit: String(PHOTOS_INITIAL_PAGE_LIMIT),
+            includeQr: 'false',
+          });
+          if (currentState.loaded && currentState.nextCursor) {
+            params.set('cursor', currentState.nextCursor);
           }
+          const response = await fetch(withBasePath(`/api/photos?${params.toString()}`), {
+            cache: 'no-store',
+            credentials: 'same-origin',
+          });
+          if (!response.ok || typeof response.json !== 'function') {
+            setTabError(tab, failureMessage);
+            toastRef.current?.addToast(toastMessage, 'error');
+            return false;
+          }
+          const payload = await response.json();
+          const rawList: unknown[] | null = Array.isArray(payload?.photos)
+            ? payload.photos
+            : Array.isArray(payload?.data?.photos)
+              ? payload.data.photos
+              : Array.isArray(payload?.data)
+                ? payload.data
+                : null;
+          if (!rawList) {
+            setTabError(tab, failureMessage);
+            toastRef.current?.addToast(toastMessage, 'error');
+            return false;
+          }
+
+          const nextPagePhotos = normalizeInitialPhotos(rawList as (PublicPhotoItem | string)[]);
+          const nextMax = getMaxPhotoTimestamp(rawList as (PublicPhotoItem | string)[]);
+          if (nextMax) {
+            const nextMs = new Date(nextMax).getTime();
+            const currentMs = latestTimestampRef.current
+              ? new Date(latestTimestampRef.current).getTime()
+              : -Infinity;
+            if (!Number.isNaN(nextMs) && nextMs > currentMs) {
+              latestTimestampRef.current = nextMax;
+            }
+          }
+
+          const nextCounts = parseCountsFromPayload(payload);
+          if (nextCounts) {
+            setServerCounts(nextCounts);
+          }
+
+          const rawHasMore =
+            typeof payload?.hasMore === 'boolean'
+              ? payload.hasMore
+              : typeof payload?.data?.hasMore === 'boolean'
+                ? payload.data.hasMore
+                : false;
+          const rawNextCursor =
+            typeof payload?.nextCursor === 'string' && payload.nextCursor.trim()
+              ? payload.nextCursor.trim()
+              : typeof payload?.data?.nextCursor === 'string' && payload.data.nextCursor.trim()
+                ? payload.data.nextCursor.trim()
+                : null;
+
+          setPhotos((prev) => {
+            const merged = appendUniquePhotos(prev, nextPagePhotos);
+            localPhotosRef.current = merged;
+            photosRef.current = merged;
+            return merged;
+          });
+
+          setTabPagination((prev) => {
+            const nextState: Record<PhotoCategory, PhotoTabPaginationState> = {
+              ...prev,
+              [tab]: {
+                nextCursor: rawHasMore ? rawNextCursor : null,
+                hasMore: rawHasMore && Boolean(rawNextCursor),
+                loaded: true,
+              },
+            };
+            tabPaginationRef.current = nextState;
+            return nextState;
+          });
+          setTabError(tab, null);
+          return true;
+        } catch {
+          // Preserve already-loaded photos and expose explicit inline retry controls
+          setTabError(tab, failureMessage);
+          toastRef.current?.addToast(toastMessage, 'error');
+          return false;
+        } finally {
+          settled = true;
+          loadingPromisesRef.current[tab] = null;
+          setLoadingTabs((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
         }
+      })();
 
-        const nextCounts = parseCountsFromPayload(payload);
-        if (nextCounts) {
-          setServerCounts(nextCounts);
-        }
-
-        const rawHasMore =
-          typeof payload?.hasMore === 'boolean'
-            ? payload.hasMore
-            : typeof payload?.data?.hasMore === 'boolean'
-              ? payload.data.hasMore
-              : false;
-        const rawNextCursor =
-          typeof payload?.nextCursor === 'string' && payload.nextCursor.trim()
-            ? payload.nextCursor.trim()
-            : typeof payload?.data?.nextCursor === 'string' && payload.data.nextCursor.trim()
-              ? payload.data.nextCursor.trim()
-              : null;
-
-        setPhotos((prev) => {
-          const merged = appendUniquePhotos(prev, nextPagePhotos);
-          localPhotosRef.current = merged;
-          photosRef.current = merged;
-          return merged;
-        });
-
-        setTabPagination((prev) => {
-          const nextState: Record<PhotoCategory, PhotoTabPaginationState> = {
-            ...prev,
-            [tab]: {
-              nextCursor: rawHasMore ? rawNextCursor : null,
-              hasMore: rawHasMore && Boolean(rawNextCursor),
-              loaded: true,
-            },
-          };
-          tabPaginationRef.current = nextState;
-          return nextState;
-        });
-        setTabError(tab, null);
-        return true;
-      } catch {
-        // Preserve already-loaded photos and expose explicit inline retry controls
-        setTabError(tab, failureMessage);
-        toastRef.current?.addToast(toastMessage, 'error');
-        return false;
-      } finally {
-        loadingTabsRef.current[tab] = false;
-        setLoadingTabs((prev) => (prev[tab] ? { ...prev, [tab]: false } : prev));
+      if (!settled) {
+        loadingPromisesRef.current[tab] = requestPromise;
       }
+      return requestPromise;
     },
     [demoOverrides, hasDraftOverride, isDemoMode, setTabError]
   );
@@ -1101,13 +1111,27 @@ export function PhotoGalleryClient({
   const guestTabError = isLivePaginationDisabled ? null : tabErrors.guest;
   const activeTabError = activeTab === 'curated' ? curatedTabError : guestTabError;
   const activeTabTotalCount = activeTab === 'curated' ? curatedCount : guestCount;
+  const isCuratedInitialLoading =
+    loadingTabs.curated ||
+    (!isLivePaginationDisabled &&
+      activeTab === 'curated' &&
+      !effectiveCuratedPagination.loaded &&
+      effectiveCuratedPagination.hasMore &&
+      !curatedTabError);
+  const isGuestInitialLoading =
+    loadingTabs.guest ||
+    (!isLivePaginationDisabled &&
+      activeTab === 'guest' &&
+      !effectiveGuestPagination.loaded &&
+      effectiveGuestPagination.hasMore &&
+      !guestTabError);
   const showCuratedInitialError =
     curatedPhotos.length === 0 &&
-    !loadingTabs.curated &&
+    !isCuratedInitialLoading &&
     (Boolean(curatedTabError) || (!effectiveCuratedPagination.loaded && curatedCount > 0));
   const showGuestInitialError =
     guestPhotos.length === 0 &&
-    !loadingTabs.guest &&
+    !isGuestInitialLoading &&
     (Boolean(guestTabError) || (!effectiveGuestPagination.loaded && guestCount > 0));
 
   const visibleSelectedUrls = visiblePhotos.filter((p) => selectedUrls.has(p.url));
@@ -1242,6 +1266,12 @@ export function PhotoGalleryClient({
     activeTabRef.current = 'guest';
     setActiveTab('guest');
     lightboxStore.setAnchor(null);
+    if (!isDemoMode && !demoOverrides && !hasDraftOverride) {
+      const state = tabPaginationRef.current.guest;
+      if (!state.loaded && state.hasMore && !tabErrorsRef.current.guest) {
+        void loadMoreForTab('guest');
+      }
+    }
     requestFocusHandoff(
       () => {
         if (typeof document !== 'undefined') {
@@ -1261,7 +1291,7 @@ export function PhotoGalleryClient({
         timeoutMs: 3000,
       }
     );
-  }, [lightboxStore, requestFocusHandoff]);
+  }, [demoOverrides, hasDraftOverride, isDemoMode, lightboxStore, loadMoreForTab, requestFocusHandoff]);
 
   const handleLoadMoreCurrentTab = useCallback(() => {
     return loadMoreForTab(activeTabRef.current);
@@ -1538,7 +1568,7 @@ export function PhotoGalleryClient({
                 </div>
               )}
             </>
-          ) : loadingTabs.curated ? (
+          ) : isCuratedInitialLoading ? (
             <div
               role="status"
               aria-live="polite"
@@ -1705,7 +1735,7 @@ export function PhotoGalleryClient({
                   </div>
                 )}
               </>
-            ) : loadingTabs.guest ? (
+            ) : isGuestInitialLoading ? (
               <div
                 role="status"
                 aria-live="polite"
