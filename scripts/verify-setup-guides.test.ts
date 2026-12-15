@@ -6,6 +6,7 @@ import { parseEnvAssignments, verifySetupGuides } from './verify-setup-guides';
 function copyFixtureFiles(srcRoot: string, destRoot: string): void {
   const filesToCopy = [
     '.nvmrc',
+    '.node-version',
     '.npmrc',
     '.env.example',
     '.env.ci',
@@ -477,11 +478,15 @@ describe('verify-setup-guides contract check', () => {
 
   it('rejects Node.js/npm engine drift, --legacy-peer-deps pretest regressions, npm install bootstrap drift, and stale alpine versioning docs', () => {
     fs.writeFileSync(path.join(tempDir, '.npmrc'), '# missing engine-strict\n');
+    fs.writeFileSync(path.join(tempDir, '.node-version'), '20.0.0\n');
 
     const pkgPath = path.join(tempDir, 'package.json');
     fs.writeFileSync(
       pkgPath,
-      fs.readFileSync(pkgPath, 'utf8').replace(/"@types\/node":\s*"[^"]+"/, '"@types/node": "^26.6.5"')
+      fs
+        .readFileSync(pkgPath, 'utf8')
+        .replace(/"@types\/node":\s*"[^"]+"/, '"@types/node": "^26.6.5"')
+        .replace(/"onFail":\s*"warn"/g, '"onFail": "error"')
     );
 
     const pretestPath = path.join(tempDir, 'scripts/pretest.mjs');
@@ -493,7 +498,10 @@ describe('verify-setup-guides contract check', () => {
     const readmePath = path.join(tempDir, 'README.md');
     fs.writeFileSync(
       readmePath,
-      fs.readFileSync(readmePath, 'utf8').replace('\nnpm ci\n', '\nnpm install\n')
+      fs
+        .readFileSync(readmePath, 'utf8')
+        .replace('\nnpm ci\n', '\nnpm install\n')
+        .replace('corepack enable npm', 'corepack enable')
     );
 
     const versioningPath = path.join(tempDir, 'docs/versioning.md');
@@ -505,7 +513,11 @@ describe('verify-setup-guides contract check', () => {
     const errors = verifySetupGuides(tempDir);
     expect(errors).toEqual(
       expect.arrayContaining([
-        '.npmrc: Must set "engine-strict=true" at the repository root',
+        expect.stringContaining('.node-version: Must match .nvmrc byte for byte'),
+        '.npmrc: Must set "engine-strict=false" at the repository root',
+        'package.json: "devEngines.runtime" must target Node.js 22 with onFail: "warn"',
+        'package.json: "devEngines.packageManager" must target npm ^10.9.0 with onFail: "warn"',
+        'README.md: Must prescribe "corepack enable npm" rather than bare "corepack enable"',
         expect.stringContaining('package.json: "@types/node" ("^26.6.5") must target Node.js 22 matching .nvmrc'),
         'scripts/pretest.mjs: Must run "npm ci" without "--legacy-peer-deps" to match CI',
         'README.md: Installation section must prescribe "npm ci" rather than "npm install"',
@@ -878,7 +890,7 @@ describe('verify-setup-guides contract check', () => {
     parsedPkg['lint-staged']['*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}'] = eslintCmd;
     parsedPkg['lint-staged']['.githooks/*'] = eslintCmd;
     delete parsedPkg['lint-staged']['{prisma/schema.prisma,src/lib/readinessManifest.ts}'];
-    delete parsedPkg['lint-staged']['{.nvmrc,.npmrc}'];
+    delete parsedPkg['lint-staged']['{.nvmrc,.node-version,.npmrc}'];
     delete parsedPkg['lint-staged']['next.config.ts'];
     parsedPkg['lint-staged']['*.md'] = 'npm run check:links';
     delete parsedPkg['lint-staged']['{*.md,**/*.md,docs-portal/.vitepress/config.mts}'];
@@ -903,11 +915,12 @@ describe('verify-setup-guides contract check', () => {
       ])
     );
 
-    // Scoped .nvmrc / .npmrc validation runs fast and isolated in minimal snapshots
+    // Scoped .nvmrc / .node-version / .npmrc validation runs fast and isolated in minimal snapshots
     const minimalDir = fs.mkdtempSync(path.join(path.dirname(tempDir), 'scoped-toolchain-'));
     try {
-      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '22\n', 'utf8');
-      fs.writeFileSync(path.join(minimalDir, '.npmrc'), 'engine-strict=true\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '22.22.1\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.node-version'), '22.22.1\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.npmrc'), 'engine-strict=false\n', 'utf8');
       fs.writeFileSync(
         path.join(minimalDir, 'package.json'),
         JSON.stringify(
@@ -923,6 +936,7 @@ describe('verify-setup-guides contract check', () => {
       );
 
       expect(verifySetupGuides(minimalDir, ['.nvmrc'])).toEqual([]);
+      expect(verifySetupGuides(minimalDir, ['.node-version'])).toEqual([]);
       expect(verifySetupGuides(minimalDir, ['.npmrc'])).toEqual([]);
 
       fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '20\n', 'utf8');
@@ -930,10 +944,16 @@ describe('verify-setup-guides contract check', () => {
         expect.arrayContaining(['.nvmrc: Must pin Node.js 22 LTS major ("22"), found "20"'])
       );
 
-      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '22\n', 'utf8');
-      fs.writeFileSync(path.join(minimalDir, '.npmrc'), 'engine-strict=false\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.nvmrc'), '22.22.1\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.node-version'), '22.22.0\n', 'utf8');
+      expect(verifySetupGuides(minimalDir, ['.node-version'])).toEqual([
+        '.node-version: Must match .nvmrc byte for byte (expected "22.22.1", found "22.22.0")',
+      ]);
+
+      fs.writeFileSync(path.join(minimalDir, '.node-version'), '22.22.1\n', 'utf8');
+      fs.writeFileSync(path.join(minimalDir, '.npmrc'), 'engine-strict=true\n', 'utf8');
       expect(verifySetupGuides(minimalDir, ['.npmrc'])).toEqual([
-        '.npmrc: Must set "engine-strict=true" at the repository root',
+        '.npmrc: Must set "engine-strict=false" at the repository root',
       ]);
     } finally {
       fs.rmSync(minimalDir, { recursive: true, force: true });

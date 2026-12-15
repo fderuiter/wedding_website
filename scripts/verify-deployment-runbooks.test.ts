@@ -6,6 +6,8 @@ import { extractPrismaMigrateCommands, verifyDeploymentRunbooks } from './verify
 function copyRepoFixture(srcRoot: string, destRoot: string): void {
   const filesToCopy = [
     '.nvmrc',
+    '.node-version',
+    '.npmrc',
     'package.json',
     'prisma.config.ts',
     'prisma/schema.prisma',
@@ -530,6 +532,21 @@ describe('verify-deployment-runbooks', () => {
       fs.readFileSync(runtimeContractPath, 'utf8').replace('v22.x LTS', 'v26.x LTS')
     );
 
+    fs.writeFileSync(path.join(tempDir, '.node-version'), '20.0.0\n');
+    fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=true\n');
+
+    const rootPkgPath = path.join(tempDir, 'package.json');
+    fs.writeFileSync(
+      rootPkgPath,
+      fs.readFileSync(rootPkgPath, 'utf8').replace(/"onFail":\s*"warn"/g, '"onFail": "error"')
+    );
+
+    const prismaCliPkgPath = path.join(tempDir, 'docker/prisma-cli/package.json');
+    fs.writeFileSync(
+      prismaCliPkgPath,
+      fs.readFileSync(prismaCliPkgPath, 'utf8').replace(/"onFail":\s*"warn"/g, '"onFail": "error"')
+    );
+
     const dependabotPath = path.join(tempDir, '.github/dependabot.yml');
     fs.writeFileSync(
       dependabotPath,
@@ -542,6 +559,12 @@ describe('verify-deployment-runbooks', () => {
     const errors = verifyDeploymentRunbooks(tempDir);
     expect(errors).toEqual(
       expect.arrayContaining([
+        expect.stringContaining('.node-version: Must match .nvmrc byte for byte'),
+        '.npmrc: Must set `engine-strict=false` at the repository root',
+        expect.stringContaining('package.json: `devEngines.runtime` must target Node.js 22 with `onFail: "warn"`'),
+        expect.stringContaining(
+          'docker/prisma-cli/package.json: `devEngines.runtime` and `devEngines.packageManager` must target Node.js 22 and npm with `onFail: "warn"`'
+        ),
         expect.stringContaining('Dockerfile: Must pin `node:22-bookworm-slim@sha256:<64-hex>` matching .nvmrc'),
         expect.stringContaining(
           'docker-compose.yml: `db` service must pin `postgres:15-alpine@sha256:<64-hex>` to preserve `db_data` volume compatibility'

@@ -156,7 +156,7 @@ Host your own celebration portal and gift registry in PostgreSQL without third-p
 
 ## Setup & Installation
 
-Requires **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc)) and **`npm@10.9.x`** (`^10.9.0`, enforced via [`.npmrc`](./.npmrc) and [`package.json`](./package.json)). **PostgreSQL 15+** is required only for the full local stack.
+Tested baseline: **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc) and [`.node-version`](./.node-version)) and **`npm@10.9.x`** (`^10.9.0`, configured with non-blocking local warnings via [`.npmrc`](./.npmrc) and [`package.json`](./package.json)). **PostgreSQL 15+** is required only for the full local stack.
 
 ### Instant Database-Free Showcase
 
@@ -166,7 +166,7 @@ Evaluate the full interactive UI locally without Docker or PostgreSQL by exporti
 git clone https://github.com/fderuiter/wedding_website.git
 cd wedding_website
 nvm use
-corepack enable
+corepack enable npm
 npm ci
 npm run build:export
 npm run preview:export
@@ -182,7 +182,7 @@ For full server-side APIs, PostgreSQL persistence, and the First-Run Setup Wizar
 git clone https://github.com/fderuiter/wedding_website.git
 cd wedding_website
 nvm use
-corepack enable
+corepack enable npm
 npm ci
 npm run setup:local
 npm run dev

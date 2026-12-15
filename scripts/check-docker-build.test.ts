@@ -64,6 +64,8 @@ function writeValidFixtureWorkspace(targetDir: string): void {
   fs.mkdirSync(workflowsDir, { recursive: true });
 
   fs.writeFileSync(path.join(targetDir, '.nvmrc'), '22\n');
+  fs.writeFileSync(path.join(targetDir, '.node-version'), '22\n');
+  fs.writeFileSync(path.join(targetDir, '.npmrc'), 'engine-strict=false\n');
   fs.writeFileSync(
     path.join(targetDir, 'package.json'),
     `${JSON.stringify(
@@ -78,12 +80,12 @@ function writeValidFixtureWorkspace(targetDir: string): void {
           runtime: {
             name: 'node',
             version: '>=22.22.1 <23.0.0',
-            onFail: 'error',
+            onFail: 'warn',
           },
           packageManager: {
             name: 'npm',
             version: '^10.9.0',
-            onFail: 'error',
+            onFail: 'warn',
           },
         },
       },
@@ -857,8 +859,8 @@ describe('check-docker-build', () => {
           private: true,
           engines: { node: '>=20.0.0 <21.0.0', npm: '^10.9.0' },
           devEngines: {
-            runtime: { name: 'node', version: '>=22.22.1 <23.0.0', onFail: 'error' },
-            packageManager: { name: 'npm', version: '^10.9.0', onFail: 'error' },
+            runtime: { name: 'node', version: '>=22.22.1 <23.0.0', onFail: 'warn' },
+            packageManager: { name: 'npm', version: '^10.9.0', onFail: 'warn' },
           },
           devDependencies: { '@types/node': '^26.6.5' },
         },
@@ -921,6 +923,8 @@ describe('check-docker-build', () => {
   });
 
   it('rejects devEngines drift, /opt/prisma-cli under /app, broad /app/scripts copy, missing RUN_MIGRATIONS=1, and short stop_grace_period', () => {
+    fs.writeFileSync(path.join(tempDir, '.node-version'), '20\n');
+    fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=true\n');
     fs.writeFileSync(
       path.join(tempDir, 'package.json'),
       `${JSON.stringify(
@@ -935,12 +939,12 @@ describe('check-docker-build', () => {
             runtime: {
               name: 'node',
               version: '^20.0.0',
-              onFail: 'warn',
+              onFail: 'error',
             },
             packageManager: {
               name: 'npm',
               version: '^9.0.0',
-              onFail: 'warn',
+              onFail: 'error',
             },
           },
         },
@@ -987,6 +991,14 @@ describe('check-docker-build', () => {
     const { violations } = checkDockerBuild(tempDir);
     expect(violations).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({
+          filePath: '.node-version',
+          imageRef: '.node-version',
+        }),
+        expect.objectContaining({
+          filePath: '.npmrc',
+          imageRef: '.npmrc',
+        }),
         expect.objectContaining({
           filePath: 'package.json',
           imageRef: 'engines.npm',

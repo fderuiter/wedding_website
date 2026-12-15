@@ -6,13 +6,13 @@ For detailed Git hook internals, feature scaffolding conventions, and shared uti
 
 ## Quick Setup
 
-Requires **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc)), **`npm@10.9.x`** (enforced via [`.npmrc`](./.npmrc)), and **PostgreSQL 15+**.
+Tested baseline: **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc) and [`.node-version`](./.node-version)), **`npm@10.9.x`** (configured with local warnings via [`.npmrc`](./.npmrc)), and **PostgreSQL 15+**.
 
 ```bash
 git clone https://github.com/fderuiter/wedding_website.git
 cd wedding_website
 nvm use
-corepack enable
+corepack enable npm
 npm ci
 npm run setup:local
 npm run dev

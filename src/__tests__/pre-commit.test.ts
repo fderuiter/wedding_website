@@ -534,7 +534,7 @@ for (const file of process.argv.slice(2)) {
         '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}':
           'npm run check:standalone -- --static-only',
         '{*.md,**/*.md,docs-portal/.vitepress/config.mts}': 'npm run check:links',
-        '{.nvmrc,.npmrc}': 'npm run check:setup-guides',
+        '{.nvmrc,.node-version,.npmrc}': 'npm run check:setup-guides',
         'next.config.ts': 'npm run check:runbooks',
       });
 
@@ -584,7 +584,8 @@ for (const file of process.argv.slice(2)) {
       };
 
       fs.writeFileSync(path.join(tempDir, '.nvmrc'), '22\n');
-      fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=true\n');
+      fs.writeFileSync(path.join(tempDir, '.node-version'), '22\n');
+      fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=false\n');
       fs.writeFileSync(
         path.join(tempDir, 'package.json'),
         JSON.stringify(basePackageJson, null, 2) + '\n'
@@ -1112,7 +1113,8 @@ for (const file of process.argv.slice(2)) {
 
       fs.writeFileSync(path.join(tempDir, '.gitattributes'), '* text=auto\n');
       fs.writeFileSync(path.join(tempDir, '.nvmrc'), '22\n');
-      fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=true\n');
+      fs.writeFileSync(path.join(tempDir, '.node-version'), '22\n');
+      fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=false\n');
       fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify(repoPkg, null, 2) + '\n');
       fs.copyFileSync(path.join(REPO_ROOT, 'next.config.ts'), path.join(tempDir, 'next.config.ts'));
       const baseEslintConfig = fs.readFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), 'utf-8');
@@ -1349,7 +1351,12 @@ for (const file of process.argv.slice(2)) {
       expect(runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' }).status).toBe(1);
       execSync('git checkout HEAD -- .nvmrc', { cwd: tempDir, stdio: 'ignore' });
 
-      fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=false\n');
+      fs.writeFileSync(path.join(tempDir, '.node-version'), '20\n');
+      execSync('git add .node-version', { cwd: tempDir, stdio: 'ignore' });
+      expect(runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' }).status).toBe(1);
+      execSync('git checkout HEAD -- .node-version', { cwd: tempDir, stdio: 'ignore' });
+
+      fs.writeFileSync(path.join(tempDir, '.npmrc'), 'engine-strict=true\n');
       execSync('git add .npmrc', { cwd: tempDir, stdio: 'ignore' });
       expect(runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' }).status).toBe(1);
       execSync('git checkout HEAD -- .npmrc', { cwd: tempDir, stdio: 'ignore' });
