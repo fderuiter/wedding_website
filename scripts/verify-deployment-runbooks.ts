@@ -1125,6 +1125,8 @@ export function verifyDeploymentRunbooks(
     'docker-compose.yml',
     'docker-compose.ci.yml',
     'next.config.ts',
+    'render.yaml',
+    'railway.toml',
     'vercel.json',
     'src/env.ts',
     'src/lib/config.ts',
@@ -3716,6 +3718,197 @@ export function verifyDeploymentRunbooks(
   }
   if (!vercelMd.includes('vercel.json')) {
     errors.push('docs/deployment/vercel.md: Must document root `vercel.json` cron schedule for `/api/cron/broadcasts`');
+  }
+
+  // 6b. Verify root Render blueprint (`render.yaml`) and Railway config (`railway.toml`)
+  const expectedOfflinePreDeployCmd =
+    'DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy';
+
+  const renderYamlRaw = fs.readFileSync(path.join(repoRoot, 'render.yaml'), 'utf8');
+  const renderDoc = parseDocument(renderYamlRaw);
+  if (renderDoc.errors.length > 0) {
+    errors.push(`render.yaml: Invalid YAML syntax (${renderDoc.errors[0].message})`);
+  } else {
+    const renderRoot = renderDoc.contents;
+    if (!isMap(renderRoot)) {
+      errors.push('render.yaml: Root document must be a YAML mapping');
+    } else {
+      const databasesNode = renderRoot.get('databases', true);
+      const declaredDbNames = new Set<string>();
+      if (isSeq(databasesNode)) {
+        for (const dbItem of databasesNode.items) {
+          if (isMap(dbItem)) {
+            const dbNameNode = dbItem.get('name', true);
+            if (isScalar(dbNameNode) && typeof dbNameNode.value === 'string' && dbNameNode.value.trim()) {
+              declaredDbNames.add(dbNameNode.value.trim());
+            }
+          }
+        }
+      }
+      if (declaredDbNames.size === 0) {
+        errors.push('render.yaml: Must declare a managed PostgreSQL database under top-level `databases:`');
+      }
+
+      const servicesNode = renderRoot.get('services', true);
+      const webServices = isSeq(servicesNode)
+        ? servicesNode.items.filter((item) => {
+          if (!isMap(item)) {
+            return false;
+          }
+          const typeNode = item.get('type', true);
+          return isScalar(typeNode) && typeNode.value === 'web';
+        })
+        : [];
+
+      if (webServices.length === 0 || !isMap(webServices[0])) {
+        errors.push('render.yaml: Must define a `type: web` service under `services:`');
+      } else {
+        const webSvc = webServices[0];
+        const runtimeNode = webSvc.get('runtime', true) ?? webSvc.get('env', true);
+        if (!isScalar(runtimeNode) || runtimeNode.value !== 'docker') {
+          errors.push('render.yaml: Web service must set `runtime: docker`');
+        }
+
+        const dockerfileNode = webSvc.get('dockerfilePath', true);
+        const dockerfileVal =
+          isScalar(dockerfileNode) && typeof dockerfileNode.value === 'string'
+            ? dockerfileNode.value.trim().replace(/^\.\//, '')
+            : '';
+        if (dockerfileVal !== 'Dockerfile') {
+          errors.push('render.yaml: Web service must target root `Dockerfile` via `dockerfilePath`');
+        }
+
+        const healthCheckNode = webSvc.get('healthCheckPath', true);
+        if (!isScalar(healthCheckNode) || healthCheckNode.value !== '/api/live') {
+          errors.push('render.yaml: Web service must configure `healthCheckPath: /api/live`');
+        }
+
+        const preDeployNode = webSvc.get('preDeployCommand', true);
+        const preDeployVal =
+          isScalar(preDeployNode) && typeof preDeployNode.value === 'string'
+            ? preDeployNode.value.trim()
+            : '';
+        if (!preDeployVal.includes(expectedOfflinePreDeployCmd)) {
+          errors.push(
+            `render.yaml: Web service \`preDeployCommand\` must run \`${expectedOfflinePreDeployCmd}\``
+          );
+        }
+        if (/\bnpx\b/.test(preDeployVal)) {
+          errors.push('render.yaml: Web service `preDeployCommand` must not invoke `npx`');
+        }
+
+        const envVarsNode = webSvc.get('envVars', true);
+        const envMap = new Map<string, ReturnType<typeof parseDocument>['contents']>();
+        if (isSeq(envVarsNode)) {
+          for (const entry of envVarsNode.items) {
+            if (!isMap(entry)) {
+              continue;
+            }
+            const keyNode = entry.get('key', true);
+            if (isScalar(keyNode) && typeof keyNode.value === 'string') {
+              envMap.set(keyNode.value.trim(), entry);
+            }
+          }
+        }
+
+        const dbUrlEntry = envMap.get('DATABASE_URL');
+        const fromDbNode = isMap(dbUrlEntry) ? dbUrlEntry.get('fromDatabase', true) : undefined;
+        const fromDbName =
+          isMap(fromDbNode) && isScalar(fromDbNode.get('name', true))
+            ? String(fromDbNode.get('name', true)?.value ?? '').trim()
+            : '';
+        const fromDbProp =
+          isMap(fromDbNode) && isScalar(fromDbNode.get('property', true))
+            ? String(fromDbNode.get('property', true)?.value ?? '').trim()
+            : '';
+        if (!fromDbName || !declaredDbNames.has(fromDbName) || fromDbProp !== 'connectionString') {
+          errors.push(
+            'render.yaml: `DATABASE_URL` must bind to a declared database via `fromDatabase` (`property: connectionString`)'
+          );
+        }
+        if (isMap(dbUrlEntry) && dbUrlEntry.get('value', true) !== undefined) {
+          errors.push('render.yaml: `DATABASE_URL` must not hardcode a static `value`');
+        }
+
+        const trustProxyEntry = envMap.get('TRUST_PROXY');
+        const trustProxyVal =
+          isMap(trustProxyEntry) && isScalar(trustProxyEntry.get('value', true))
+            ? String(trustProxyEntry.get('value', true)?.value ?? '').trim()
+            : '';
+        if (trustProxyVal !== '1') {
+          errors.push('render.yaml: Must set `TRUST_PROXY` to `"1"`');
+        }
+
+        for (const generatedKey of ['GUEST_SESSION_SECRET', 'CRON_SECRET'] as const) {
+          const entry = envMap.get(generatedKey);
+          const genNode = isMap(entry) ? entry.get('generateValue', true) : undefined;
+          const staticValNode = isMap(entry) ? entry.get('value', true) : undefined;
+          if (!isScalar(genNode) || genNode.value !== true || staticValNode !== undefined) {
+            errors.push(
+              `render.yaml: \`${generatedKey}\` must set \`generateValue: true\` without a committed static \`value\``
+            );
+          }
+        }
+
+        for (const promptKey of ['ADMIN_PASSWORD', 'GUEST_PASSCODE', 'ALLOWED_HOSTS'] as const) {
+          const entry = envMap.get(promptKey);
+          const syncNode = isMap(entry) ? entry.get('sync', true) : undefined;
+          const staticValNode = isMap(entry) ? entry.get('value', true) : undefined;
+          if (!isScalar(syncNode) || syncNode.value !== false || staticValNode !== undefined) {
+            errors.push(
+              `render.yaml: \`${promptKey}\` must set \`sync: false\` without a committed static \`value\``
+            );
+          }
+        }
+      }
+    }
+  }
+
+  const railwayTomlRaw = fs.readFileSync(path.join(repoRoot, 'railway.toml'), 'utf8');
+  const railwaySections = new Map<string, string[]>();
+  let currentRailwaySection = '';
+  for (const rawLine of railwayTomlRaw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    const sectionMatch = trimmed.match(/^\[([A-Za-z0-9_.-]+)\]$/);
+    if (sectionMatch) {
+      currentRailwaySection = sectionMatch[1];
+      if (!railwaySections.has(currentRailwaySection)) {
+        railwaySections.set(currentRailwaySection, []);
+      }
+      continue;
+    }
+    const bucket = railwaySections.get(currentRailwaySection) ?? [];
+    bucket.push(trimmed);
+    railwaySections.set(currentRailwaySection, bucket);
+  }
+
+  const railwayBuildBody = (railwaySections.get('build') ?? []).join('\n');
+  const railwayDeployBody = (railwaySections.get('deploy') ?? []).join('\n');
+
+  if (!/\bbuilder\s*=\s*"DOCKERFILE"/.test(railwayBuildBody)) {
+    errors.push('railway.toml: `[build]` must set `builder = "DOCKERFILE"`');
+  }
+  if (!/\bdockerfilePath\s*=\s*"(?:\.\/)?Dockerfile"/.test(railwayBuildBody)) {
+    errors.push('railway.toml: `[build]` must set `dockerfilePath = "Dockerfile"`');
+  }
+  if (!/\bhealthcheckPath\s*=\s*"\/api\/health"/.test(railwayDeployBody)) {
+    errors.push('railway.toml: `[deploy]` must set `healthcheckPath = "/api/health"`');
+  }
+  const railwayPreDeployMatch = railwayDeployBody.match(
+    /\bpreDeployCommand\s*=\s*(\[[\s\S]*?\]|"[^"]*"|'[^']*')/
+  );
+  const railwayPreDeployValue = railwayPreDeployMatch?.[1] ?? '';
+  const railwayPreDeployUnescaped = railwayPreDeployValue.replace(/\\"/g, '"');
+  if (!railwayPreDeployUnescaped.includes(expectedOfflinePreDeployCmd)) {
+    errors.push(
+      `railway.toml: \`[deploy]\` \`preDeployCommand\` must run \`${expectedOfflinePreDeployCmd}\``
+    );
+  }
+  if (/\bnpx\b/.test(railwayPreDeployUnescaped)) {
+    errors.push('railway.toml: `[deploy]` `preDeployCommand` must not invoke `npx`');
   }
 
   const hostingGuides = [

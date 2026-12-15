@@ -1,0 +1,29 @@
+services:
+  app:
+    image: node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    volumes:
+      - ..:/workspaces/wedding_website:cached
+    command: sleep infinity
+    environment:
+      DATABASE_URL: postgresql://wedding:wedding123@db:5432/wedding?schema=public&sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:15-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: wedding
+      POSTGRES_PASSWORD: wedding123
+      POSTGRES_DB: wedding
+    volumes:
+      - devcontainer_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wedding -d wedding"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  devcontainer_db_data:

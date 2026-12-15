@@ -1144,6 +1144,154 @@ function validateContainerOrServiceNode(
   }
 }
 
+function stripJsonComments(raw: string): string {
+  let result = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+
+    if (inString) {
+      result += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      result += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      while (i < raw.length && raw[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) {
+        if (raw[i] === '\n') {
+          result += '\n';
+        }
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    result += ch;
+    i += 1;
+  }
+
+  return result;
+}
+
+function checkDevcontainerFiles(
+  rootDir: string,
+  violations: Violation[],
+  pinnedOccurrences: Map<string, PinnedImageOccurrence[]>
+): void {
+  const devcontainerDir = path.join(rootDir, '.devcontainer');
+  if (!fs.existsSync(devcontainerDir)) {
+    return;
+  }
+
+  const checkedComposePaths = new Set<string>();
+  const defaultComposePath = path.join(devcontainerDir, 'docker-compose.yml');
+  if (fs.existsSync(defaultComposePath)) {
+    const localBuildImages = collectComposeLocalBuildImages(defaultComposePath);
+    checkDockerComposeFile(
+      defaultComposePath,
+      rootDir,
+      violations,
+      pinnedOccurrences,
+      localBuildImages
+    );
+    checkedComposePaths.add(path.resolve(defaultComposePath));
+  }
+
+  const devcontainerJsonPath = path.join(devcontainerDir, 'devcontainer.json');
+  if (!fs.existsSync(devcontainerJsonPath)) {
+    return;
+  }
+
+  const relPath = path.relative(rootDir, devcontainerJsonPath).replace(/\\/g, '/');
+  const rawContent = fs.readFileSync(devcontainerJsonPath, 'utf8');
+  const lines = rawContent.split(/\r?\n/);
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(stripJsonComments(rawContent)) as Record<string, unknown>;
+  } catch (err) {
+    violations.push({
+      filePath: relPath,
+      lineNumber: 1,
+      lineContent: lines[0]?.trim() ?? '',
+      imageRef: 'devcontainer.json',
+      reason: `Failed to parse ${relPath} as valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    return;
+  }
+
+  if (typeof parsed.image === 'string' && parsed.image.trim()) {
+    const imageLineIdx = lines.findIndex((line) => /"image"\s*:/.test(line));
+    const lineNumber = imageLineIdx === -1 ? 1 : imageLineIdx + 1;
+    validateExternalImageRef(
+      parsed.image,
+      relPath,
+      lineNumber,
+      (lines[lineNumber - 1] ?? '').trim(),
+      violations,
+      pinnedOccurrences
+    );
+  }
+
+  const composeEntries = Array.isArray(parsed.dockerComposeFile)
+    ? parsed.dockerComposeFile.filter((entry): entry is string => typeof entry === 'string')
+    : typeof parsed.dockerComposeFile === 'string'
+      ? [parsed.dockerComposeFile]
+      : [];
+
+  for (const composeRel of composeEntries) {
+    const resolvedComposePath = path.resolve(devcontainerDir, composeRel);
+    if (!fs.existsSync(resolvedComposePath)) {
+      violations.push({
+        filePath: relPath,
+        lineNumber: 1,
+        lineContent: '',
+        imageRef: composeRel,
+        reason: `${relPath} references missing dockerComposeFile "${composeRel}".`,
+      });
+      continue;
+    }
+    if (!checkedComposePaths.has(resolvedComposePath)) {
+      const localBuildImages = collectComposeLocalBuildImages(resolvedComposePath);
+      checkDockerComposeFile(
+        resolvedComposePath,
+        rootDir,
+        violations,
+        pinnedOccurrences,
+        localBuildImages
+      );
+      checkedComposePaths.add(resolvedComposePath);
+    }
+  }
+}
+
 function checkWorkflowImages(
   workflowPath: string,
   baseDir: string,
@@ -1940,6 +2088,9 @@ export function checkDockerBuild(
       sharedLocalBuildImages
     );
   }
+
+  // 2b. Check .devcontainer/docker-compose.yml and .devcontainer/devcontainer.json if present
+  checkDevcontainerFiles(rootDir, violations, pinnedOccurrences);
 
   // 3. Check .github/workflows/*.yml
   const workflowsDir = path.join(rootDir, '.github', 'workflows');

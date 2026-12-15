@@ -7,7 +7,16 @@
 
 ## Overview
 
-Platform-as-a-Service (PaaS) providers like Railway and Render offer low-friction deployment paths with managed PostgreSQL add-ons, automated Git deployments, and built-in SSL. The application deploys seamlessly to either platform using either native buildpacks or the provided root `Dockerfile`.
+Platform-as-a-Service (PaaS) providers like Railway and Render offer low-friction deployment paths with managed PostgreSQL add-ons, automated Git deployments, and built-in SSL. The application deploys cleanly to either platform using native buildpacks or the provided root `Dockerfile`.
+
+### One-Click Blueprint Deploy
+
+Use the root [`render.yaml`](../../render.yaml) or [`railway.toml`](../../railway.toml) blueprint to build the root `Dockerfile`, run the offline Prisma pre-deploy migration command, and configure platform health checks automatically:
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fderuiter/wedding_website) [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new?template=https://github.com/fderuiter/wedding_website)
+
+- **Render (`render.yaml`)**: Provisions managed PostgreSQL bound to `DATABASE_URL`, sets `TRUST_PROXY=1`, configures `healthCheckPath: /api/live` and the offline `Pre-Deploy Command`, generates `GUEST_SESSION_SECRET` and `CRON_SECRET`, and prompts for `ADMIN_PASSWORD`, `GUEST_PASSCODE`, and `ALLOWED_HOSTS`.
+- **Railway (`railway.toml`)**: Configures `builder = "DOCKERFILE"`, `dockerfilePath = "Dockerfile"`, the offline pre-deploy migration command, and `healthcheckPath = "/api/health"`. Provision a PostgreSQL service and set the required secrets in Railway **Variables**.
 
 ---
 

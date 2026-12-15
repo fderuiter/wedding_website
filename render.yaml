@@ -1,0 +1,36 @@
+databases:
+  - name: wedding-website-db
+    databaseName: wedding
+    user: wedding
+    plan: free
+
+services:
+  - type: web
+    name: wedding-website
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/live
+    preDeployCommand: DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: RUN_MIGRATIONS
+        value: "false"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: wedding-website-db
+          property: connectionString
+      - key: GUEST_SESSION_SECRET
+        generateValue: true
+      - key: CRON_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: GUEST_PASSCODE
+        sync: false
+      - key: ALLOWED_HOSTS
+        sync: false

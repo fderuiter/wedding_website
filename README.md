@@ -47,6 +47,7 @@ Open-source, self-hostable wedding platform with multi-event RSVPs, seating char
 
 1. [Features](#features)
 2. [Setup & Installation](#setup--installation)
+   - [Browser IDE (GitHub Codespaces)](#browser-ide-github-codespaces)
    - [Instant Database-Free Showcase](#instant-database-free-showcase)
    - [Full Local Stack (Docker & PostgreSQL)](#full-local-stack-docker--postgresql)
 3. [Architecture](#architecture)
@@ -158,6 +159,14 @@ Host your own celebration portal and gift registry in PostgreSQL without third-p
 
 Tested baseline: **Node.js v22.x LTS** (`>=22.22.1 <23.0.0`, pinned in [`.nvmrc`](./.nvmrc) and [`.node-version`](./.node-version)) and **`npm@10.9.x`** (`^10.9.0`, configured with non-blocking local warnings via [`.npmrc`](./.npmrc) and [`package.json`](./package.json)). **PostgreSQL 15+** is required only for the full local stack.
 
+### Browser IDE (GitHub Codespaces)
+
+Launch a preconfigured Node 22 and PostgreSQL 15 workspace directly in your browser using the digest-pinned [`.devcontainer`](./.devcontainer/devcontainer.json) stack:
+
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/fderuiter/wedding_website?quickstart=1)
+
+The post-create bootstrap script ([`.devcontainer/post-create.sh`](./.devcontainer/post-create.sh)) installs dependencies, copies `.env.example` when `.env` is absent, points `DATABASE_URL` to the bundled `db` service, adds `*.app.github.dev` to `ALLOWED_HOSTS`, generates a valid `scrypt` `ADMIN_PASSWORD` hash via `scripts/generate-password-hash.mjs`, applies Prisma migrations, and forwards port `3000`. Run `npm run dev` to open the First-Run Setup Wizard.
+
 ### Instant Database-Free Showcase
 
 Evaluate the full interactive UI locally without Docker or PostgreSQL by exporting the static HTML showcase (`out/`):
@@ -229,6 +238,10 @@ Validate your local `.env` at any time with `npm run preflight:env`. Full variab
 
 Start PostgreSQL locally with bare `docker compose up -d db` (credentials come from `.env`), or run the full containerized stack with `docker compose up -d --build`.
 
+One-click cloud deployments using root [`render.yaml`](./render.yaml), [`railway.toml`](./railway.toml), and [`vercel.json`](./vercel.json):
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fderuiter/wedding_website) [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new?template=https://github.com/fderuiter/wedding_website) [![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website&env=DATABASE_URL,POSTGRES_URL_NON_POOLING,ADMIN_PASSWORD,ALLOWED_HOSTS,GUEST_PASSCODE,GUEST_SESSION_SECRET&envDescription=Required%20PostgreSQL%20and%20authentication%20secrets%20for%20Wedding%20Website&envLink=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website%2Fblob%2Fmain%2Fdocs%2Fdeployment%2Fvercel.md)
+
 Production deployment guides are available in [DEPLOYMENT.md](./DEPLOYMENT.md):
 
 - [Docker / VPS](./docs/deployment/docker-vps.md)
@@ -270,6 +283,7 @@ Deep-dive specifications:
 
 ## Project Structure
 
+- `.devcontainer`: Digest-pinned Dev Container and GitHub Codespaces configuration (`devcontainer.json`, `docker-compose.yml`, and `post-create.sh`).
 - `.githooks`: Repository Git hooks (`pre-commit` staged linting and `pre-push` workspace verification gates).
 - `.github`: GitHub Actions CI/CD workflows, contributor and testing guides, and issue or PR templates.
 - `.storybook`: Storybook 11 configuration and preview decorators for isolated UI component development.
