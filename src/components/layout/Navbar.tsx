@@ -724,12 +724,8 @@ function NavbarInner({
             aria-controls={isMenuOpen ? 'mobile-menu' : undefined}
             className="relative inline-flex items-center justify-center p-2 rounded-md text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))]"
           >
-            <span className="sr-only">{isMenuOpen ? 'Close main menu' : 'Open main menu'}</span>
-            {isMenuOpen ? (
-              <Icon name="X" className="h-6 w-6" aria-hidden="true" />
-            ) : (
-              <Icon name="Menu" className="h-6 w-6" aria-hidden="true" />
-            )}
+            <span className="sr-only">Open main menu</span>
+            <Icon name="Menu" className="h-6 w-6" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -843,25 +839,44 @@ function NavbarInner({
         aria-modal="true"
         aria-label="Mobile navigation menu"
         animationType="slide-down"
-        layoutClassName="fixed top-16 bottom-0 left-0 right-0 z-40 flex flex-col justify-start"
+        layoutClassName="fixed inset-0 z-50 flex flex-col justify-start"
         className="w-full max-h-full overflow-y-auto overscroll-contain bg-[var(--card-bg,#ffffff)] shadow-xl border-b border-[var(--color-surface-border,#e5e7eb)] text-[var(--color-primary-text)]"
       >
-        <div className="flex items-center justify-end px-2 pt-2 sm:px-3">
-          <button
-            type="button"
-            aria-label="Close navigation menu"
-            onClick={() => setIsMenuOpen(false)}
-            className="inline-flex items-center justify-center p-2 min-h-[24px] min-w-[24px] rounded-md text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))]"
-          >
-            <Icon name="X" className="h-5 w-5" aria-hidden="true" />
-          </button>
+        <div className="border-b border-[var(--color-surface-border,rgba(0,0,0,0.1))]">
+          <div className="container mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-center justify-between min-h-16 py-1.5 gap-3">
+              <div className="flex items-center min-h-12 min-w-0">
+                {brandLogoUrl ? (
+                  <MediaImage
+                    src={brandLogoUrl}
+                    alt={brandLogoAlt}
+                    className="h-10 max-h-12 w-auto object-contain"
+                  />
+                ) : (
+                  <span className="min-h-[24px] min-w-[24px] inline-flex items-center text-2xl font-bold text-[var(--color-primary-text)] break-words">
+                    {monogram}
+                  </span>
+                )}
+              </div>
+              <div className="-mr-2 flex flex-shrink-0">
+                <button
+                  type="button"
+                  aria-label="Close navigation menu"
+                  onClick={() => setIsMenuOpen(false)}
+                  className="inline-flex items-center justify-center p-2 min-h-[24px] min-w-[24px] rounded-md text-[var(--color-primary-text)] hover:bg-[var(--btn-ghost-hover-bg,rgba(0,0,0,0.05))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary))]"
+                >
+                  <Icon name="X" className="h-6 w-6" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
         {isPreview ? (
-          <div className="px-2 pt-1 pb-4 space-y-1 sm:px-3">
+          <div className="px-2 pt-3 pb-4 space-y-1 sm:px-3">
             {mobileNavChildren}
           </div>
         ) : (
-          <nav aria-label="Mobile Navigation" className="px-2 pt-1 pb-4 space-y-1 sm:px-3">
+          <nav aria-label="Mobile Navigation" className="px-2 pt-3 pb-4 space-y-1 sm:px-3">
             {mobileNavChildren}
           </nav>
         )}
