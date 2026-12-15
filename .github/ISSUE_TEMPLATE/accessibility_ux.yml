@@ -1,0 +1,67 @@
+name: Accessibility & UX
+description: Report a WCAG 2.2 AA accessibility barrier or suggest a UI/UX improvement.
+title: "[A11y/UX]: "
+labels:
+  - accessibility
+  - ui/ux
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We target WCAG 2.2 AA compliance across light and dark themes. Use this form to report accessibility barriers or suggest usability improvements.
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      description: Is this an accessibility barrier or a general UI/UX improvement?
+      options:
+        - Accessibility Barrier (WCAG 2.2 AA)
+        - UI / UX Improvement
+        - Both Accessibility and UX
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: Affected Page or Component
+      description: Route, view, or UI component where this occurs (e.g., /rsvp, Registry Modal, Admin Dashboard).
+      placeholder: "e.g., /registry (Checkout Modal)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Explain the accessibility barrier or UX friction and which users are affected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction_steps
+    attributes:
+      label: Steps to Reproduce or User Flow
+      description: Include keyboard navigation steps, screen reader behavior, or theme mode (light/dark) if applicable.
+    validations:
+      required: true
+  - type: input
+    id: assistive_tech
+    attributes:
+      label: Browser, Device, and Assistive Technology
+      description: Include browser, OS, viewport size, and any assistive technology (e.g., VoiceOver, NVDA, keyboard only).
+      placeholder: "e.g., Firefox 133 on Windows 11 with NVDA"
+    validations:
+      required: false
+  - type: input
+    id: wcag_criterion
+    attributes:
+      label: Relevant WCAG 2.2 Criterion (Optional)
+      description: If known, list the WCAG success criterion (e.g., 1.4.3 Contrast, 2.1.1 Keyboard).
+      placeholder: "e.g., 2.4.7 Focus Visible"
+    validations:
+      required: false
+  - type: textarea
+    id: suggested_solution
+    attributes:
+      label: Suggested Solution
+      description: Propose a fix or share screenshots/mockups.
+    validations:
+      required: false

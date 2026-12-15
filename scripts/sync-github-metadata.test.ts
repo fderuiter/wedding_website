@@ -6,6 +6,13 @@ import path from 'path';
 const REPO_ROOT = process.cwd();
 const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts/sync-github-metadata.sh');
 const MANIFEST_PATH = path.join(REPO_ROOT, '.github/repo-metadata.json');
+const LABELS_MANIFEST_PATH = path.join(REPO_ROOT, '.github/labels.json');
+
+interface LabelEntry {
+  name: string;
+  color: string;
+  description: string | null;
+}
 
 interface StubGhState {
   description: string | null;
@@ -15,12 +22,17 @@ interface StubGhState {
   usesCustomOpenGraphImage?: boolean;
   openGraphImageUrl?: string;
   failGraphql?: boolean;
+  labels?: LabelEntry[];
 }
 
 const DEFAULT_CUSTOM_OG_IMAGE_URL =
   'https://repository-images.githubusercontent.com/123456789/custom-social-preview';
 const DEFAULT_GITHUB_OG_IMAGE_URL =
   'https://opengraph.githubassets.com/fb834c226b64af547dd9df747946856e1053a83567aac06d94c840bf1af2487e/fderuiter/wedding_website';
+
+function readDefaultLabels(): LabelEntry[] {
+  return JSON.parse(fs.readFileSync(LABELS_MANIFEST_PATH, 'utf8')) as LabelEntry[];
+}
 
 function createFakeGhEnvironment(initialState: StubGhState) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sync-gh-meta-'));
@@ -33,6 +45,7 @@ function createFakeGhEnvironment(initialState: StubGhState) {
     usesCustomOpenGraphImage: true,
     openGraphImageUrl: DEFAULT_CUSTOM_OG_IMAGE_URL,
     failGraphql: false,
+    labels: readDefaultLabels(),
     ...initialState,
   };
   fs.writeFileSync(statePath, JSON.stringify(hydratedState, null, 2));
@@ -61,12 +74,20 @@ shift
 METHOD="GET"
 ENDPOINT=""
 HAS_INPUT=0
+SLURP=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --method|-X)
       METHOD="$2"
       shift 2
+      ;;
+    --paginate)
+      shift
+      ;;
+    --slurp)
+      SLURP=1
+      shift
       ;;
     -H|-f|-F)
       shift 2
@@ -102,6 +123,15 @@ if [ "$METHOD" = "GET" ] && [ "$ENDPOINT" = "repos/fderuiter/wedding_website" ];
   exit 0
 fi
 
+if [ "$METHOD" = "GET" ] && [[ "$ENDPOINT" == repos/fderuiter/wedding_website/labels* ]]; then
+  if [ "$SLURP" -eq 1 ]; then
+    jq -c '[(.labels // [])]' "$STATE_FILE"
+  else
+    jq -c '(.labels // [])' "$STATE_FILE"
+  fi
+  exit 0
+fi
+
 BODY=""
 if [ "$HAS_INPUT" -eq 1 ]; then
   BODY="$(cat)"
@@ -116,6 +146,34 @@ fi
 
 if [ "$METHOD" = "PUT" ] && [ "$ENDPOINT" = "repos/fderuiter/wedding_website/topics" ]; then
   UPDATED="$(jq --argjson payload "$BODY" '.topics = $payload.names' "$STATE_FILE")"
+  printf '%s\n' "$UPDATED" > "$STATE_FILE"
+  printf '%s\n' "$BODY"
+  exit 0
+fi
+
+if [ "$METHOD" = "POST" ] && [ "$ENDPOINT" = "repos/fderuiter/wedding_website/labels" ]; then
+  UPDATED="$(jq --argjson payload "$BODY" '.labels = ((.labels // []) + [{name: $payload.name, color: $payload.color, description: $payload.description}])' "$STATE_FILE")"
+  printf '%s\n' "$UPDATED" > "$STATE_FILE"
+  printf '%s\n' "$BODY"
+  exit 0
+fi
+
+if [ "$METHOD" = "PATCH" ] && [[ "$ENDPOINT" == repos/fderuiter/wedding_website/labels/* ]]; then
+  ENCODED_NAME="\${ENDPOINT#repos/fderuiter/wedding_website/labels/}"
+  DECODED_NAME="$(node -e "process.stdout.write(decodeURIComponent(process.argv[1]))" "$ENCODED_NAME")"
+  UPDATED="$(jq --arg target "$DECODED_NAME" --argjson payload "$BODY" '
+    .labels = ((.labels // []) | map(
+      if (.name | ascii_downcase) == ($target | ascii_downcase) then
+        {
+          name: ($payload.new_name // .name),
+          color: ($payload.color // .color),
+          description: (if ($payload | has("description")) then $payload.description else .description end)
+        }
+      else
+        .
+      end
+    ))
+  ' "$STATE_FILE")"
   printf '%s\n' "$UPDATED" > "$STATE_FILE"
   printf '%s\n' "$BODY"
   exit 0
@@ -205,6 +263,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
       ]);
 
       const dryRunResult = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
@@ -215,8 +274,10 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
       ]);
     } finally {
       env.cleanup();
@@ -240,6 +301,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
         'PATCH repos/fderuiter/wedding_website',
         'PUT repos/fderuiter/wedding_website/topics',
       ]);
@@ -262,13 +324,135 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
         'PATCH repos/fderuiter/wedding_website',
         'PUT repos/fderuiter/wedding_website/topics',
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
       ]);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('detects label drift, prints POST/PATCH in --dry-run, syncs idempotently, and preserves untracked automation labels', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const automationLabels: LabelEntry[] = [
+      { name: 'codex', color: '111111', description: 'Automated Codex PRs' },
+      { name: 'jules', color: '222222', description: 'Automated Jules PRs' },
+      { name: 'loop:needs-human', color: '333333', description: 'Requires human review' },
+      { name: 'dependencies', color: '0366d6', description: 'Pull requests that update a dependency file' },
+    ];
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      usesCustomOpenGraphImage: true,
+      openGraphImageUrl: DEFAULT_CUSTOM_OG_IMAGE_URL,
+      labels: [
+        ...automationLabels,
+        { name: 'bug', color: 'd73a4a', description: "Something isn't working" },
+        { name: 'good first issue', color: 'ffffff', description: 'Old description' },
+        { name: 'ui/ux', color: '000000', description: null },
+      ],
+    });
+
+    try {
+      const checkBefore = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(checkBefore.status).toBe(1);
+      expect(checkBefore.stdout).toContain('Drift [labels]:');
+      expect(checkBefore.stdout).toContain('missing: accessibility');
+      expect(checkBefore.stdout).toContain('missing: deployment');
+      expect(checkBefore.stdout).toContain('update:  good first issue');
+      expect(checkBefore.stdout).toContain('update:  ui/ux');
+
+      const dryRun = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
+      expect(dryRun.status).toBe(0);
+      expect(dryRun.stdout).toContain('[dry-run] Planned GitHub REST API calls');
+      expect(dryRun.stdout).toContain('POST repos/fderuiter/wedding_website/labels');
+      expect(dryRun.stdout).toContain('PATCH repos/fderuiter/wedding_website/labels/good%20first%20issue');
+      expect(dryRun.stdout).toContain('PATCH repos/fderuiter/wedding_website/labels/ui%2Fux');
+      expect(dryRun.stdout).not.toContain('DELETE');
+
+      const applyResult = env.run(['--repo', 'fderuiter/wedding_website']);
+      expect(applyResult.status).toBe(0);
+      expect(applyResult.stdout).toContain('untracked labels will be preserved');
+      expect(applyResult.stdout).toContain('Successfully synced GitHub repository metadata and labels');
+
+      // Verify zero DELETE calls were ever made
+      const calls = env.readCalls();
+      expect(calls.some((call) => call.startsWith('DELETE '))).toBe(false);
+      expect(calls).toContain('POST repos/fderuiter/wedding_website/labels');
+      expect(calls).toContain('PATCH repos/fderuiter/wedding_website/labels/good%20first%20issue');
+      expect(calls).toContain('PATCH repos/fderuiter/wedding_website/labels/ui%2Fux');
+
+      // Verify all automation labels remain untouched
+      const finalLabels = env.readState().labels ?? [];
+      for (const automationLabel of automationLabels) {
+        expect(finalLabels).toContainEqual(automationLabel);
+      }
+
+      // Verify all manifest labels exist with matching color and description
+      for (const expectedLabel of readDefaultLabels()) {
+        expect(finalLabels).toContainEqual(expectedLabel);
+      }
+
+      // Verify --check passes after apply
+      const checkAfter = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(checkAfter.status).toBe(0);
+      expect(checkAfter.stdout).toContain('already in sync');
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('rejects invalid labels manifests before calling gh api', () => {
+    const env = createFakeGhEnvironment({
+      description: 'Valid',
+      has_issues: true,
+      has_discussions: true,
+      topics: ['wedding-website'],
+    });
+
+    try {
+      const badLabelsPath = path.join(env.tempDir, 'bad-labels.json');
+      fs.writeFileSync(
+        badLabelsPath,
+        JSON.stringify([{ name: 'bug', color: '#d73a4a', description: 'Leading hash' }])
+      );
+      const badColorResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--labels-manifest',
+        badLabelsPath,
+      ]);
+      expect(badColorResult.status).toBe(1);
+      expect(badColorResult.stderr).toContain('6-character hex string');
+
+      const dupLabelsPath = path.join(env.tempDir, 'dup-labels.json');
+      fs.writeFileSync(
+        dupLabelsPath,
+        JSON.stringify([
+          { name: 'Bug', color: 'd73a4a', description: 'First' },
+          { name: 'bug', color: 'd73a4a', description: 'Duplicate' },
+        ])
+      );
+      const dupResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--labels-manifest',
+        dupLabelsPath,
+      ]);
+      expect(dupResult.status).toBe(1);
+      expect(dupResult.stderr).toContain('duplicate label names');
+      expect(env.readCalls()).toEqual([]);
     } finally {
       env.cleanup();
     }
@@ -294,6 +478,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
       ]);
 
       const dryRunResult = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
@@ -312,10 +497,13 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
       ]);
     } finally {
       env.cleanup();
@@ -373,7 +561,10 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       ]);
       expect(result.status).toBe(0);
       expect(result.stdout).toContain('already in sync');
-      expect(env.readCalls()).toEqual(['GET repos/fderuiter/wedding_website']);
+      expect(env.readCalls()).toEqual([
+        'GET repos/fderuiter/wedding_website',
+        'GET repos/fderuiter/wedding_website/labels?per_page=100',
+      ]);
     } finally {
       env.cleanup();
     }

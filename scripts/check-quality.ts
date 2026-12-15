@@ -131,6 +131,13 @@ export const staticSteps: Step[] = [
     command: 'npm run check:action-pins',
   },
   {
+    name: 'Validate GitHub Issue Templates & Labels',
+    script: 'check:issue-templates',
+    command: 'npm run check:issue-templates',
+    remediation:
+      'GitHub Issue Form schema or label contract drift detected.\nRun "npm run check:issue-templates" locally and ensure ".github/ISSUE_TEMPLATE/*.yml", ".github/ISSUE_TEMPLATE/config.yml", and ".github/labels.json" are valid with zero legacy Markdown templates or undeclared labels.',
+  },
+  {
     name: 'Check Container Digest Pins & Standalone Portability',
     script: 'check:standalone',
     command: 'npm run check:standalone',
