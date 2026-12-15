@@ -1066,6 +1066,97 @@ describe('useRegistry', () => {
       expect(result.current.selectedItem?.amountContributed).toBe(75);
       expect(result.current.selectedItem?.purchased).toBe(false);
     });
+
+    it('preserves a synced item when an in-flight initial page fetch resolves afterward, then yields to a subsequent fresher refetch', async () => {
+      let releaseInitialFetch!: () => void;
+      const initialFetchGate = new Promise<void>((resolve) => {
+        releaseInitialFetch = resolve;
+      });
+      let fetchCount = 0;
+
+      const staleInitialItem: RegistryItem = createMockRegistryItem({
+        id: 'race-fund-1',
+        name: 'Tokyo Honeymoon Fund',
+        description: 'Group fund',
+        price: 200,
+        category: 'Cash Fund',
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+        purchased: false,
+        amountContributed: 150,
+        contributors: [],
+      });
+
+      const reconciledItem: RegistryItem = {
+        ...staleInitialItem,
+        amountContributed: 200,
+        purchased: true,
+      };
+
+      const refundedServerItem: RegistryItem = {
+        ...staleInitialItem,
+        amountContributed: 100,
+        purchased: false,
+      };
+
+      server.use(
+        http.get('/api/registry/items', async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            await initialFetchGate;
+            return HttpResponse.json({
+              success: true,
+              data: {
+                items: [staleInitialItem],
+                total: 1,
+                page: 1,
+                limit: 12,
+                totalPages: 1,
+              },
+            });
+          }
+          return HttpResponse.json({
+            success: true,
+            data: {
+              items: [refundedServerItem],
+              total: 1,
+              page: 1,
+              limit: 12,
+              totalPages: 1,
+            },
+          });
+        })
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+
+      await waitFor(() => expect(fetchCount).toBe(1));
+
+      // Reconcile completes before the in-flight initial page fetch commits to the cache
+      act(() => {
+        result.current.syncItemInCache(reconciledItem);
+      });
+
+      // Now the stale in-flight initial page fetch resolves
+      await act(async () => {
+        releaseInitialFetch();
+        await initialFetchGate;
+      });
+
+      await waitFor(() => expect(result.current.items).toHaveLength(1));
+      expect(result.current.items[0].amountContributed).toBe(200);
+      expect(result.current.items[0].purchased).toBe(true);
+
+      // A later refetch started after syncItemInCache should replace the override with fresher server state
+      await act(async () => {
+        await result.current.refetch();
+      });
+
+      await waitFor(() => {
+        expect(result.current.items[0].amountContributed).toBe(100);
+      });
+      expect(result.current.items[0].purchased).toBe(false);
+    });
   });
 
   describe('SSR page-1 hydration, multi-page optimistic updates, and deep-link fallback', () => {

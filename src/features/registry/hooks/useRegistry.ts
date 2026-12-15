@@ -326,6 +326,11 @@ export function useRegistry(options?: UseRegistryOptions) {
   const [priceRangeUserSet, setPriceRangeUserSet] = useState(false);
   const attemptedDeepLinkIds = useRef<Set<string>>(new Set());
   const reconciledIntentKeysRef = useRef<Set<string>>(new Set());
+  const cacheSyncSeqRef = useRef(0);
+  const [syncedItemOverrides, setSyncedItemOverrides] = useState<
+    Record<string, { item: RegistryItem; seq: number }>
+  >({});
+  const syncedItemOverridesRef = useRef<Record<string, { item: RegistryItem; seq: number }>>({});
   const router = useRouter();
 
   const canFilterGiftTypes = groupGiftingEnabled || isAdmin;
@@ -451,6 +456,7 @@ export function useRegistry(options?: UseRegistryOptions) {
     queryKey: activeQueryKey,
     initialPageParam: 1,
     queryFn: async ({ pageParam }) => {
+      const requestSeq = ++cacheSyncSeqRef.current;
       const shouldIncludeFacets =
         pageParam === 1 && isDefaultFilterState && !initialFacetsFromOptions;
       const url = buildRegistryItemsRequestUrl(
@@ -460,7 +466,34 @@ export function useRegistry(options?: UseRegistryOptions) {
         shouldIncludeFacets
       );
       const raw = await apiClient.get<RegistryQueryData>(url);
-      return normalizeRegistryPageResponse(raw, pageParam, REGISTRY_PAGE_SIZE);
+      const normalized = normalizeRegistryPageResponse(raw, pageParam, REGISTRY_PAGE_SIZE);
+      if (normalized.items.length > 0) {
+        const currentOverrides = syncedItemOverridesRef.current;
+        const hasPrunableOverride = normalized.items.some((item) => {
+          const existing = currentOverrides[item.id];
+          return Boolean(existing && existing.seq <= requestSeq);
+        });
+        if (hasPrunableOverride) {
+          setSyncedItemOverrides((prev) => {
+            let changed = false;
+            let next: Record<string, { item: RegistryItem; seq: number }> | null = null;
+            for (const item of normalized.items) {
+              const existing = prev[item.id];
+              if (existing && existing.seq <= requestSeq) {
+                if (!next) {
+                  next = { ...prev };
+                }
+                delete next[item.id];
+                changed = true;
+              }
+            }
+            const resolved = changed && next ? next : prev;
+            syncedItemOverridesRef.current = resolved;
+            return resolved;
+          });
+        }
+      }
+      return normalized;
     },
     getNextPageParam: (lastPage) =>
       lastPage.page < lastPage.totalPages ? lastPage.page + 1 : undefined,
@@ -559,11 +592,19 @@ export function useRegistry(options?: UseRegistryOptions) {
       for (const item of page.items) {
         if (!item?.id || seen.has(item.id)) continue;
         seen.add(item.id);
-        flattened.push(item);
+        const syncedOverride = syncedItemOverrides[item.id];
+        flattened.push(syncedOverride ? syncedOverride.item : item);
       }
     }
     return flattened.length > 0 ? flattened : EMPTY_ITEMS;
-  }, [demoRegistryItems, groupGiftingEnabled, infiniteQueryResult, isAdmin, isDemoMode]);
+  }, [
+    demoRegistryItems,
+    groupGiftingEnabled,
+    infiniteQueryResult,
+    isAdmin,
+    isDemoMode,
+    syncedItemOverrides,
+  ]);
 
   const defaultCachedData = queryClient.getQueryData<InfiniteData<PaginatedRegistryItems, number>>([
     REGISTRY_ITEMS_QUERY_PREFIX,
@@ -734,6 +775,19 @@ export function useRegistry(options?: UseRegistryOptions) {
         queryKey: [REGISTRY_ITEMS_QUERY_PREFIX],
       });
       const previousSelectedItem = selectedItem;
+      const previousSyncedOverride = syncedItemOverridesRef.current[variables.itemId];
+
+      if (previousSyncedOverride) {
+        setSyncedItemOverrides((prev) => {
+          if (!(variables.itemId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[variables.itemId];
+          syncedItemOverridesRef.current = next;
+          return next;
+        });
+      }
 
       queryClient.setQueriesData<RegistryAnyCacheData>(
         { queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] },
@@ -744,13 +798,24 @@ export function useRegistry(options?: UseRegistryOptions) {
         prev && prev.id === variables.itemId ? applyOptimisticContribution(prev, variables) : prev
       );
 
-      return { previousQueries, previousSelectedItem };
+      return { previousQueries, previousSelectedItem, previousSyncedOverride };
     },
-    onError: (_err, _variables, context) => {
+    onError: (_err, variables, context) => {
       if (context?.previousQueries) {
         for (const [queryKey, previousData] of context.previousQueries) {
           queryClient.setQueryData(queryKey, previousData);
         }
+      }
+      if (context?.previousSyncedOverride) {
+        const restoredOverride = context.previousSyncedOverride;
+        setSyncedItemOverrides((prev) => {
+          const next = {
+            ...prev,
+            [variables.itemId]: restoredOverride,
+          };
+          syncedItemOverridesRef.current = next;
+          return next;
+        });
       }
       if (context && 'previousSelectedItem' in context) {
         setSelectedItem(context.previousSelectedItem);
@@ -762,6 +827,15 @@ export function useRegistry(options?: UseRegistryOptions) {
           claimActions?: GuestClaimActions;
         };
         const nextItem = itemFields as RegistryItem;
+        const successSeq = ++cacheSyncSeqRef.current;
+        setSyncedItemOverrides((prev) => {
+          const next = {
+            ...prev,
+            [nextItem.id]: { item: nextItem, seq: successSeq },
+          };
+          syncedItemOverridesRef.current = next;
+          return next;
+        });
         queryClient.setQueriesData<RegistryAnyCacheData>(
           { queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] },
           (old) => mapRegistryQueryData(old, (item) => (item.id === nextItem.id ? nextItem : item))
@@ -963,6 +1037,15 @@ export function useRegistry(options?: UseRegistryOptions) {
 
   const syncItemInCache = useCallback((nextItem: RegistryItem) => {
     if (!nextItem || !nextItem.id) return;
+    const syncSeq = ++cacheSyncSeqRef.current;
+    setSyncedItemOverrides((prev) => {
+      const next = {
+        ...prev,
+        [nextItem.id]: { item: nextItem, seq: syncSeq },
+      };
+      syncedItemOverridesRef.current = next;
+      return next;
+    });
     queryClient.setQueriesData<RegistryAnyCacheData>(
       { queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] },
       (old) => mapRegistryQueryData(old, (item) => (item.id === nextItem.id ? nextItem : item))
