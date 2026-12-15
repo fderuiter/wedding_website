@@ -130,6 +130,14 @@ export async function handleRegistryCatalogAndScrapeRoutes(
 
     const snapshot = store.getSnapshot();
     const category = searchParams.get('category')?.trim();
+    const rawCategoriesList = searchParams.getAll('categories');
+    const selectedCategories = [
+      ...rawCategoriesList.flatMap((entry) => entry.split(',')),
+      ...(category ? [category] : []),
+    ]
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0 && entry !== 'All')
+      .map((entry) => entry.toLowerCase());
     const minPriceRaw = searchParams.get('minPrice');
     const maxPriceRaw = searchParams.get('maxPrice');
     const minPrice =
@@ -140,6 +148,14 @@ export async function handleRegistryCatalogAndScrapeRoutes(
       maxPriceRaw !== null && maxPriceRaw.trim() !== ''
         ? Number(maxPriceRaw)
         : null;
+    const giftType = searchParams.get('giftType')?.trim().toUpperCase() || 'ALL';
+    const groupGiftsOnly =
+      searchParams.get('groupGiftsOnly') === 'true' ||
+      searchParams.get('groupGiftsOnly') === '1';
+    const availableOnly =
+      searchParams.get('availableOnly') === 'true' ||
+      searchParams.get('availableOnly') === '1';
+    const search = searchParams.get('search')?.trim().toLowerCase() || '';
     const sortBy = (
       searchParams.get('sortBy') ??
       searchParams.get('sort') ??
@@ -148,10 +164,21 @@ export async function handleRegistryCatalogAndScrapeRoutes(
       .trim()
       .toLowerCase();
 
-    const filteredAndSorted = snapshot.registryItem
+    const groupGiftingEnabled = isFeatureEnabled(
+      'groupGifting',
+      getActiveAppConfig(snapshot).modules,
+    );
+    const excludeGroupGiftingRestricted =
+      !snapshot.isAdminAuthenticated && !groupGiftingEnabled;
+
+    const baseCatalog = excludeGroupGiftingRestricted
+      ? projectGuestRegistryItems(snapshot.registryItem, false)
+      : snapshot.registryItem;
+
+    const filteredAndSorted = baseCatalog
       .filter((item) => {
-        if (category && category !== 'All') {
-          if (item.category.toLowerCase() !== category.toLowerCase()) {
+        if (selectedCategories.length > 0) {
+          if (!selectedCategories.includes(item.category.toLowerCase())) {
             return false;
           }
         }
@@ -160,6 +187,26 @@ export async function handleRegistryCatalogAndScrapeRoutes(
         }
         if (maxPrice !== null && Number.isFinite(maxPrice) && item.price > maxPrice) {
           return false;
+        }
+        if (!excludeGroupGiftingRestricted && giftType !== 'ALL') {
+          const isFund =
+            item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+          if (giftType === 'FUND' ? !isFund : isFund) {
+            return false;
+          }
+        }
+        if (!excludeGroupGiftingRestricted && groupGiftsOnly && !item.isGroupGift) {
+          return false;
+        }
+        if (availableOnly && item.purchased) {
+          return false;
+        }
+        if (search) {
+          const matchesName = item.name?.toLowerCase().includes(search) ?? false;
+          const matchesDesc = item.description?.toLowerCase().includes(search) ?? false;
+          if (!matchesName && !matchesDesc) {
+            return false;
+          }
         }
         return true;
       })
@@ -170,6 +217,14 @@ export async function handleRegistryCatalogAndScrapeRoutes(
         if (sortBy === 'price-desc') {
           return b.price - a.price || a.displayOrder - b.displayOrder;
         }
+        if (sortBy === 'most-wanted') {
+          return (
+            Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted)) ||
+            a.displayOrder - b.displayOrder ||
+            (b.amountContributed ?? 0) - (a.amountContributed ?? 0) ||
+            b.createdAt.localeCompare(a.createdAt)
+          );
+        }
         return (
           Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted)) ||
           a.displayOrder - b.displayOrder ||
@@ -177,17 +232,8 @@ export async function handleRegistryCatalogAndScrapeRoutes(
         );
       });
 
-    const groupGiftingEnabled = isFeatureEnabled(
-      'groupGifting',
-      getActiveAppConfig(snapshot).modules,
-    );
-
     if (modeParam === 'lookup') {
-      const visibleItems =
-        !snapshot.isAdminAuthenticated && !groupGiftingEnabled
-          ? projectGuestRegistryItems(filteredAndSorted, false)
-          : filteredAndSorted;
-      const lookupItems = visibleItems.map((item) => ({
+      const lookupItems = filteredAndSorted.map((item) => ({
         id: item.id,
         name: item.name,
         category: item.category,
@@ -199,15 +245,11 @@ export async function handleRegistryCatalogAndScrapeRoutes(
       });
     }
 
-    const items = filteredAndSorted.map((item) =>
+    const responseItems = filteredAndSorted.map((item) =>
       toRegistryItemDto(snapshot, item, {
         maskPublic: !snapshot.isAdminAuthenticated,
       }),
     );
-    const responseItems =
-      !snapshot.isAdminAuthenticated && !groupGiftingEnabled
-        ? projectGuestRegistryItems(items, false)
-        : items;
     return wrapMiddlewareJson({
       success: true,
       data: responseItems,

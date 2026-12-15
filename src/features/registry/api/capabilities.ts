@@ -34,23 +34,24 @@ interface RegistryCapabilitiesConfigInput {
   shippingDeliveryNotes?: string | null;
 }
 
-export interface BuildRegistryCapabilitiesParams {
+export interface RegistryCapabilityQueryContextParams {
   config: RegistryCapabilitiesConfigInput;
   isAdmin: boolean;
   isPasscodeGuest: boolean;
   guestSession: { code?: string | null } | null;
-  catalogSummary: ActiveCatalogCapabilitiesSummary;
 }
 
-export function buildRegistryCapabilities({
+export interface RegistryCapabilityQueryNeeds {
+  needsPhysicalItemsCheck: boolean;
+  needsFundsOrGroupGiftsCheck: boolean;
+}
+
+function resolveRegistryCapabilityGateState({
   config,
   isAdmin,
   isPasscodeGuest,
   guestSession,
-  catalogSummary,
-}: BuildRegistryCapabilitiesParams): RegistryCapabilitiesData {
-  const capability = getStripeCapability();
-
+}: RegistryCapabilityQueryContextParams) {
   const giftAccessTier: RegistryGiftAccessTier =
     config.registryGiftAccessTier === 'INVITED_HOUSEHOLDS'
       ? 'INVITED_HOUSEHOLDS'
@@ -83,19 +84,85 @@ export function buildRegistryCapabilities({
         ? hasInviteSession
         : hasAuthenticatedGuestSession;
 
-  const canViewShippingAddress =
-    hasShippingAddress &&
-    (isAdmin ||
-      (canViewShippingByTier &&
-        (catalogSummary.hasActivePhysicalItems ||
-          Boolean(catalogSummary.hasActiveExternalRegistries))));
-
   const canUseGiftAccessByTier =
     giftAccessTier === 'INVITED_HOUSEHOLDS'
       ? hasInviteSession
       : hasAuthenticatedGuestSession;
 
   const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
+
+  const needsPhysicalItemsCheck =
+    hasShippingAddress && !isAdmin && canViewShippingByTier;
+
+  const needsFundsOrGroupGiftsCheck =
+    Boolean(defaultPaymentHandle) &&
+    !isAdmin &&
+    groupGiftingEnabled &&
+    canUseGiftAccessByTier;
+
+  return {
+    giftAccessTier,
+    shippingDisclosureTier,
+    maxPendingReservations,
+    defaultPaymentHandle,
+    defaultPaymentHandleType,
+    shippingCandidate,
+    hasShippingAddress,
+    canViewShippingByTier,
+    canUseGiftAccessByTier,
+    groupGiftingEnabled,
+    needsPhysicalItemsCheck,
+    needsFundsOrGroupGiftsCheck,
+  };
+}
+
+export function resolveRegistryCapabilityQueryNeeds(
+  params: RegistryCapabilityQueryContextParams
+): RegistryCapabilityQueryNeeds {
+  const { needsPhysicalItemsCheck, needsFundsOrGroupGiftsCheck } =
+    resolveRegistryCapabilityGateState(params);
+  return {
+    needsPhysicalItemsCheck,
+    needsFundsOrGroupGiftsCheck,
+  };
+}
+
+export interface BuildRegistryCapabilitiesParams extends RegistryCapabilityQueryContextParams {
+  catalogSummary: ActiveCatalogCapabilitiesSummary;
+}
+
+export function buildRegistryCapabilities({
+  config,
+  isAdmin,
+  isPasscodeGuest,
+  guestSession,
+  catalogSummary,
+}: BuildRegistryCapabilitiesParams): RegistryCapabilitiesData {
+  const capability = getStripeCapability();
+  const {
+    giftAccessTier,
+    shippingDisclosureTier,
+    maxPendingReservations,
+    defaultPaymentHandle,
+    defaultPaymentHandleType,
+    shippingCandidate,
+    hasShippingAddress,
+    canViewShippingByTier,
+    canUseGiftAccessByTier,
+    groupGiftingEnabled,
+  } = resolveRegistryCapabilityGateState({
+    config,
+    isAdmin,
+    isPasscodeGuest,
+    guestSession,
+  });
+
+  const canViewShippingAddress =
+    hasShippingAddress &&
+    (isAdmin ||
+      (canViewShippingByTier &&
+        (catalogSummary.hasActivePhysicalItems ||
+          Boolean(catalogSummary.hasActiveExternalRegistries))));
 
   const canViewDefaultPaymentHandle =
     Boolean(defaultPaymentHandle) &&

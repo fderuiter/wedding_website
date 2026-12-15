@@ -18,6 +18,7 @@ jest.mock('@/lib/prisma', () => ({
       update: jest.fn(),
       delete: jest.fn(),
       count: jest.fn(),
+      groupBy: jest.fn(),
     },
     contributor: {
       findUnique: jest.fn(),
@@ -2829,6 +2830,122 @@ describe('RegistryRepository', () => {
           process.env.STATIC_EXPORT = originalStaticExport;
         }
       }
+    });
+  });
+
+  describe('server-side catalog filtering, sorting, and getCatalogMetadata', () => {
+    it('applies multi-category, giftType, groupGiftsOnly, availableOnly, search, most-wanted sort, and excludeGroupGiftingRestricted in Prisma queries', async () => {
+      (prisma.registryItem.findMany as jest.Mock).mockResolvedValueOnce([mockRegistryItem]);
+      (prisma.registryItem.count as jest.Mock).mockResolvedValueOnce(1);
+
+      await registryRepository.getAllItems({
+        page: 2,
+        limit: 12,
+        categories: ['Kitchen', 'Outdoor'],
+        giftType: 'PHYSICAL',
+        groupGiftsOnly: true,
+        availableOnly: true,
+        search: 'espresso',
+        sortBy: 'most-wanted',
+        excludeGroupGiftingRestricted: true,
+      });
+
+      expect(prisma.registryItem.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skip: 12,
+          take: 12,
+          orderBy: [
+            { isMostWanted: 'desc' },
+            { displayOrder: 'asc' },
+            { amountContributed: 'desc' },
+            { createdAt: 'desc' },
+          ],
+          where: expect.objectContaining({
+            category: { in: ['Kitchen', 'Outdoor'] },
+            purchased: false,
+            AND: expect.arrayContaining([
+              { itemType: { notIn: ['CASH_FUND', 'EXPERIENCE_FUND'] } },
+              {
+                OR: [
+                  { name: { contains: 'espresso', mode: 'insensitive' } },
+                  { description: { contains: 'espresso', mode: 'insensitive' } },
+                ],
+              },
+            ]),
+          }),
+        })
+      );
+      expect(prisma.registryItem.count).toHaveBeenCalledTimes(1);
+    });
+
+    it('computes facets via groupBy and runs lightweight capability checks in getCatalogMetadata when requested', async () => {
+      (prisma.registryItem.groupBy as jest.Mock).mockResolvedValueOnce([
+        { category: 'Outdoor', itemType: 'PHYSICAL', _min: { price: 80 }, _max: { price: 1250 } },
+        { category: 'Kitchen', itemType: 'PHYSICAL', _min: { price: 25 }, _max: { price: 450 } },
+        { category: 'Honeymoon', itemType: 'CASH_FUND', _min: { price: 100 }, _max: { price: 500 } },
+      ]);
+      (prisma.registryItem.findFirst as jest.Mock)
+        .mockResolvedValueOnce({ id: 'phys-1' })
+        .mockResolvedValueOnce({ id: 'fund-1' });
+
+      const metadata = await registryRepository.getCatalogMetadata!({
+        includePhysicalCapabilityCheck: true,
+        includeFundsOrGroupGiftsCapabilityCheck: true,
+      });
+
+      expect(prisma.registryItem.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.registryItem.findFirst).toHaveBeenCalledTimes(2);
+      expect(metadata).toEqual({
+        facets: {
+          categories: ['Honeymoon', 'Kitchen', 'Outdoor'],
+          minPrice: 25,
+          maxPrice: 1250,
+          hasPhysicalItems: true,
+        },
+        hasActivePhysicalItems: true,
+        hasActiveFundsOrGroupGifts: true,
+      });
+    });
+
+    it('skips all findFirst capability probes when both capability check flags are false', async () => {
+      (prisma.registryItem.groupBy as jest.Mock).mockResolvedValueOnce([
+        { category: 'Kitchen', itemType: 'PHYSICAL', _min: { price: 50 }, _max: { price: 200 } },
+      ]);
+
+      const metadata = await registryRepository.getCatalogMetadata!({
+        includePhysicalCapabilityCheck: false,
+        includeFundsOrGroupGiftsCapabilityCheck: false,
+      });
+
+      expect(prisma.registryItem.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.registryItem.findFirst).not.toHaveBeenCalled();
+      expect(metadata).toEqual({
+        facets: {
+          categories: ['Kitchen'],
+          minPrice: 50,
+          maxPrice: 200,
+          hasPhysicalItems: true,
+        },
+        hasActivePhysicalItems: false,
+        hasActiveFundsOrGroupGifts: false,
+      });
+    });
+
+    it('runs only the requested capability probe when one flag is true and the other is false', async () => {
+      (prisma.registryItem.groupBy as jest.Mock).mockResolvedValueOnce([
+        { category: 'Kitchen', itemType: 'PHYSICAL', _min: { price: 50 }, _max: { price: 200 } },
+      ]);
+      (prisma.registryItem.findFirst as jest.Mock).mockResolvedValueOnce({ id: 'group-1' });
+
+      const metadata = await registryRepository.getCatalogMetadata!({
+        includePhysicalCapabilityCheck: false,
+        includeFundsOrGroupGiftsCapabilityCheck: true,
+      });
+
+      expect(prisma.registryItem.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.registryItem.findFirst).toHaveBeenCalledTimes(1);
+      expect(metadata.hasActivePhysicalItems).toBe(false);
+      expect(metadata.hasActiveFundsOrGroupGifts).toBe(true);
     });
   });
 });

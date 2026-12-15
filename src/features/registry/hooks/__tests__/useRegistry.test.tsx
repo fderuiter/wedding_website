@@ -9,7 +9,6 @@ import { server } from '@/mocks/server';
 import { http, HttpResponse } from 'msw';
 import { createMockRegistryItem } from '@/testing/factories/registryFactory';
 import { setStaticDemoRuntimeFlagForTests } from '@/lib/staticDemo/runtime';
-import { REGISTRY_MAX_CATALOG_LIMIT } from '@/utils/registryPagination';
 
 // Mock next/navigation
 const mockPush = jest.fn();
@@ -258,11 +257,17 @@ describe('useRegistry', () => {
     expect(result.current.selectedItem).toEqual(serverUpdatedItem);
     expect(result.current.filteredItems.find(i => i.id === '1')).toBeUndefined();
 
-    // Active PaginatedRegistryItems query cache is updated while preserving pagination metadata
-    const activeCached = queryClient.getQueryData<PaginatedRegistryItems>(['registry-items', 1, 500]);
-    expect(activeCached?.total).toBe(4);
-    expect(activeCached?.totalPages).toBe(2);
-    expect(activeCached?.items.find(i => i.id === '1')).toEqual(serverUpdatedItem);
+    // Active InfiniteData<PaginatedRegistryItems> query cache is updated while preserving pagination metadata
+    const activeQueries = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['registry-items'] })
+      .filter((q) => Array.isArray(q.queryKey) && typeof q.queryKey[1] === 'object');
+    const activeCached = activeQueries[0]?.state.data as
+      | { pages: PaginatedRegistryItems[]; pageParams: number[] }
+      | undefined;
+    expect(activeCached?.pages[0]?.total).toBe(4);
+    expect(activeCached?.pages[0]?.totalPages).toBe(2);
+    expect(activeCached?.pages[0]?.items.find(i => i.id === '1')).toEqual(serverUpdatedItem);
 
     // Other cached PaginatedRegistryItems pages/filters under ['registry-items'] are also synchronized
     const secondaryCached = queryClient.getQueryData<PaginatedRegistryItems>(secondaryCacheKey);
@@ -313,8 +318,16 @@ describe('useRegistry', () => {
     expect(result.current.selectedItem?.purchased).toBe(false);
     expect(result.current.selectedItem?.amountContributed).toBe(150);
 
-    const activeCached = queryClient.getQueryData<PaginatedRegistryItems>(['registry-items', 1, 500]);
-    const revertedItem = activeCached?.items.find(i => i.id === '3') ?? result.current.items.find(i => i.id === '3');
+    const activeQueries = queryClient
+      .getQueryCache()
+      .findAll({ queryKey: ['registry-items'] })
+      .filter((q) => Array.isArray(q.queryKey) && typeof q.queryKey[1] === 'object');
+    const activeCached = activeQueries[0]?.state.data as
+      | { pages: PaginatedRegistryItems[]; pageParams: number[] }
+      | undefined;
+    const revertedItem =
+      activeCached?.pages[0]?.items.find(i => i.id === '3') ??
+      result.current.items.find(i => i.id === '3');
     expect(revertedItem?.purchased).toBe(false);
     expect(revertedItem?.amountContributed).toBe(150);
 
@@ -545,19 +558,38 @@ describe('useRegistry', () => {
       };
     });
 
-    it('fetches up to 500 items once without server category or price params and unwraps paginated responses', async () => {
+    it('fetches 12-item pages on demand and sends server category params while keeping full-catalog facets', async () => {
       const requestedUrls: string[] = [];
+      const catalogFacets = {
+        categories: ['Bedroom', 'Cash Fund', 'Kitchen', 'Outdoor'],
+        minPrice: 25,
+        maxPrice: 1250,
+      };
+
       server.use(
         http.get('/api/registry/items', ({ request }) => {
           requestedUrls.push(request.url);
+          const url = new URL(request.url);
+          const page = Number(url.searchParams.get('page') ?? '1');
+          const limit = Number(url.searchParams.get('limit') ?? '12');
+          const selectedCategories = url.searchParams
+            .getAll('categories')
+            .flatMap((v) => v.split(','))
+            .filter(Boolean);
+          const filtered = selectedCategories.length > 0
+            ? largeCatalog.filter(item => selectedCategories.includes(item.category))
+            : largeCatalog;
+          const start = (page - 1) * limit;
+          const slice = filtered.slice(start, start + limit);
           return HttpResponse.json({
             success: true,
             data: {
-              items: largeCatalog,
-              total: largeCatalog.length,
-              page: 1,
-              limit: 500,
-              totalPages: 1,
+              items: slice,
+              total: filtered.length,
+              page,
+              limit,
+              totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+              ...(url.searchParams.get('includeFacets') === 'true' ? { facets: catalogFacets } : {}),
             },
           });
         })
@@ -566,29 +598,49 @@ describe('useRegistry', () => {
       const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
       await waitFor(() => expect(result.current.isLoading).toBe(false));
 
-      expect(result.current.items).toHaveLength(35);
-      expect(result.current.filteredItems).toHaveLength(35);
+      expect(result.current.items).toHaveLength(12);
       expect(result.current.visibleItems).toHaveLength(12);
+      expect(result.current.totalCount).toBe(35);
+      expect(result.current.totalCatalogCount).toBe(35);
+      expect(result.current.hasNextPage).toBe(true);
       expect(requestedUrls).toHaveLength(1);
       const parsedUrl = new URL(requestedUrls[0]);
-      expect(parsedUrl.searchParams.get('limit')).toBe('500');
+      expect(parsedUrl.searchParams.get('limit')).toBe('12');
       expect(parsedUrl.searchParams.get('page')).toBe('1');
-      expect(parsedUrl.searchParams.has('category')).toBe(false);
-      expect(parsedUrl.searchParams.has('minPrice')).toBe(false);
-      expect(parsedUrl.searchParams.has('maxPrice')).toBe(false);
+      expect(parsedUrl.searchParams.get('includeFacets')).toBe('true');
 
-      // Selecting multiple categories keeps all catalog categories visible and does not trigger new fetches
+      // On-demand pagination fetches page 2 and appends to loaded items
+      await act(async () => {
+        await result.current.fetchNextPage();
+      });
+
+      await waitFor(() => expect(result.current.items).toHaveLength(24));
+      expect(new URL(requestedUrls[1]).searchParams.get('page')).toBe('2');
+      expect(new URL(requestedUrls[1]).searchParams.get('limit')).toBe('12');
+
+      // Selecting multiple categories queries server with categories=Kitchen,Outdoor while keeping all catalog facets
       act(() => {
         result.current.setCategoryFilter(['Kitchen', 'Outdoor']);
       });
 
-      expect(requestedUrls).toHaveLength(1);
+      await waitFor(() =>
+        expect(
+          requestedUrls.some((u) => {
+            const cats = new URL(u).searchParams.getAll('categories');
+            return cats.includes('Kitchen') && cats.includes('Outdoor');
+          })
+        ).toBe(true)
+      );
+      await waitFor(() =>
+        expect(
+          result.current.filteredItems.length > 0 &&
+          result.current.filteredItems.every(i => i.category === 'Kitchen' || i.category === 'Outdoor')
+        ).toBe(true)
+      );
       expect(result.current.categories).toEqual(['Bedroom', 'Cash Fund', 'Kitchen', 'Outdoor']);
       expect(result.current.categoryFilter).toEqual(['Kitchen', 'Outdoor']);
-      expect(result.current.filteredItems.every(i => i.category === 'Kitchen' || i.category === 'Outdoor')).toBe(true);
       expect(result.current.filteredItems.some(i => i.category === 'Kitchen')).toBe(true);
       expect(result.current.filteredItems.some(i => i.category === 'Outdoor')).toBe(true);
-      expect(result.current.filteredItems.some(i => i.id === 'gift-35')).toBe(true);
     });
 
     it('keeps minPrice and maxPrice anchored to full catalog bounds and restores items when widening price slider', async () => {
@@ -990,9 +1042,11 @@ describe('useRegistry', () => {
       expect(result.current.items[0].purchased).toBe(true);
       expect(result.current.selectedItem?.amountContributed).toBe(300);
       expect(result.current.selectedItem?.purchased).toBe(true);
-      expect(
-        queryClient.getQueryState(['registry-items', 1, REGISTRY_MAX_CATALOG_LIMIT])?.isInvalidated
-      ).toBe(true);
+      const invalidatedQueries = queryClient
+        .getQueryCache()
+        .findAll({ queryKey: ['registry-items'] });
+      expect(invalidatedQueries.length).toBeGreaterThan(0);
+      expect(invalidatedQueries.every((q) => q.state.isInvalidated)).toBe(true);
 
       // Server now reflects a refund / cancellation / admin void with a lower balance
       currentServerItem = {
@@ -1011,6 +1065,302 @@ describe('useRegistry', () => {
       expect(result.current.items[0].purchased).toBe(false);
       expect(result.current.selectedItem?.amountContributed).toBe(75);
       expect(result.current.selectedItem?.purchased).toBe(false);
+    });
+
+    it('preserves a synced item when an in-flight initial page fetch resolves afterward, then yields to a subsequent fresher refetch', async () => {
+      let releaseInitialFetch!: () => void;
+      const initialFetchGate = new Promise<void>((resolve) => {
+        releaseInitialFetch = resolve;
+      });
+      let fetchCount = 0;
+
+      const staleInitialItem: RegistryItem = createMockRegistryItem({
+        id: 'race-fund-1',
+        name: 'Tokyo Honeymoon Fund',
+        description: 'Group fund',
+        price: 200,
+        category: 'Cash Fund',
+        itemType: 'CASH_FUND',
+        isGroupGift: true,
+        purchased: false,
+        amountContributed: 150,
+        contributors: [],
+      });
+
+      const reconciledItem: RegistryItem = {
+        ...staleInitialItem,
+        amountContributed: 200,
+        purchased: true,
+      };
+
+      const refundedServerItem: RegistryItem = {
+        ...staleInitialItem,
+        amountContributed: 100,
+        purchased: false,
+      };
+
+      server.use(
+        http.get('/api/registry/items', async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            await initialFetchGate;
+            return HttpResponse.json({
+              success: true,
+              data: {
+                items: [staleInitialItem],
+                total: 1,
+                page: 1,
+                limit: 12,
+                totalPages: 1,
+              },
+            });
+          }
+          return HttpResponse.json({
+            success: true,
+            data: {
+              items: [refundedServerItem],
+              total: 1,
+              page: 1,
+              limit: 12,
+              totalPages: 1,
+            },
+          });
+        })
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+
+      await waitFor(() => expect(fetchCount).toBe(1));
+
+      // Reconcile completes before the in-flight initial page fetch commits to the cache
+      act(() => {
+        result.current.syncItemInCache(reconciledItem);
+      });
+
+      // Now the stale in-flight initial page fetch resolves
+      await act(async () => {
+        releaseInitialFetch();
+        await initialFetchGate;
+      });
+
+      await waitFor(() => expect(result.current.items).toHaveLength(1));
+      expect(result.current.items[0].amountContributed).toBe(200);
+      expect(result.current.items[0].purchased).toBe(true);
+
+      // A later refetch started after syncItemInCache should replace the override with fresher server state
+      await act(async () => {
+        await result.current.refetch();
+      });
+
+      await waitFor(() => {
+        expect(result.current.items[0].amountContributed).toBe(100);
+      });
+      expect(result.current.items[0].purchased).toBe(false);
+    });
+  });
+
+  describe('SSR page-1 hydration, multi-page optimistic updates, and deep-link fallback', () => {
+    it('hydrates SSR page 1 and initialFacets with zero mount fetches and loads page 2 on demand', async () => {
+      const page1Items = Array.from({ length: 12 }, (_, idx) =>
+        createMockRegistryItem({
+          id: `ssr-item-${idx + 1}`,
+          name: `SSR Gift ${idx + 1}`,
+          category: idx % 2 === 0 ? 'Kitchen' : 'Bedroom',
+          price: 50 + idx * 10,
+          purchased: false,
+          amountContributed: 0,
+          contributors: [],
+        })
+      );
+      const page2Items = Array.from({ length: 5 }, (_, idx) =>
+        createMockRegistryItem({
+          id: `ssr-item-${idx + 13}`,
+          name: `SSR Gift ${idx + 13}`,
+          category: 'Outdoor',
+          price: 200 + idx * 25,
+          purchased: false,
+          amountContributed: 0,
+          contributors: [],
+        })
+      );
+
+      const requestedUrls: string[] = [];
+      server.use(
+        http.get('/api/registry/items', ({ request }) => {
+          requestedUrls.push(request.url);
+          const url = new URL(request.url);
+          const page = Number(url.searchParams.get('page') ?? '1');
+          return HttpResponse.json({
+            success: true,
+            data: {
+              items: page === 2 ? page2Items : page1Items,
+              total: 17,
+              page,
+              limit: 12,
+              totalPages: 2,
+            },
+          });
+        })
+      );
+
+      const { result } = renderHook(
+        () =>
+          useRegistry({
+            initialItems: {
+              items: page1Items,
+              total: 17,
+              page: 1,
+              limit: 12,
+              totalPages: 2,
+            },
+            initialFacets: {
+              categories: ['Bedroom', 'Kitchen', 'Outdoor'],
+              minPrice: 50,
+              maxPrice: 300,
+            },
+            initialDataUpdatedAt: Date.now(),
+          }),
+        { wrapper: wrapper(queryClient) }
+      );
+
+      expect(result.current.isLoading).toBe(false);
+      expect(result.current.items).toHaveLength(12);
+      expect(result.current.totalCount).toBe(17);
+      expect(result.current.hasNextPage).toBe(true);
+      expect(result.current.categories).toEqual(['Bedroom', 'Kitchen', 'Outdoor']);
+      expect(result.current.minPrice).toBe(50);
+      expect(result.current.maxPrice).toBe(300);
+      expect(requestedUrls).toHaveLength(0);
+
+      await act(async () => {
+        await result.current.fetchNextPage();
+      });
+
+      await waitFor(() => expect(result.current.items).toHaveLength(17));
+      expect(result.current.hasNextPage).toBe(false);
+      expect(requestedUrls).toHaveLength(1);
+      expect(new URL(requestedUrls[0]).searchParams.get('page')).toBe('2');
+    });
+
+    it('applies optimistic contribution updates across multi-page loaded items', async () => {
+      const page1Item = createMockRegistryItem({
+        id: 'mp-1',
+        name: 'Page 1 Gift',
+        category: 'Kitchen',
+        price: 100,
+        purchased: false,
+        amountContributed: 0,
+        contributors: [],
+      });
+      const page2Item = createMockRegistryItem({
+        id: 'mp-2',
+        name: 'Page 2 Gift',
+        category: 'Outdoor',
+        price: 250,
+        isGroupGift: true,
+        purchased: false,
+        amountContributed: 50,
+        contributors: [],
+      });
+      const updatedPage2Item: RegistryItem = {
+        ...page2Item,
+        amountContributed: 150,
+      };
+
+      server.use(
+        http.get('/api/registry/items', ({ request }) => {
+          const page = Number(new URL(request.url).searchParams.get('page') ?? '1');
+          return HttpResponse.json({
+            success: true,
+            data: {
+              items: page === 2 ? [page2Item] : [page1Item],
+              total: 2,
+              page,
+              limit: 1,
+              totalPages: 2,
+            },
+          });
+        }),
+        http.post('/api/registry/contribute', () => HttpResponse.json(updatedPage2Item))
+      );
+
+      const { result } = renderHook(
+        () =>
+          useRegistry({
+            initialItems: {
+              items: [page1Item],
+              total: 2,
+              page: 1,
+              limit: 1,
+              totalPages: 2,
+            },
+            initialDataUpdatedAt: Date.now(),
+          }),
+        { wrapper: wrapper(queryClient) }
+      );
+
+      await act(async () => {
+        await result.current.fetchNextPage();
+      });
+      await waitFor(() => expect(result.current.items).toHaveLength(2));
+
+      act(() => {
+        result.current.handleCardClick(result.current.items[1]);
+      });
+
+      await act(async () => {
+        await result.current.handleContribute('mp-2', 'Alex', 100);
+      });
+
+      expect(result.current.items.find((i) => i.id === 'mp-2')?.amountContributed).toBe(150);
+      expect(result.current.selectedItem?.amountContributed).toBe(150);
+    });
+
+    it('fetches ?item=<id> deep-link item via /api/registry/items/:id when not present on page 1', async () => {
+      window.history.replaceState({}, '', '/registry?item=beyond-page-1');
+      const page1Item = createMockRegistryItem({
+        id: 'p1-item',
+        name: 'Page 1 Item',
+        category: 'Kitchen',
+        price: 100,
+        purchased: false,
+        amountContributed: 0,
+        contributors: [],
+      });
+      const deepLinkedItem = createMockRegistryItem({
+        id: 'beyond-page-1',
+        name: 'Deep Linked Item',
+        category: 'Outdoor',
+        price: 400,
+        purchased: false,
+        amountContributed: 0,
+        contributors: [],
+      });
+
+      server.use(
+        http.get('/api/registry/items/beyond-page-1', () =>
+          HttpResponse.json({ success: true, data: deepLinkedItem })
+        )
+      );
+
+      const { result } = renderHook(
+        () =>
+          useRegistry({
+            initialItems: {
+              items: [page1Item],
+              total: 25,
+              page: 1,
+              limit: 12,
+              totalPages: 3,
+            },
+            initialDataUpdatedAt: Date.now(),
+          }),
+        { wrapper: wrapper(queryClient) }
+      );
+
+      await waitFor(() => expect(result.current.isModalOpen).toBe(true));
+      expect(result.current.selectedItem?.id).toBe('beyond-page-1');
+      expect(result.current.selectedItem?.name).toBe('Deep Linked Item');
     });
   });
 });

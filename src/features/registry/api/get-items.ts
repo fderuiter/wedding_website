@@ -77,17 +77,31 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   const rawPage = searchParams.get('page');
   const rawLimit = searchParams.get('limit') || searchParams.get('pageSize');
   const category = searchParams.get('category') || undefined;
+  const rawCategoriesList = searchParams.getAll('categories');
   const rawMinPrice = searchParams.get('minPrice');
   const rawMaxPrice = searchParams.get('maxPrice');
+  const rawGiftType = searchParams.get('giftType');
+  const rawGroupGiftsOnly = searchParams.get('groupGiftsOnly');
+  const rawAvailableOnly = searchParams.get('availableOnly');
+  const rawSearch = searchParams.get('search');
+  const rawIncludeFacets = searchParams.get('includeFacets');
   const sortBy = searchParams.get('sortBy') || searchParams.get('sort') || undefined;
   const rawMode = searchParams.get('mode');
 
-  const queryPayload: Record<string, any> = {};
+  const queryPayload: Record<string, unknown> = {};
   if (rawPage !== null) queryPayload.page = rawPage;
   if (rawLimit !== null) queryPayload.limit = rawLimit;
   if (category !== undefined) queryPayload.category = category;
+  if (rawCategoriesList.length > 0) {
+    queryPayload.categories = rawCategoriesList.length === 1 ? rawCategoriesList[0] : rawCategoriesList;
+  }
   if (rawMinPrice !== null) queryPayload.minPrice = rawMinPrice;
   if (rawMaxPrice !== null) queryPayload.maxPrice = rawMaxPrice;
+  if (rawGiftType !== null) queryPayload.giftType = rawGiftType;
+  if (rawGroupGiftsOnly !== null) queryPayload.groupGiftsOnly = rawGroupGiftsOnly;
+  if (rawAvailableOnly !== null) queryPayload.availableOnly = rawAvailableOnly;
+  if (rawSearch !== null) queryPayload.search = rawSearch;
+  if (rawIncludeFacets !== null) queryPayload.includeFacets = rawIncludeFacets;
   if (sortBy !== undefined) queryPayload.sortBy = sortBy;
   if (rawMode !== null) queryPayload.mode = rawMode;
 
@@ -98,39 +112,91 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   }
 
   const queryParams: RegistryQueryParams = parseResult.data;
-  const { page, limit, category: filterCategory, minPrice, maxPrice, sortBy: parsedSortBy, mode } = queryParams;
+  const {
+    page,
+    limit,
+    category: filterCategory,
+    categories: rawParsedCategories,
+    minPrice,
+    maxPrice,
+    giftType,
+    groupGiftsOnly,
+    availableOnly,
+    search,
+    includeFacets,
+    sortBy: parsedSortBy,
+    mode,
+  } = queryParams;
+
+  const parsedCategories =
+    rawParsedCategories === undefined
+      ? undefined
+      : (Array.isArray(rawParsedCategories)
+        ? rawParsedCategories
+        : rawParsedCategories.split(',')
+      )
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0 && c !== 'All');
 
   const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
+  const excludeGroupGiftingRestricted = !isAdmin && !groupGiftingEnabled;
 
   if (mode === 'lookup') {
     const lookupResult = await registryService.getItemLookups({
       page,
       limit,
       category: filterCategory,
+      ...(parsedCategories && parsedCategories.length > 0
+        ? { categories: parsedCategories }
+        : {}),
       minPrice,
       maxPrice,
+      ...(giftType !== undefined ? { giftType } : {}),
+      ...(groupGiftsOnly !== undefined ? { groupGiftsOnly } : {}),
+      ...(availableOnly !== undefined ? { availableOnly } : {}),
+      ...(search ? { search } : {}),
       sortBy: parsedSortBy,
-      excludeGroupGiftingRestricted: !isAdmin && !groupGiftingEnabled,
+      excludeGroupGiftingRestricted,
     });
     return NextResponse.json(lookupResult);
   }
 
-  const result = await registryService.getAllItems({
-    page,
-    limit,
-    category: filterCategory,
-    minPrice,
-    maxPrice,
-    sortBy: parsedSortBy,
-    includeContributors: isAdmin,
+  const [result, catalogMetadata] = await Promise.all([
+    registryService.getAllItems({
+      page,
+      limit,
+      category: filterCategory,
+      ...(parsedCategories && parsedCategories.length > 0
+        ? { categories: parsedCategories }
+        : {}),
+      minPrice,
+      maxPrice,
+      ...(giftType !== undefined ? { giftType } : {}),
+      ...(groupGiftsOnly !== undefined ? { groupGiftsOnly } : {}),
+      ...(availableOnly !== undefined ? { availableOnly } : {}),
+      ...(search ? { search } : {}),
+      ...(excludeGroupGiftingRestricted ? { excludeGroupGiftingRestricted: true } : {}),
+      sortBy: parsedSortBy,
+      includeContributors: isAdmin,
+    }),
+    includeFacets
+      ? registryService.getCatalogMetadata({ excludeGroupGiftingRestricted })
+      : Promise.resolve(null),
+  ]);
+
+  const formatted = formatRegistryItemsForViewer(result, {
+    isAdmin,
+    groupGiftingEnabled,
+    fallbackLimit: limit,
   });
 
-  return NextResponse.json(
-    formatRegistryItemsForViewer(result, {
-      isAdmin,
-      groupGiftingEnabled,
-      fallbackLimit: limit,
-    })
-  );
+  if (catalogMetadata && formatted && !Array.isArray(formatted)) {
+    return NextResponse.json({
+      ...formatted,
+      facets: catalogMetadata.facets,
+    });
+  }
+
+  return NextResponse.json(formatted);
 });
 

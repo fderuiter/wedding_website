@@ -192,6 +192,7 @@ export interface RegistryPageProps extends UseRegistryOptions {
 export default function RegistryPage({
   initialSession,
   initialItems,
+  initialFacets,
   initialStores,
   initialCapabilities,
   initialIsAdmin,
@@ -202,6 +203,7 @@ export default function RegistryPage({
       <GuestSessionProvider initialSession={initialSession}>
         <RegistryPageContent
           initialItems={initialItems}
+          initialFacets={initialFacets}
           initialStores={initialStores}
           initialCapabilities={initialCapabilities}
           initialIsAdmin={initialIsAdmin}
@@ -214,6 +216,7 @@ export default function RegistryPage({
 
 function RegistryPageContent({
   initialItems,
+  initialFacets,
   initialStores,
   initialCapabilities,
   initialIsAdmin,
@@ -225,6 +228,12 @@ function RegistryPageContent({
     isLoading,
     error,
     refetch,
+    hasNextPage: hasNextPageFromHook,
+    isFetchingNextPage: isFetchingNextPageFromHook,
+    fetchNextPage,
+    totalCount: totalCountFromHook,
+    totalCatalogCount: totalCatalogCountFromHook,
+    hasPhysicalItems: hasPhysicalItemsFromHook,
     selectedItem,
     isModalOpen,
     reconciledReceipt,
@@ -269,6 +278,7 @@ function RegistryPageContent({
     syncItemInCache,
   } = useRegistry({
     initialItems,
+    initialFacets,
     initialStores,
     initialCapabilities,
     initialIsAdmin,
@@ -308,16 +318,27 @@ function RegistryPageContent({
     [isLoading, error, externalStores]
   );
 
-  const isStoreOnlyRegistry = hasVisibleExternalStores && items.length === 0;
+  const effectiveTotalCount =
+    typeof totalCountFromHook === 'number' ? totalCountFromHook : filteredItems.length;
+  const effectiveTotalCatalogCount =
+    typeof totalCatalogCountFromHook === 'number' ? totalCatalogCountFromHook : items.length;
+  const effectiveHasNextPage =
+    typeof hasNextPageFromHook === 'boolean'
+      ? hasNextPageFromHook
+      : visibleItems.length < effectiveTotalCount;
+  const isFetchingNextPage = Boolean(isFetchingNextPageFromHook);
 
-  const hasPhysicalItems = useMemo(
-    () =>
-      items.some(
-        (item) =>
-          item.itemType !== 'CASH_FUND' && item.itemType !== 'EXPERIENCE_FUND'
-      ),
-    [items]
-  );
+  const isStoreOnlyRegistry = hasVisibleExternalStores && effectiveTotalCatalogCount === 0;
+
+  const hasPhysicalItems = useMemo(() => {
+    if (typeof hasPhysicalItemsFromHook === 'boolean') {
+      return hasPhysicalItemsFromHook;
+    }
+    return items.some(
+      (item) =>
+        item.itemType !== 'CASH_FUND' && item.itemType !== 'EXPERIENCE_FUND'
+    );
+  }, [hasPhysicalItemsFromHook, items]);
 
   const showMyReservedGiftsLink = Boolean(
     isHouseholdVerified || hasPasscodeSession || storedHoldCount > 0 || isDemoMode
@@ -412,10 +433,8 @@ function RegistryPageContent({
     }
   }, [formattedShippingAddress]);
 
-  const [isLoadingMoreState, setIsLoadingMoreState] = useState(false);
   const [suppressedCounterKey, setSuppressedCounterKey] = useState<string | null>(null);
   const isLoadingMore = useRef(false);
-  const loadMoreTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const counterRef = useRef<HTMLParagraphElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const { requestFocusHandoff } = useFocusHandoff();
@@ -426,9 +445,6 @@ function RegistryPageContent({
 
   useEffect(() => {
     return () => {
-      if (loadMoreTimerRef.current) {
-        clearTimeout(loadMoreTimerRef.current);
-      }
       if (shippingCopyTimerRef.current) {
         clearTimeout(shippingCopyTimerRef.current);
       }
@@ -436,36 +452,57 @@ function RegistryPageContent({
   }, []);
 
   const handleLoadMore = useCallback(() => {
-    if (isLoadingMore.current) return;
-    if (visibleItems.length >= filteredItems.length) return;
+    if (isLoadingMore.current || isFetchingNextPage || !effectiveHasNextPage) return;
 
     const wasLoadMoreButtonFocused = document.activeElement === buttonRef.current;
 
-    isLoadingMore.current = true;
-    setIsLoadingMoreState(true);
+    if (fetchNextPage) {
+      isLoadingMore.current = true;
+      void fetchNextPage()
+        .then((res) => {
+          const isFinalPageTransition =
+            res !== undefined && !res.hasNextPage && res.totalCount > 0;
+          if (wasLoadMoreButtonFocused && isFinalPageTransition) {
+            setSuppressedCounterKey(`${res.loadedCount}:${res.totalCount}`);
+            requestFocusHandoff(() => counterRef.current);
+          } else {
+            setSuppressedCounterKey(null);
+          }
+        })
+        .catch(() => {
+          // React Query surfaces fetch errors on the hook state
+        })
+        .finally(() => {
+          isLoadingMore.current = false;
+        });
+      return;
+    }
 
-    loadMoreTimerRef.current = setTimeout(() => {
-      const nextCount = Math.min(
-        visibleItems.length + REGISTRY_LOAD_MORE_INCREMENT,
-        filteredItems.length
-      );
-      const isFinalPageTransition =
-        nextCount >= filteredItems.length && filteredItems.length > 0;
+    const nextCount = Math.min(
+      visibleItems.length + REGISTRY_LOAD_MORE_INCREMENT,
+      effectiveTotalCount
+    );
+    const isFinalPageTransition =
+      nextCount >= effectiveTotalCount && effectiveTotalCount > 0;
 
-      setVisibleItemsCount((prevCount) =>
-        Math.min(prevCount + REGISTRY_LOAD_MORE_INCREMENT, filteredItems.length)
-      );
-      if (wasLoadMoreButtonFocused && isFinalPageTransition) {
-        setSuppressedCounterKey(`${nextCount}:${filteredItems.length}`);
-        requestFocusHandoff(() => counterRef.current);
-      } else {
-        setSuppressedCounterKey(null);
-      }
-      isLoadingMore.current = false;
-      setIsLoadingMoreState(false);
-      loadMoreTimerRef.current = null;
-    }, 500);
-  }, [setVisibleItemsCount, visibleItems.length, filteredItems.length, requestFocusHandoff]);
+    setVisibleItemsCount((prevCount) =>
+      Math.min(prevCount + REGISTRY_LOAD_MORE_INCREMENT, effectiveTotalCount)
+    );
+    if (wasLoadMoreButtonFocused && isFinalPageTransition) {
+      setSuppressedCounterKey(`${nextCount}:${effectiveTotalCount}`);
+      requestFocusHandoff(() => counterRef.current);
+    } else {
+      setSuppressedCounterKey(null);
+    }
+  }, [
+    effectiveHasNextPage,
+    effectiveTotalCount,
+    fetchNextPage,
+    isFetchingNextPage,
+    requestFocusHandoff,
+    setVisibleItemsCount,
+    visibleItems.length,
+  ]);
 
   const hasCategorySelection = Array.isArray(categoryFilter)
     ? categoryFilter.length > 0
@@ -491,15 +528,15 @@ function RegistryPageContent({
       activeSecondaryFilterCount > 0
   );
 
-  const counterAnnouncementKey = `${visibleItems.length}:${filteredItems.length}`;
+  const counterAnnouncementKey = `${visibleItems.length}:${effectiveTotalCount}`;
   const isCounterFocusHandedOff = suppressedCounterKey === counterAnnouncementKey;
-  const liveAnnouncement = isLoadingMoreState
+  const liveAnnouncement = isFetchingNextPage
     ? 'Loading more gifts...'
     : visibleItems.length > 0
       ? isCounterFocusHandedOff
         ? ''
-        : `Showing ${visibleItems.length} of ${filteredItems.length} gifts`
-      : !isLoading && !error && items.length > 0
+        : `Showing ${visibleItems.length} of ${effectiveTotalCount} gifts`
+      : !isLoading && !error && (effectiveTotalCatalogCount > 0 || hasActiveFilters)
         ? 'Showing 0 of 0 gifts'
         : '';
 
@@ -1116,7 +1153,7 @@ function RegistryPageContent({
               <RegistryCardSkeleton key={index} />
             ))}
           </div>
-        ) : items.length === 0 ? (
+        ) : effectiveTotalCatalogCount === 0 && !hasActiveFilters ? (
           isStoreOnlyRegistry ? null : (
             <EmptyState
               message="No gifts have been added to the registry yet. Please check back later!"
@@ -1164,18 +1201,19 @@ function RegistryPageContent({
               tabIndex={-1}
               className="text-sm text-gray-600 dark:text-gray-400 font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded px-2"
             >
-              Showing {visibleItems.length} of {filteredItems.length} gifts
+              Showing {visibleItems.length} of {effectiveTotalCount} gifts
             </p>
-            {visibleItems.length < filteredItems.length && (
+            {effectiveHasNextPage && (
               <>
-                <Button 
+                <Button
                   ref={buttonRef}
                   type="button"
                   variant="primary"
                   className="mt-2"
+                  disabled={isFetchingNextPage}
                   onClick={handleLoadMore}
                 >
-                  Load More
+                  {isFetchingNextPage ? 'Loading...' : 'Load More'}
                 </Button>
                 <VisibilitySentinel
                   onVisible={handleLoadMore}

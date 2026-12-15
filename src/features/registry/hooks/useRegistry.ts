@@ -3,10 +3,17 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { SetStateAction } from 'react';
 import { useRouter } from 'next/navigation';
-import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query';
+import {
+  useQueryClient,
+  useMutation,
+  useQuery,
+  useInfiniteQuery,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { useToast } from '@/components/ui/ToastProvider';
 import type {
   RegistryItem,
+  RegistryCatalogFacets,
   ExternalRegistry,
   PaginatedRegistryItems,
   RegistryCapabilitiesData,
@@ -26,7 +33,7 @@ import { useFilter } from '@/hooks/useFilter';
 import { CARD_PROCESSING_FEE_RATE } from '@/lib/stripe.client';
 import {
   REGISTRY_INITIAL_VISIBLE_ITEMS,
-  REGISTRY_MAX_CATALOG_LIMIT,
+  REGISTRY_LOAD_MORE_INCREMENT,
 } from '@/utils/registryPagination';
 import { useRegistryCapabilities } from './useRegistryCapabilities';
 import { getItemTotalTargetAmount } from '../lib/registryStatusUtils';
@@ -39,14 +46,37 @@ export type GiftTypeFilter = 'ALL' | 'PHYSICAL' | 'FUND';
 
 const EMPTY_ITEMS: RegistryItem[] = [];
 const EMPTY_STORES: ExternalRegistry[] = [];
-const REGISTRY_QUERY_KEY = ['registry-items', 1, REGISTRY_MAX_CATALOG_LIMIT] as const;
-const REGISTRY_ITEMS_ENDPOINT = `/api/registry/items?page=1&limit=${REGISTRY_MAX_CATALOG_LIMIT}`;
+const REGISTRY_ITEMS_QUERY_PREFIX = 'registry-items' as const;
+const REGISTRY_PAGE_SIZE = REGISTRY_INITIAL_VISIBLE_ITEMS;
 const EXTERNAL_STORES_QUERY_KEY = ['external-registries'] as const;
 const EXTERNAL_STORES_ENDPOINT = '/api/registry/stores';
 const SSR_INITIAL_DATA_STALE_TIME_MS = 60_000;
 
+interface RegistryFilterQueryKey {
+  categories: string[];
+  minPrice?: number;
+  maxPrice?: number;
+  giftType: GiftTypeFilter;
+  groupGiftsOnly: boolean;
+  availableOnly: boolean;
+  search: string;
+  sortBy: SortOption;
+}
+
+const DEFAULT_REGISTRY_FILTER_KEY: RegistryFilterQueryKey = {
+  categories: [],
+  minPrice: undefined,
+  maxPrice: undefined,
+  giftType: 'ALL',
+  groupGiftsOnly: false,
+  availableOnly: false,
+  search: '',
+  sortBy: 'default',
+};
+
 export interface UseRegistryOptions {
   initialItems?: PaginatedRegistryItems | RegistryItem[];
+  initialFacets?: RegistryCatalogFacets;
   initialStores?: ExternalRegistry[];
   initialCapabilities?: RegistryCapabilitiesData;
   initialIsAdmin?: boolean;
@@ -54,6 +84,10 @@ export interface UseRegistryOptions {
 }
 
 type RegistryQueryData = PaginatedRegistryItems | RegistryItem[];
+type RegistryAnyCacheData =
+  | InfiniteData<PaginatedRegistryItems, number>
+  | PaginatedRegistryItems
+  | RegistryItem[];
 type ExternalStoresQueryData =
   | ExternalRegistry[]
   | { stores?: ExternalRegistry[]; items?: ExternalRegistry[] };
@@ -128,13 +162,68 @@ function applyOptimisticContribution(item: RegistryItem, variables: ContributeVa
   };
 }
 
+function normalizeRegistryPageResponse(
+  raw: RegistryQueryData,
+  page: number,
+  limit: number
+): PaginatedRegistryItems {
+  if (Array.isArray(raw)) {
+    return {
+      items: raw,
+      total: raw.length,
+      page,
+      limit,
+      totalPages: raw.length > 0 ? 1 : 0,
+    };
+  }
+  const items = Array.isArray(raw?.items) ? raw.items : [];
+  const total = typeof raw?.total === 'number' ? raw.total : items.length;
+  const effectiveLimit = typeof raw?.limit === 'number' && raw.limit > 0 ? raw.limit : limit;
+  const effectivePage = typeof raw?.page === 'number' && raw.page >= 1 ? raw.page : page;
+  const totalPages =
+    typeof raw?.totalPages === 'number'
+      ? raw.totalPages
+      : total > 0
+        ? Math.ceil(total / effectiveLimit)
+        : 0;
+  return {
+    ...raw,
+    items,
+    total,
+    page: effectivePage,
+    limit: effectiveLimit,
+    totalPages,
+  };
+}
+
+function isInfiniteRegistryData(
+  data: RegistryAnyCacheData
+): data is InfiniteData<PaginatedRegistryItems, number> {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    !Array.isArray(data) &&
+    'pages' in data &&
+    Array.isArray((data as InfiniteData<PaginatedRegistryItems, number>).pages)
+  );
+}
+
 function mapRegistryQueryData(
-  data: RegistryQueryData | undefined,
+  data: RegistryAnyCacheData | undefined,
   updater: (_item: RegistryItem) => RegistryItem
-): RegistryQueryData | undefined {
+): RegistryAnyCacheData | undefined {
   if (!data) return data;
   if (Array.isArray(data)) {
     return data.map(updater);
+  }
+  if (isInfiniteRegistryData(data)) {
+    return {
+      ...data,
+      pages: data.pages.map((page) => ({
+        ...page,
+        items: Array.isArray(page.items) ? page.items.map(updater) : page.items,
+      })),
+    };
   }
   if (typeof data === 'object' && Array.isArray(data.items)) {
     return {
@@ -143,6 +232,45 @@ function mapRegistryQueryData(
     };
   }
   return data;
+}
+
+function buildRegistryItemsRequestUrl(
+  page: number,
+  limit: number,
+  filters: RegistryFilterQueryKey,
+  includeFacets: boolean
+): string {
+  const params = new URLSearchParams();
+  params.set('page', String(page));
+  params.set('limit', String(limit));
+  for (const cat of filters.categories) {
+    params.append('categories', cat);
+  }
+  if (filters.minPrice !== undefined) {
+    params.set('minPrice', String(filters.minPrice));
+  }
+  if (filters.maxPrice !== undefined) {
+    params.set('maxPrice', String(filters.maxPrice));
+  }
+  if (filters.giftType !== 'ALL') {
+    params.set('giftType', filters.giftType);
+  }
+  if (filters.groupGiftsOnly) {
+    params.set('groupGiftsOnly', 'true');
+  }
+  if (filters.availableOnly) {
+    params.set('availableOnly', 'true');
+  }
+  if (filters.search) {
+    params.set('search', filters.search);
+  }
+  if (filters.sortBy !== 'default') {
+    params.set('sortBy', filters.sortBy);
+  }
+  if (includeFacets) {
+    params.set('includeFacets', 'true');
+  }
+  return `/api/registry/items?${params.toString()}`;
 }
 
 export function useRegistry(options?: UseRegistryOptions) {
@@ -188,6 +316,7 @@ export function useRegistry(options?: UseRegistryOptions) {
   const [isAdmin, setIsAdmin] = useState<boolean>(options?.initialIsAdmin ?? false);
   const [isAdminResolved, setIsAdminResolved] = useState<boolean>(hasInitialIsAdmin);
   const [initialDataUpdatedAt] = useState<number>(() => options?.initialDataUpdatedAt ?? Date.now());
+  const [categoryFilter, setCategoryFilterState] = useState<string[]>([]);
   const [priceRange, setPriceRange] = useState<[number, number]>([0, 1000]);
   const [giftTypeFilter, setGiftTypeFilterState] = useState<GiftTypeFilter>('ALL');
   const [showGroupGiftsOnly, setShowGroupGiftsOnlyState] = useState(false);
@@ -197,7 +326,23 @@ export function useRegistry(options?: UseRegistryOptions) {
   const [priceRangeUserSet, setPriceRangeUserSet] = useState(false);
   const attemptedDeepLinkIds = useRef<Set<string>>(new Set());
   const reconciledIntentKeysRef = useRef<Set<string>>(new Set());
+  const cacheSyncSeqRef = useRef(0);
+  const [syncedItemOverrides, setSyncedItemOverrides] = useState<
+    Record<string, { item: RegistryItem; seq: number }>
+  >({});
+  const syncedItemOverridesRef = useRef<Record<string, { item: RegistryItem; seq: number }>>({});
   const router = useRouter();
+
+  const canFilterGiftTypes = groupGiftingEnabled || isAdmin;
+  const effectiveGiftTypeFilter: GiftTypeFilter = canFilterGiftTypes ? giftTypeFilter : 'ALL';
+
+  useEffect(() => {
+    if (!canFilterGiftTypes && giftTypeFilter !== 'ALL') {
+      queueMicrotask(() => {
+        setGiftTypeFilterState('ALL');
+      });
+    }
+  }, [canFilterGiftTypes, giftTypeFilter]);
 
   useEffect(() => {
     if (hasInitialIsAdmin && !isDemoMode) {
@@ -224,29 +369,151 @@ export function useRegistry(options?: UseRegistryOptions) {
     };
   }, [demo?.persona, hasInitialIsAdmin, isDemoMode]);
 
-  const hasInitialItems = options?.initialItems !== undefined;
+  const initialFacetsFromOptions = useMemo<RegistryCatalogFacets | undefined>(() => {
+    if (options?.initialFacets) {
+      return options.initialFacets;
+    }
+    if (options?.initialItems && !Array.isArray(options.initialItems) && options.initialItems.facets) {
+      return options.initialItems.facets;
+    }
+    return undefined;
+  }, [options?.initialFacets, options?.initialItems]);
+
+  const normalizedFilterParams = useMemo<RegistryFilterQueryKey>(
+    () => ({
+      categories: categoryFilter
+        .map((c) => c.trim())
+        .filter((c) => c.length > 0 && c !== 'All')
+        .sort(),
+      minPrice: priceRangeUserSet ? priceRange[0] : undefined,
+      maxPrice: priceRangeUserSet ? priceRange[1] : undefined,
+      giftType: effectiveGiftTypeFilter,
+      groupGiftsOnly: groupGiftingEnabled && showGroupGiftsOnly,
+      availableOnly: showAvailableOnly,
+      search: searchQuery.trim(),
+      sortBy: sortOption,
+    }),
+    [
+      categoryFilter,
+      priceRangeUserSet,
+      priceRange,
+      effectiveGiftTypeFilter,
+      groupGiftingEnabled,
+      showGroupGiftsOnly,
+      showAvailableOnly,
+      searchQuery,
+      sortOption,
+    ]
+  );
+
+  const isDefaultFilterState = useMemo(
+    () =>
+      normalizedFilterParams.categories.length === 0 &&
+      normalizedFilterParams.minPrice === undefined &&
+      normalizedFilterParams.maxPrice === undefined &&
+      normalizedFilterParams.giftType === 'ALL' &&
+      !normalizedFilterParams.groupGiftsOnly &&
+      !normalizedFilterParams.availableOnly &&
+      normalizedFilterParams.search === '' &&
+      normalizedFilterParams.sortBy === 'default',
+    [normalizedFilterParams]
+  );
+
+  const activeQueryKey = useMemo(
+    () =>
+      isDefaultFilterState
+        ? ([REGISTRY_ITEMS_QUERY_PREFIX, DEFAULT_REGISTRY_FILTER_KEY] as const)
+        : ([REGISTRY_ITEMS_QUERY_PREFIX, normalizedFilterParams] as const),
+    [isDefaultFilterState, normalizedFilterParams]
+  );
+
+  const initialItemsOption = options?.initialItems;
+  const initialInfiniteData = useMemo<InfiniteData<PaginatedRegistryItems, number> | undefined>(() => {
+    if (!initialItemsOption) {
+      return undefined;
+    }
+    return {
+      pages: [normalizeRegistryPageResponse(initialItemsOption, 1, REGISTRY_PAGE_SIZE)],
+      pageParams: [1],
+    };
+  }, [initialItemsOption]);
+
   const {
-    data: queryResult,
-    isLoading,
+    data: infiniteQueryResult,
+    isLoading: isQueryLoading,
     error,
     refetch,
-  } = useQuery<RegistryQueryData, Error>({
-    queryKey: REGISTRY_QUERY_KEY,
-    queryFn: async () => apiClient.get<RegistryQueryData>(REGISTRY_ITEMS_ENDPOINT),
+    hasNextPage: hasServerNextPage,
+    isFetchingNextPage: isServerFetchingNextPage,
+    fetchNextPage: fetchServerNextPage,
+  } = useInfiniteQuery<
+    PaginatedRegistryItems,
+    Error,
+    InfiniteData<PaginatedRegistryItems, number>,
+    readonly [typeof REGISTRY_ITEMS_QUERY_PREFIX, RegistryFilterQueryKey],
+    number
+  >({
+    queryKey: activeQueryKey,
+    initialPageParam: 1,
+    queryFn: async ({ pageParam }) => {
+      const requestSeq = ++cacheSyncSeqRef.current;
+      const shouldIncludeFacets =
+        pageParam === 1 && isDefaultFilterState && !initialFacetsFromOptions;
+      const url = buildRegistryItemsRequestUrl(
+        pageParam,
+        REGISTRY_PAGE_SIZE,
+        normalizedFilterParams,
+        shouldIncludeFacets
+      );
+      const raw = await apiClient.get<RegistryQueryData>(url);
+      const normalized = normalizeRegistryPageResponse(raw, pageParam, REGISTRY_PAGE_SIZE);
+      if (normalized.items.length > 0) {
+        const currentOverrides = syncedItemOverridesRef.current;
+        const hasPrunableOverride = normalized.items.some((item) => {
+          const existing = currentOverrides[item.id];
+          return Boolean(existing && existing.seq <= requestSeq);
+        });
+        if (hasPrunableOverride) {
+          setSyncedItemOverrides((prev) => {
+            let changed = false;
+            let next: Record<string, { item: RegistryItem; seq: number }> | null = null;
+            for (const item of normalized.items) {
+              const existing = prev[item.id];
+              if (existing && existing.seq <= requestSeq) {
+                if (!next) {
+                  next = { ...prev };
+                }
+                delete next[item.id];
+                changed = true;
+              }
+            }
+            const resolved = changed && next ? next : prev;
+            syncedItemOverridesRef.current = resolved;
+            return resolved;
+          });
+        }
+      }
+      return normalized;
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.page < lastPage.totalPages ? lastPage.page + 1 : undefined,
+    enabled: !isDemoMode,
     placeholderData: (previousData) => previousData,
-    ...(hasInitialItems
+    ...(isDefaultFilterState && initialInfiniteData
       ? {
-        initialData: options.initialItems,
+        initialData: initialInfiniteData,
         initialDataUpdatedAt,
         staleTime: SSR_INITIAL_DATA_STALE_TIME_MS,
       }
       : {}),
   });
 
+  const isLoading = isDemoMode ? false : isQueryLoading;
+
   const { remove: deleteItem } = useEntityOrchestration<RegistryItem>({
-    queryKey: REGISTRY_QUERY_KEY,
+    queryKey: [REGISTRY_ITEMS_QUERY_PREFIX],
     endpoint: '/api/registry/items',
-    invalidateQueryKeys: [['admin-registry'], ['admin-registry-item']],
+    invalidateQueryKeys: [[REGISTRY_ITEMS_QUERY_PREFIX], ['admin-registry'], ['admin-registry-item']],
     entityName: 'registry item',
     apiClient,
     enabled: false,
@@ -315,14 +582,60 @@ export function useRegistry(options?: UseRegistryOptions) {
       }
       return demoRegistryItems;
     }
-    if (Array.isArray(queryResult)) {
-      return queryResult;
+    if (!infiniteQueryResult || !Array.isArray(infiniteQueryResult.pages)) {
+      return EMPTY_ITEMS;
     }
-    if (queryResult && typeof queryResult === 'object' && Array.isArray(queryResult.items)) {
-      return queryResult.items;
+    const seen = new Set<string>();
+    const flattened: RegistryItem[] = [];
+    for (const page of infiniteQueryResult.pages) {
+      if (!page || !Array.isArray(page.items)) continue;
+      for (const item of page.items) {
+        if (!item?.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        const syncedOverride = syncedItemOverrides[item.id];
+        flattened.push(syncedOverride ? syncedOverride.item : item);
+      }
     }
-    return EMPTY_ITEMS;
-  }, [demoRegistryItems, groupGiftingEnabled, isAdmin, isDemoMode, queryResult]);
+    return flattened.length > 0 ? flattened : EMPTY_ITEMS;
+  }, [
+    demoRegistryItems,
+    groupGiftingEnabled,
+    infiniteQueryResult,
+    isAdmin,
+    isDemoMode,
+    syncedItemOverrides,
+  ]);
+
+  const defaultCachedData = queryClient.getQueryData<InfiniteData<PaginatedRegistryItems, number>>([
+    REGISTRY_ITEMS_QUERY_PREFIX,
+    DEFAULT_REGISTRY_FILTER_KEY,
+  ]);
+
+  const resolvedFacets = useMemo<RegistryCatalogFacets | undefined>(() => {
+    if (initialFacetsFromOptions) {
+      return initialFacetsFromOptions;
+    }
+    const currentPageFacets = infiniteQueryResult?.pages?.[0]?.facets;
+    if (currentPageFacets) {
+      return currentPageFacets;
+    }
+    const defaultPageFacets = defaultCachedData?.pages?.[0]?.facets;
+    if (defaultPageFacets) {
+      return defaultPageFacets;
+    }
+    return undefined;
+  }, [defaultCachedData, infiniteQueryResult, initialFacetsFromOptions]);
+
+  const facetFallbackItems = useMemo<RegistryItem[]>(() => {
+    if (isDemoMode) {
+      return items;
+    }
+    const defaultItems = defaultCachedData?.pages?.flatMap((page) => page.items ?? []);
+    if (defaultItems && defaultItems.length > 0) {
+      return defaultItems;
+    }
+    return items;
+  }, [defaultCachedData, isDemoMode, items]);
 
   const effectiveSelectedItem = useMemo<RegistryItem | null>(() => {
     if (!selectedItem) return null;
@@ -346,34 +659,36 @@ export function useRegistry(options?: UseRegistryOptions) {
 
   const effectiveIsModalOpen = isModalOpen && Boolean(effectiveSelectedItem);
 
-  const {
-    categories,
-    selectedCategories: categoryFilter,
-    setSelectedCategories: setCategoryFilter,
-    filteredItems: categoryFilteredItems,
-  } = useFilter(items, useCallback((item: RegistryItem) => item.category, []));
+  const { categories: derivedCategories } = useFilter(
+    facetFallbackItems,
+    useCallback((item: RegistryItem) => item.category, [])
+  );
+
+  const categories = useMemo<string[]>(() => {
+    if (resolvedFacets && resolvedFacets.categories.length > 0) {
+      return resolvedFacets.categories;
+    }
+    return derivedCategories;
+  }, [derivedCategories, resolvedFacets]);
+
+  const categoryFilteredItems = useMemo<RegistryItem[]>(() => {
+    if (categoryFilter.length === 0) {
+      return items;
+    }
+    const selectedSet = new Set(categoryFilter);
+    return items.filter((item) => selectedSet.has(item.category));
+  }, [categoryFilter, items]);
 
   const handleSetCategoryFilter = useCallback((nextCategories: string[]) => {
-    setCategoryFilter(nextCategories);
+    setCategoryFilterState(nextCategories);
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
-  }, [setCategoryFilter]);
+  }, []);
 
   const handleSetPriceRange = useCallback((range: [number, number]) => {
     setPriceRange(range);
     setPriceRangeUserSet(true);
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
   }, []);
-
-  const canFilterGiftTypes = groupGiftingEnabled || isAdmin;
-  const effectiveGiftTypeFilter: GiftTypeFilter = canFilterGiftTypes ? giftTypeFilter : 'ALL';
-
-  useEffect(() => {
-    if (!canFilterGiftTypes && giftTypeFilter !== 'ALL') {
-      queueMicrotask(() => {
-        setGiftTypeFilterState('ALL');
-      });
-    }
-  }, [canFilterGiftTypes, giftTypeFilter]);
 
   const setGiftTypeFilter = useCallback((value: SetStateAction<GiftTypeFilter>) => {
     setGiftTypeFilterState((prev) => {
@@ -455,12 +770,27 @@ export function useRegistry(options?: UseRegistryOptions) {
       });
     },
     onMutate: async (variables) => {
-      await queryClient.cancelQueries({ queryKey: ['registry-items'] });
-      const previousQueries = queryClient.getQueriesData<RegistryQueryData>({ queryKey: ['registry-items'] });
+      await queryClient.cancelQueries({ queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] });
+      const previousQueries = queryClient.getQueriesData<RegistryAnyCacheData>({
+        queryKey: [REGISTRY_ITEMS_QUERY_PREFIX],
+      });
       const previousSelectedItem = selectedItem;
+      const previousSyncedOverride = syncedItemOverridesRef.current[variables.itemId];
 
-      queryClient.setQueriesData<RegistryQueryData>(
-        { queryKey: ['registry-items'] },
+      if (previousSyncedOverride) {
+        setSyncedItemOverrides((prev) => {
+          if (!(variables.itemId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[variables.itemId];
+          syncedItemOverridesRef.current = next;
+          return next;
+        });
+      }
+
+      queryClient.setQueriesData<RegistryAnyCacheData>(
+        { queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] },
         (old) => mapRegistryQueryData(old, (item) => applyOptimisticContribution(item, variables))
       );
 
@@ -468,13 +798,24 @@ export function useRegistry(options?: UseRegistryOptions) {
         prev && prev.id === variables.itemId ? applyOptimisticContribution(prev, variables) : prev
       );
 
-      return { previousQueries, previousSelectedItem };
+      return { previousQueries, previousSelectedItem, previousSyncedOverride };
     },
-    onError: (_err, _variables, context) => {
+    onError: (_err, variables, context) => {
       if (context?.previousQueries) {
         for (const [queryKey, previousData] of context.previousQueries) {
           queryClient.setQueryData(queryKey, previousData);
         }
+      }
+      if (context?.previousSyncedOverride) {
+        const restoredOverride = context.previousSyncedOverride;
+        setSyncedItemOverrides((prev) => {
+          const next = {
+            ...prev,
+            [variables.itemId]: restoredOverride,
+          };
+          syncedItemOverridesRef.current = next;
+          return next;
+        });
       }
       if (context && 'previousSelectedItem' in context) {
         setSelectedItem(context.previousSelectedItem);
@@ -486,8 +827,17 @@ export function useRegistry(options?: UseRegistryOptions) {
           claimActions?: GuestClaimActions;
         };
         const nextItem = itemFields as RegistryItem;
-        queryClient.setQueriesData<RegistryQueryData>(
-          { queryKey: ['registry-items'] },
+        const successSeq = ++cacheSyncSeqRef.current;
+        setSyncedItemOverrides((prev) => {
+          const next = {
+            ...prev,
+            [nextItem.id]: { item: nextItem, seq: successSeq },
+          };
+          syncedItemOverridesRef.current = next;
+          return next;
+        });
+        queryClient.setQueriesData<RegistryAnyCacheData>(
+          { queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] },
           (old) => mapRegistryQueryData(old, (item) => (item.id === nextItem.id ? nextItem : item))
         );
         setSelectedItem((prev) => (prev && prev.id === nextItem.id ? nextItem : prev));
@@ -502,16 +852,34 @@ export function useRegistry(options?: UseRegistryOptions) {
   });
 
   const [minPrice, maxPrice] = useMemo(() => {
-    if (items.length === 0) {
+    if (
+      resolvedFacets &&
+      typeof resolvedFacets.minPrice === 'number' &&
+      typeof resolvedFacets.maxPrice === 'number'
+    ) {
+      return [Math.floor(resolvedFacets.minPrice), Math.ceil(resolvedFacets.maxPrice)];
+    }
+    if (facetFallbackItems.length === 0) {
       return externalStores.length > 0 ? [0, 0] : [0, 1000];
     }
-    let min = items[0].price, max = items[0].price;
-    for (const item of items) {
+    let min = facetFallbackItems[0].price;
+    let max = facetFallbackItems[0].price;
+    for (const item of facetFallbackItems) {
       if (item.price < min) min = item.price;
       if (item.price > max) max = item.price;
     }
     return [Math.floor(min), Math.ceil(max)];
-  }, [items, externalStores.length]);
+  }, [resolvedFacets, facetFallbackItems, externalStores.length]);
+
+  const hasPhysicalItems = useMemo(() => {
+    if (typeof resolvedFacets?.hasPhysicalItems === 'boolean') {
+      return resolvedFacets.hasPhysicalItems;
+    }
+    return facetFallbackItems.some(
+      (item) =>
+        item.itemType !== 'CASH_FUND' && item.itemType !== 'EXPERIENCE_FUND'
+    );
+  }, [resolvedFacets, facetFallbackItems]);
 
   const effectivePriceRange = useMemo<[number, number]>(
     () => (priceRangeUserSet ? priceRange : [minPrice, maxPrice]),
@@ -525,7 +893,9 @@ export function useRegistry(options?: UseRegistryOptions) {
       const matchesGiftType =
         effectiveGiftTypeFilter === 'ALL' ||
         (effectiveGiftTypeFilter === 'FUND' ? isFundItem : !isFundItem);
-      const inPrice = item.price >= effectivePriceRange[0] && item.price <= effectivePriceRange[1];
+      const inPrice =
+        !priceRangeUserSet ||
+        (item.price >= effectivePriceRange[0] && item.price <= effectivePriceRange[1]);
       const isGroupGift = !groupGiftingEnabled || !showGroupGiftsOnly || item.isGroupGift;
       const isAvailable = !showAvailableOnly || !item.purchased;
       const matchesSearch = !trimmedQuery || (
@@ -553,11 +923,88 @@ export function useRegistry(options?: UseRegistryOptions) {
       });
     }
     return result;
-  }, [categoryFilteredItems, effectiveGiftTypeFilter, effectivePriceRange, groupGiftingEnabled, showGroupGiftsOnly, showAvailableOnly, searchQuery, sortOption]);
+  }, [
+    categoryFilteredItems,
+    effectiveGiftTypeFilter,
+    effectivePriceRange,
+    priceRangeUserSet,
+    groupGiftingEnabled,
+    showGroupGiftsOnly,
+    showAvailableOnly,
+    searchQuery,
+    sortOption,
+  ]);
 
   const visibleItems = useMemo(() => {
-    return filteredItems.slice(0, visibleItemsCount);
-  }, [filteredItems, visibleItemsCount]);
+    if (isDemoMode) {
+      return filteredItems.slice(0, visibleItemsCount);
+    }
+    return filteredItems;
+  }, [filteredItems, isDemoMode, visibleItemsCount]);
+
+  const totalCount = useMemo(() => {
+    if (isDemoMode) {
+      return filteredItems.length;
+    }
+    const pages = infiniteQueryResult?.pages;
+    const latestPage = pages && pages.length > 0 ? pages[pages.length - 1] : undefined;
+    if (!latestPage) {
+      return filteredItems.length;
+    }
+    const clientFilteredOut = Math.max(0, items.length - filteredItems.length);
+    return Math.max(filteredItems.length, latestPage.total - clientFilteredOut);
+  }, [filteredItems.length, infiniteQueryResult, isDemoMode, items.length]);
+
+  const totalCatalogCount = useMemo(() => {
+    if (isDemoMode) {
+      return items.length;
+    }
+    const defaultTotal = defaultCachedData?.pages?.[0]?.total;
+    if (typeof defaultTotal === 'number') {
+      return defaultTotal;
+    }
+    if (initialItemsOption && !Array.isArray(initialItemsOption)) {
+      return initialItemsOption.total;
+    }
+    return totalCount;
+  }, [defaultCachedData, initialItemsOption, isDemoMode, items.length, totalCount]);
+
+  const hasNextPage = isDemoMode
+    ? visibleItems.length < filteredItems.length
+    : Boolean(hasServerNextPage);
+
+  const isFetchingNextPage = isDemoMode ? false : Boolean(isServerFetchingNextPage);
+
+  const fetchNextPage = useCallback(async () => {
+    if (isDemoMode) {
+      const nextCount = Math.min(
+        visibleItemsCount + REGISTRY_LOAD_MORE_INCREMENT,
+        filteredItems.length
+      );
+      setVisibleItemsCount(nextCount);
+      return {
+        hasNextPage: nextCount < filteredItems.length,
+        loadedCount: nextCount,
+        totalCount: filteredItems.length,
+      };
+    }
+    const res = await fetchServerNextPage();
+    const pages = res.data?.pages ?? [];
+    const loadedCount = pages.reduce((acc, p) => acc + (p.items?.length ?? 0), 0);
+    const latestTotal =
+      pages.length > 0 ? pages[pages.length - 1].total : totalCount;
+    return {
+      hasNextPage: Boolean(res.hasNextPage),
+      loadedCount,
+      totalCount: latestTotal,
+    };
+  }, [
+    fetchServerNextPage,
+    filteredItems.length,
+    isDemoMode,
+    totalCount,
+    visibleItemsCount,
+  ]);
 
   const handleCardClick = useCallback((item: RegistryItem) => {
     setReconciledReceipt((prev) => (prev && prev.itemId === item.id ? prev : null));
@@ -590,12 +1037,21 @@ export function useRegistry(options?: UseRegistryOptions) {
 
   const syncItemInCache = useCallback((nextItem: RegistryItem) => {
     if (!nextItem || !nextItem.id) return;
-    queryClient.setQueriesData<RegistryQueryData>(
-      { queryKey: ['registry-items'] },
+    const syncSeq = ++cacheSyncSeqRef.current;
+    setSyncedItemOverrides((prev) => {
+      const next = {
+        ...prev,
+        [nextItem.id]: { item: nextItem, seq: syncSeq },
+      };
+      syncedItemOverridesRef.current = next;
+      return next;
+    });
+    queryClient.setQueriesData<RegistryAnyCacheData>(
+      { queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] },
       (old) => mapRegistryQueryData(old, (item) => (item.id === nextItem.id ? nextItem : item))
     );
     setSelectedItem((prev) => (prev && prev.id === nextItem.id ? nextItem : prev));
-    queryClient.invalidateQueries({ queryKey: ['registry-items'], refetchType: 'none' });
+    queryClient.invalidateQueries({ queryKey: [REGISTRY_ITEMS_QUERY_PREFIX], refetchType: 'none' });
     queryClient.invalidateQueries({ queryKey: ['admin-registry'] });
     queryClient.invalidateQueries({ queryKey: ['admin-registry-item', nextItem.id] });
   }, [queryClient]);
@@ -894,7 +1350,7 @@ export function useRegistry(options?: UseRegistryOptions) {
   }, [contribute]);
 
   const handleClearFilters = useCallback(() => {
-    setCategoryFilter([]);
+    setCategoryFilterState([]);
     setGiftTypeFilterState('ALL');
     setPriceRange([minPrice, maxPrice]);
     setPriceRangeUserSet(false);
@@ -903,7 +1359,7 @@ export function useRegistry(options?: UseRegistryOptions) {
     setSearchQueryState('');
     setSortOptionState('default');
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
-  }, [setCategoryFilter, minPrice, maxPrice]);
+  }, [minPrice, maxPrice]);
 
   return {
     items,
@@ -912,6 +1368,12 @@ export function useRegistry(options?: UseRegistryOptions) {
     isLoading,
     error,
     refetch,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+    totalCount,
+    totalCatalogCount,
+    hasPhysicalItems,
     selectedItem: effectiveSelectedItem,
     isModalOpen: effectiveIsModalOpen,
     reconciledReceipt,

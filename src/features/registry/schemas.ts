@@ -74,6 +74,11 @@ const optionalAddressFields = {
   country: optionalNullableTrimmedField(COUNTRY_MAX_LENGTH, 'Country'),
 };
 
+const optionalQueryBooleanSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((val) => val === true || val === 'true' || val === '1')
+  .optional();
+
 export const RegistryQuerySchema = z.object({
   page: z.coerce
     .number()
@@ -90,6 +95,7 @@ export const RegistryQuerySchema = z.object({
     )
     .default(REGISTRY_DEFAULT_PAGE_LIMIT),
   category: z.string().optional(),
+  categories: z.union([z.string(), z.array(z.string())]).optional(),
   minPrice: z.coerce
     .number({ message: 'minPrice must be a number.' })
     .min(0, 'minPrice must be non-negative.')
@@ -98,6 +104,11 @@ export const RegistryQuerySchema = z.object({
     .number({ message: 'maxPrice must be a number.' })
     .min(0, 'maxPrice must be non-negative.')
     .optional(),
+  giftType: z.enum(['ALL', 'PHYSICAL', 'FUND']).optional(),
+  groupGiftsOnly: optionalQueryBooleanSchema,
+  availableOnly: optionalQueryBooleanSchema,
+  search: z.string().trim().max(200, 'Search query must be under 200 characters.').optional(),
+  includeFacets: optionalQueryBooleanSchema,
   sortBy: z.string().optional(),
   sort: z.string().optional(),
   mode: z.enum(['full', 'lookup']).optional(),
