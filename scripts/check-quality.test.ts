@@ -184,6 +184,14 @@ describe('check-quality', () => {
     expect(staticSteps.some((s) => s.script === 'check:standalone' || s.command === 'npm run check:standalone')).toBe(
       true
     );
+    const proseStep = staticSteps.find((s) => s.command === 'python3 scripts/check-doc-prose.py');
+    expect(proseStep).toBeDefined();
+    expect(proseStep?.remediation).toContain('scripts/check-doc-prose.py');
+    const readmeMaintenanceWorkflow = fs.readFileSync(
+      path.join(repoRoot, '.github', 'workflows', 'readme-maintenance.yml'),
+      'utf8'
+    );
+    expect(readmeMaintenanceWorkflow).toContain('run: python3 scripts/check-doc-prose.py');
     expect(steps.slice(0, staticSteps.length)).toEqual(staticSteps);
     expect(resolveQualitySteps({ staticOnly: true })).toEqual(staticSteps);
     expect(

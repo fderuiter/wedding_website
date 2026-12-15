@@ -38,7 +38,7 @@ Open-source, self-hostable wedding platform with multi-event RSVPs, seating char
 | Capability | Self-Hosted Wedding Website | Commercial Wedding Platforms |
 | --- | --- | --- |
 | **Registry & Cash Fund Fees** | 0% platform fee with peer-to-peer handles or optional direct Stripe checkout | 2.5% to 5%+ cash fund fees, vendor markups, and paid feature tiers |
-| **Data Ownership & Backups** | Full PostgreSQL ownership with streaming `v2.0` 15-model JSON/ZIP backups | Vendor-hosted silos with limited CSV exports and post-event retention limits |
+| **Data Ownership & Backups** | Full PostgreSQL ownership with streaming `v2.0` 18-model JSON/ZIP backups | Vendor-hosted silos with limited CSV exports and post-event retention limits |
 | **Accessibility Audits** | Automated WCAG 2.2 AA gates across unit, E2E, static showcase, and Storybook suites | Unverified hosted templates with no automated accessibility checks |
 | **3D & Theme Customization** | Interactive React Three Fiber and Rapier 3D scenes plus 5 customizable theme presets | Static page templates with locked layouts and branding badges |
 | **Database-Free Evaluation** | Static HTML showcase via `npm run build:export` with zero database or account setup | Account registration required before previewing admin or guest workflows |
@@ -97,7 +97,7 @@ Host your own celebration portal and gift registry in PostgreSQL without third-p
     </td>
     <td width="50%" valign="top">
       <strong>Full-Site Backups &amp; Guest Utilities</strong><br>
-      Streaming <code>v2.0</code> <strong>15-model full-site backups</strong> (JSON/ZIP export and restore across all 15 domain Prisma entities) from 14 admin workspaces at <code>/admin/dashboard</code>, plus calendar exports, live weather forecasts, wedding party profiles, and local travel guides.
+      Streaming <code>v2.0</code> <strong>18-model full-site backups</strong> (JSON/ZIP export and restore across all 18 domain Prisma entities) from 14 admin workspaces at <code>/admin/dashboard</code>, plus calendar exports, live weather forecasts, wedding party profiles, and local travel guides.
     </td>
   </tr>
 </table>
@@ -248,13 +248,13 @@ Further setup and operations guides:
 ## Architecture
 
 <picture>
-  <img alt="System architecture diagram showing Guest Portal, Admin Studio, Edge Middleware, Next.js Route Handlers, 8 Feature Modules, PostgreSQL, Storage, and Adapters" src="./docs/assets/architecture.svg" width="100%">
+  <img alt="System architecture diagram showing Guest Portal, Admin Studio, Edge Middleware, Next.js Route Handlers, 11 Feature Modules, PostgreSQL, Storage, and Adapters" src="./docs/assets/architecture.svg" width="100%">
 </picture>
 
-The platform runs as a single Next.js 16 (App Router) and TypeScript application backed by Prisma 7 and PostgreSQL 15+. Domain logic is isolated inside eight feature barrels under `src/features/` (`broadcast`, `content`, `logistics`, `media`, `registry`, `seating`, `sub-events`, `weather`), while `src/app/api/` route handlers share `withApiMiddleware` for Zod v4 validation, scrypt admin auth, and PostgreSQL-verified invite revocation.
+The platform runs as a single Next.js 16 (App Router) and TypeScript application backed by Prisma 7 and PostgreSQL 15+. Domain logic is isolated inside 11 feature barrels under `src/features/` (`admin`, `attractions`, `broadcast`, `content`, `logistics`, `media`, `registry`, `seating`, `sub-events`, `weather`, `wedding-party`), while `src/app/api/` route handlers share `withApiMiddleware` for Zod v4 validation, scrypt admin auth, and PostgreSQL-verified invite revocation.
 
 > [!NOTE]
-> The default topology is **one deployment per wedding site** (`AppConfig` id `"global"`). Subdomain profile switching (`MULTISITE_ENABLED=true`) switches branding rows only while sharing the remaining 15 tables.
+> The default topology is **one deployment per wedding site** (`AppConfig` id `"global"`). Subdomain profile switching (`MULTISITE_ENABLED=true`) switches branding rows only while sharing the remaining 18 tables.
 
 Deep-dive specifications:
 
@@ -272,7 +272,7 @@ Deep-dive specifications:
 
 - `.githooks`: Repository Git hooks (`pre-commit` staged linting and `pre-push` workspace verification gates).
 - `.github`: GitHub Actions CI/CD workflows, contributor and testing guides, and issue or PR templates.
-- `.storybook`: Storybook 10 configuration and preview decorators for isolated UI component development.
+- `.storybook`: Storybook 11 configuration and preview decorators for isolated UI component development.
 - `assets`: Source brand assets and bundled fonts used during builds and image generation.
 - `docker`: Isolated Prisma CLI lockfile and offline package stubs for the production container image.
 - `docs`: Developer onboarding, runtime contract, feature specifications, deployment runbooks, and README visual assets (`docs/assets/`).
@@ -282,7 +282,7 @@ Deep-dive specifications:
 - `prisma`: Database schema definition and SQL migrations.
 - `public`: Static assets and generated OpenAPI specification.
 - `scripts`: CLI verification, documentation sync, portal generation, static export (`scripts/build-export.mjs`), visual asset capture (`scripts/capture-readme-assets.ts`), and database seeding scripts.
-- `src`: Application source code including Next.js App Router (`src/app`), shared UI (`src/components`), auth core (`src/core`), 8 domain feature modules (`src/features`), hooks (`src/hooks`), library helpers (`src/lib`), MSW mocks (`src/mocks`), test factories (`src/testing`), and stateless utilities (`src/utils`).
+- `src`: Application source code including Next.js App Router (`src/app`), shared UI (`src/components`), auth core (`src/core`), 11 domain feature modules (`src/features`), hooks (`src/hooks`), library helpers (`src/lib`), MSW mocks (`src/mocks`), test factories (`src/testing`), and stateless utilities (`src/utils`).
 
 ## Roadmap
 

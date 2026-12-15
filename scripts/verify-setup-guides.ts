@@ -192,6 +192,53 @@ function extractReadmeProjectStructurePaths(readmeContent: string): string[] {
   return paths;
 }
 
+function parseBackupDomainTables(backupPersistenceContent: string): string[] {
+  const arrMatch = backupPersistenceContent.match(
+    /export\s+const\s+BACKUP_DOMAIN_TABLES\s*(?::[^=]*)?=\s*\[([\s\S]*?)\]\s*(?:as\s+const)?\s*;/
+  );
+  if (!arrMatch) {
+    return [];
+  }
+  const tables: string[] = [];
+  const strRegex = /['"]([A-Za-z_][A-Za-z0-9_]*)['"]/g;
+  let match: RegExpExecArray | null;
+  while ((match = strRegex.exec(arrMatch[1])) !== null) {
+    tables.push(match[1]);
+  }
+  return tables;
+}
+
+function countPrismaModels(prismaSchemaContent: string): number {
+  return (prismaSchemaContent.match(/^\s*model\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/gm) ?? []).length;
+}
+
+function discoverFeatureBarrelModules(repoRoot: string): string[] {
+  const featuresDir = path.join(repoRoot, 'src', 'features');
+  if (!fs.existsSync(featuresDir)) {
+    return [];
+  }
+  return fs
+    .readdirSync(featuresDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() && fs.existsSync(path.join(featuresDir, entry.name, 'index.ts'))
+    )
+    .map((entry) => entry.name)
+    .sort();
+}
+
+function parseMajorVersion(versionSpecifier: string | undefined): number | null {
+  if (!versionSpecifier) {
+    return null;
+  }
+  const normalized = versionSpecifier.trim().replace(/^(?:\^|~|>=|<=|>|<|=|\s)+/, '');
+  const majorMatch = normalized.match(/^(\d+)\b/);
+  if (!majorMatch) {
+    return null;
+  }
+  return Number.parseInt(majorMatch[1], 10);
+}
+
 function parseIssueTemplateFrontmatterName(content: string): string | null {
   const match =
     content.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m) ??
@@ -639,6 +686,9 @@ export function verifySetupGuides(
     'DEPLOYMENT.md',
     'docs-portal/.vitepress/config.mts',
     'docs-portal/index.md',
+    'prisma/schema.prisma',
+    'src/lib/backupPersistence.ts',
+    'docs/assets/architecture.svg',
     'src/lib/basePath.ts',
     'src/components/demo/DemoToolbar.tsx',
     'src/app/project-info/ProjectInfoClient.tsx',
@@ -730,6 +780,15 @@ export function verifySetupGuides(
     'utf8'
   );
   const portalIndexRaw = fs.readFileSync(path.join(repoRoot, 'docs-portal/index.md'), 'utf8');
+  const prismaSchemaRaw = fs.readFileSync(path.join(repoRoot, 'prisma/schema.prisma'), 'utf8');
+  const backupPersistenceRaw = fs.readFileSync(
+    path.join(repoRoot, 'src/lib/backupPersistence.ts'),
+    'utf8'
+  );
+  const architectureSvgRaw = fs.readFileSync(
+    path.join(repoRoot, 'docs/assets/architecture.svg'),
+    'utf8'
+  );
   const basePathRaw = fs.readFileSync(path.join(repoRoot, 'src/lib/basePath.ts'), 'utf8');
   const demoToolbarRaw = fs.readFileSync(
     path.join(repoRoot, 'src/components/demo/DemoToolbar.tsx'),
@@ -1524,6 +1583,35 @@ export function verifySetupGuides(
   }
 
   // 3. README.md overview & docs/developer-setup.md canonical setup contract checks
+  const backupDomainTables = parseBackupDomainTables(backupPersistenceRaw);
+  const backupModelCount = backupDomainTables.length;
+  const prismaModelCount = countPrismaModels(prismaSchemaRaw);
+  const multisiteSharedTableCount = prismaModelCount - 1;
+  const featureBarrelModules = discoverFeatureBarrelModules(repoRoot);
+  const featureModuleCount = featureBarrelModules.length;
+  const storybookMajor = parseMajorVersion(pkg.devDependencies?.storybook);
+
+  if (backupModelCount === 0) {
+    errors.push(
+      'src/lib/backupPersistence.ts: Unable to derive BACKUP_DOMAIN_TABLES entries for README/SVG verification'
+    );
+  }
+  if (prismaModelCount <= 1) {
+    errors.push(
+      'prisma/schema.prisma: Unable to derive Prisma model count for README multisite shared-table verification'
+    );
+  }
+  if (featureModuleCount === 0) {
+    errors.push(
+      'src/features/: Unable to discover feature barrels (src/features/*/index.ts) for README/SVG verification'
+    );
+  }
+  if (storybookMajor === null) {
+    errors.push(
+      'package.json: Unable to derive Storybook major version from devDependencies.storybook'
+    );
+  }
+
   if (/UNDER\s+MAINTAIN(?:AN|EN)CE/i.test(readmeRaw)) {
     errors.push('README.md: Must not contain outdated maintenance banner');
   }
@@ -1533,10 +1621,81 @@ export function verifySetupGuides(
     'seating charts',
     'moderation',
     'broadcasts',
-    '15-model full-site backups',
+    ...(backupModelCount > 0 ? [`${backupModelCount}-model full-site backups`] : []),
   ]) {
     if (!new RegExp(capability.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i').test(readmeRaw)) {
       errors.push(`README.md: Must list shipped capability "${capability}"`);
+    }
+  }
+  if (backupModelCount > 0) {
+    const expectedBackupTableSummary = `${backupModelCount}-model JSON/ZIP backups`;
+    if (!readmeRaw.includes(expectedBackupTableSummary)) {
+      errors.push(
+        `README.md: Must cite "${expectedBackupTableSummary}" matching BACKUP_DOMAIN_TABLES (${backupModelCount}) in src/lib/backupPersistence.ts`
+      );
+    }
+    const expectedBackupEntitiesSummary = `all ${backupModelCount} domain Prisma entities`;
+    if (!readmeRaw.includes(expectedBackupEntitiesSummary)) {
+      errors.push(
+        `README.md: Must cite "${expectedBackupEntitiesSummary}" matching BACKUP_DOMAIN_TABLES (${backupModelCount}) in src/lib/backupPersistence.ts`
+      );
+    }
+    const expectedSvgModelsLabel = `${backupModelCount} domain models, AuthLockout,`;
+    if (!architectureSvgRaw.includes(expectedSvgModelsLabel)) {
+      errors.push(
+        `docs/assets/architecture.svg: Must label "${expectedSvgModelsLabel}" matching BACKUP_DOMAIN_TABLES (${backupModelCount}) in src/lib/backupPersistence.ts`
+      );
+    }
+  }
+  if (prismaModelCount > 1) {
+    const expectedSharedTablesText = `the remaining ${multisiteSharedTableCount} tables`;
+    if (!readmeRaw.includes(expectedSharedTablesText)) {
+      errors.push(
+        `README.md: Must cite "${expectedSharedTablesText}" matching prisma/schema.prisma models minus AppConfig (${prismaModelCount} - 1)`
+      );
+    }
+  }
+  if (featureModuleCount > 0) {
+    const formattedFeatureList = featureBarrelModules.map((mod) => `\`${mod}\``).join(', ');
+    const expectedAltFeatureCount = `${featureModuleCount} Feature Modules`;
+    if (!readmeRaw.includes(expectedAltFeatureCount)) {
+      errors.push(
+        `README.md: Architecture image alt text must cite "${expectedAltFeatureCount}" matching src/features/*/index.ts`
+      );
+    }
+    const expectedArchitectureBarrels = `${featureModuleCount} feature barrels under \`src/features/\` (${formattedFeatureList})`;
+    if (!readmeRaw.includes(expectedArchitectureBarrels)) {
+      errors.push(
+        `README.md: Architecture section must list "${expectedArchitectureBarrels}" matching live src/features/*/index.ts barrels`
+      );
+    }
+    const expectedProjectStructureModules = `${featureModuleCount} domain feature modules (\`src/features\`)`;
+    if (!readmeRaw.includes(expectedProjectStructureModules)) {
+      errors.push(
+        `README.md: Project Structure must cite "${expectedProjectStructureModules}" matching live src/features/*/index.ts barrels`
+      );
+    }
+    const expectedSvgFeatureTitle = `${featureModuleCount} Domain Feature Modules (src/features/*)`;
+    if (!architectureSvgRaw.includes(expectedSvgFeatureTitle)) {
+      errors.push(
+        `docs/assets/architecture.svg: Must label "${expectedSvgFeatureTitle}" matching live src/features/*/index.ts barrels`
+      );
+    }
+    for (const featureModule of featureBarrelModules) {
+      const escapedModule = featureModule.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (!new RegExp(`<text\\b[^>]*>\\s*${escapedModule}\\s*</text>`).test(architectureSvgRaw)) {
+        errors.push(
+          `docs/assets/architecture.svg: Missing feature module pill label "${featureModule}" from src/features/${featureModule}/index.ts`
+        );
+      }
+    }
+  }
+  if (storybookMajor !== null) {
+    const expectedStorybookLabel = `Storybook ${storybookMajor}`;
+    if (!readmeRaw.includes(expectedStorybookLabel)) {
+      errors.push(
+        `README.md: Must cite "${expectedStorybookLabel}" matching package.json devDependencies.storybook`
+      );
     }
   }
   for (const requiredLink of ['docs/developer-setup.md', 'DEPLOYMENT.md']) {
