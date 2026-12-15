@@ -1730,6 +1730,74 @@ describe('check-docker-build', () => {
     );
   });
 
+  it('allows the parameterized first-party GHCR image and !reset build clear in docker-compose.ghcr.yml while rejecting unpinned third-party images and forbidden builds', () => {
+    fs.writeFileSync(
+      path.join(tempDir, 'docker-compose.yml'),
+      [
+        'services:',
+        '  db:',
+        `    image: postgres:15-alpine@${POSTGRES_DIGEST}`,
+        '  migration:',
+        '    image: wedding-website:latest',
+        '    pull_policy: never',
+        '  app:',
+        '    image: wedding-website:latest',
+        '    init: true',
+        '    stop_grace_period: 15s',
+        '    build:',
+        '      context: .',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(tempDir, 'docker-compose.ghcr.yml'),
+      [
+        'services:',
+        '  migration:',
+        '    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}',
+        '    pull_policy: always',
+        '  app:',
+        '    build: !reset null',
+        '    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}',
+        '    pull_policy: always',
+        '',
+      ].join('\n')
+    );
+
+    expect(checkDockerBuild(tempDir).violations).toEqual([]);
+
+    fs.writeFileSync(
+      path.join(tempDir, 'docker-compose.ghcr.yml'),
+      [
+        'services:',
+        '  migration:',
+        '    build:',
+        '      context: .',
+        '    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}',
+        '    pull_policy: always',
+        '  sidecar:',
+        '    image: alpine:latest',
+        '    pull_policy: always',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkDockerBuild(tempDir);
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: 'docker-compose.ghcr.yml',
+          imageRef: 'migration.build',
+        }),
+        expect.objectContaining({
+          filePath: 'docker-compose.ghcr.yml',
+          imageRef: 'alpine:latest',
+        }),
+      ])
+    );
+  });
+
   it('accepts Dependabot postgres digest updates in docker-compose.yml alone when ci.yml shares verify.outputs.db_image', () => {
     const bumpedDigest = 'sha256:9999999999999999999999999999999999999999999999999999999999999999';
     const liveCiYml = fs.readFileSync(

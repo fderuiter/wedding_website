@@ -883,6 +883,18 @@ function collectComposeLocalBuildImages(composePath: string): Set<string> {
   return localImages;
 }
 
+const COMPOSE_YAML_CUSTOM_TAGS = [
+  {
+    tag: '!reset',
+    resolve: () => null,
+  },
+];
+
+const ALLOWED_GHCR_OVERLAY_IMAGE_REF =
+  'ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}';
+
+const ALLOWED_GHCR_OVERLAY_SERVICES = new Set(['migration', 'app']);
+
 function checkDockerComposeFile(
   composePath: string,
   baseDir: string,
@@ -894,7 +906,12 @@ function checkDockerComposeFile(
   const content = fs.readFileSync(composePath, 'utf8');
   const lines = content.split(/\r?\n/);
   const lineCounter = new LineCounter();
-  const doc = parseDocument(content, { version: '1.2', strict: true, lineCounter });
+  const doc = parseDocument(content, {
+    version: '1.2',
+    strict: true,
+    lineCounter,
+    customTags: COMPOSE_YAML_CUSTOM_TAGS,
+  });
 
   recordYamlDiagnostics(doc, relPath, lines, violations);
 
@@ -911,7 +928,11 @@ function checkDockerComposeFile(
     }
   });
 
-  if (relPath === 'docker-compose.yml' || relPath === 'docker-compose.rollout.yml') {
+  if (
+    relPath === 'docker-compose.yml' ||
+    relPath === 'docker-compose.rollout.yml' ||
+    relPath === 'docker-compose.ghcr.yml'
+  ) {
     lines.forEach((rawLine, idx) => {
       const trimmed = rawLine.trim();
       if (!trimmed || trimmed.startsWith('#')) {
@@ -1077,12 +1098,23 @@ function checkDockerComposeFile(
 
     const imageNode = svcMap.get('image', true);
     if (isScalar(imageNode) && typeof imageNode.value === 'string') {
+      const serviceName = isScalar(svcPair.key) ? String(svcPair.key.value ?? '').trim() : '';
       const pullPolicyNode = svcMap.get('pull_policy', true);
-      const hasNeverPullPolicy =
-        isScalar(pullPolicyNode) &&
-        typeof pullPolicyNode.value === 'string' &&
-        pullPolicyNode.value.trim() === 'never';
+      const pullPolicyVal =
+        isScalar(pullPolicyNode) && typeof pullPolicyNode.value === 'string'
+          ? pullPolicyNode.value.trim()
+          : '';
+      const hasNeverPullPolicy = pullPolicyVal === 'never';
       if (hasNeverPullPolicy && localBuildImages.has(imageNode.value.trim())) {
+        continue;
+      }
+
+      if (
+        relPath === 'docker-compose.ghcr.yml' &&
+        ALLOWED_GHCR_OVERLAY_SERVICES.has(serviceName) &&
+        imageNode.value.trim() === ALLOWED_GHCR_OVERLAY_IMAGE_REF &&
+        pullPolicyVal === 'always'
+      ) {
         continue;
       }
 
@@ -2082,6 +2114,17 @@ export function checkDockerBuild(
   if (fs.existsSync(rolloutComposePath)) {
     checkDockerComposeFile(
       rolloutComposePath,
+      rootDir,
+      violations,
+      pinnedOccurrences,
+      sharedLocalBuildImages
+    );
+  }
+
+  const ghcrComposePath = path.join(rootDir, 'docker-compose.ghcr.yml');
+  if (fs.existsSync(ghcrComposePath)) {
+    checkDockerComposeFile(
+      ghcrComposePath,
       rootDir,
       violations,
       pinnedOccurrences,

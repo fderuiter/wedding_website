@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "Wedding Website & Custom Registry API",
-    "version": "0.1.0",
+    "version": "2.1.0",
     "description": "OpenAPI 3.0.3 contract for the self-hostable Wedding Website & Custom Registry platform."
   },
   "servers": [

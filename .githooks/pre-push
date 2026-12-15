@@ -54,6 +54,7 @@ const checks = [
     args: ['--', '--skip-generate'],
   },
   { name: 'Migration compatibility check', script: 'lint:migrations' },
+  { name: 'Release version parity check', script: 'check:version-parity' },
   { name: 'Documentation synchronization check', script: 'check:doc-sync' },
 ];
 
