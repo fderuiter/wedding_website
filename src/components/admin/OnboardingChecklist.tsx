@@ -11,21 +11,15 @@ import {
   ADMIN_ONBOARDING_MILESTONES_QUERY_KEY,
   subscribeToAdminCacheSync,
 } from '@/lib/adminCacheSync';
+import type { OnboardingMilestone } from '@/lib/onboardingMilestones';
+
+export type { OnboardingMilestone };
 
 export const ONBOARDING_CHECKLIST_COLLAPSED_KEY = 'admin_onboarding_checklist_collapsed';
 
 const emptySubscribe = () => () => {};
 const getHydratedClientSnapshot = () => true;
 const getHydratedServerSnapshot = () => false;
-
-export interface OnboardingMilestone {
-  id: string;
-  title: string;
-  description: string;
-  completed: boolean;
-  href: string;
-  actionLabel: string;
-}
 
 interface OnboardingChecklistProps {
   refreshTrigger?: number;
