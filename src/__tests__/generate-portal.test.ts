@@ -111,7 +111,7 @@ describe('Portal Documentation Generator & Development Section', () => {
           title: 'Testing Strategy',
         },
         {
-          src: '.github/CONTRIBUTING.md',
+          src: 'CONTRIBUTING.md',
           dest: 'development/contributing.md',
           category: 'Development',
           title: 'Contribution Guidelines',
@@ -233,7 +233,7 @@ describe('Portal Documentation Generator & Development Section', () => {
 
     const contributingContent = fs.readFileSync(stagedContributing, 'utf8');
     expect(contributingContent).toMatch(
-      /^---\ntitle: Contribution Guidelines\n---\n<!-- AUTO-GENERATED FILE: Staged from \.github\/CONTRIBUTING\.md by scripts\/generate-portal\.ts\./
+      /^---\ntitle: Contribution Guidelines\n---\n<!-- AUTO-GENERATED FILE: Staged from CONTRIBUTING\.md by scripts\/generate-portal\.ts\./
     );
     expect(contributingContent).toContain('[AGENTS.md](/development/agents)');
     expect(contributingContent).toContain('[README.md](/development/readme#setup-installation)');

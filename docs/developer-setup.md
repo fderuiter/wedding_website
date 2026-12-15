@@ -181,6 +181,6 @@ npm run preview:export
 Before opening a pull request, run the shared quality workflow (`npm run check:static` for fast static checks or `npm run quality` for the full pre-push suite). Rather than duplicating test, linting, and agent rules here, refer to each authoritative guide:
 
 - **[Testing Strategy](../.github/TESTING.md)**: Fast cached local Jest unit/integration tests (`npm test`), coverage threshold verification (`npm run test:cov`), `wedding_test` pretest database isolation, Playwright E2E (`npm run test:e2e`), WCAG 2.2 AA accessibility audits (`npm run test:a11y`), and standalone/container smoke tests.
-- **[Contribution Guidelines](../.github/CONTRIBUTING.md)**: Feature module scaffolding (`npm run scaffold`), ESLint/Knip rules, `.githooks/pre-commit` workflow, and documentation synchronization (`npm run check:doc-sync`).
+- **[Contribution Guidelines](../CONTRIBUTING.md)**: Feature module scaffolding (`npm run scaffold`), ESLint/Knip rules, `.githooks/pre-commit` workflow, and documentation synchronization (`npm run check:doc-sync`).
 - **[Agent & Architecture Guidelines](../AGENTS.md)**: Module boundaries, the five-file TypeScript configuration split (`npm run typecheck`), and non-interactive verification workflows.
 - **[Application Runtime Contract](./runtime-contract.md)** & **[Deployment Strategy](../DEPLOYMENT.md)**: Canonical environment variable matrix, persisted `prisma/schema.prisma` entities, and cloud hosting recipes.

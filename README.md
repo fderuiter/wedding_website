@@ -292,7 +292,7 @@ Deep-dive specifications:
 
 ## Contributing & Security
 
-- **Contributing:** Read [CONTRIBUTING.md](./CONTRIBUTING.md) for a quick contributor guide, or [.github/CONTRIBUTING.md](./.github/CONTRIBUTING.md) for full Git hook, scaffolding (`npm run scaffold`), and code style rules.
+- **Contributing:** Read [CONTRIBUTING.md](./CONTRIBUTING.md) for quick setup, Git hook, scaffolding (`npm run scaffold`), and code style rules.
 - **Code of Conduct:** Review [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community expectations and enforcement guidelines.
 - **Security:** Review [SECURITY.md](./SECURITY.md) and [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) for security controls and responsible vulnerability disclosure instructions.
 

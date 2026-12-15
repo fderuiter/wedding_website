@@ -118,7 +118,7 @@ export const staticSteps: Step[] = [
     script: 'check:setup-guides',
     command: 'npm run check:setup-guides',
     remediation:
-      'Setup, contributor, or testing guide contract drift detected.\nRun "npm run check:setup-guides" locally and reconcile ".env.example", "README.md", "docs/developer-setup.md", ".github/CONTRIBUTING.md", ".github/TESTING.md", and "AGENTS.md" with live repository configurations.',
+      'Setup, contributor, or testing guide contract drift detected.\nRun "npm run check:setup-guides" locally and reconcile ".env.example", "README.md", "docs/developer-setup.md", "CONTRIBUTING.md", ".github/TESTING.md", and "AGENTS.md" with live repository configurations.',
   },
   {
     name: 'Check Personal/Template Identifier Isolation',

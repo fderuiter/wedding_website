@@ -56,7 +56,7 @@ Automated issue creation inside CI workflows is intentionally avoided so maintai
 Each starter issue should include:
 - A clear problem statement and target file(s)
 - Concrete acceptance criteria and local verification commands
-- A link to [`.github/CONTRIBUTING.md`](../.github/CONTRIBUTING.md)
+- A link to [`CONTRIBUTING.md`](../CONTRIBUTING.md)
 
 Example repeatable commands:
 
@@ -76,7 +76,7 @@ Add concise, copy-pasteable Caddy and Traefik reverse-proxy configuration snippe
 - [ ] Note `ALLOWED_HOSTS` alignment for custom domains.
 - [ ] Pass `npm run check:links`, `npm run check:runbooks`, and `python3 scripts/check-doc-prose.py`.
 
-See [`.github/CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/.github/CONTRIBUTING.md) to get started.
+See [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started.
 EOF
 )"
 
@@ -93,7 +93,7 @@ Surface a subtle, accessible keyboard hint (e.g., `Esc` to close) in the registr
 - [ ] Confirm light and dark theme contrast meets WCAG 2.2 AA.
 - [ ] Pass `npm test`, `npm run lint`, and `npm run typecheck`.
 
-See [`.github/CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/.github/CONTRIBUTING.md) to get started.
+See [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started.
 EOF
 )"
 
@@ -109,7 +109,7 @@ Document common `/api/live` and `/api/health` failure modes (database unreachabl
 - [ ] Add a concise troubleshooting table referencing `npm run preflight:env`.
 - [ ] Pass `npm run check:links` and `npm run check:runbooks`.
 
-See [`.github/CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/.github/CONTRIBUTING.md) to get started.
+See [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started.
 EOF
 )"
 
@@ -126,7 +126,7 @@ Add a focused dietary summary CSV export option in the Admin RSVP panel so coupl
 - [ ] Add unit tests covering special characters and empty dietary notes.
 - [ ] Pass `npm test`, `npm run typecheck`, `npm run lint`, and `npm run lint:unused`.
 
-See [`.github/CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/.github/CONTRIBUTING.md) to get started.
+See [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started.
 EOF
 )"
 ```

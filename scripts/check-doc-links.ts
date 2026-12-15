@@ -53,7 +53,7 @@ export const ARCHITECTURAL_DOCS: DocMapping[] = [
     title: 'Testing Strategy',
   },
   {
-    src: '.github/CONTRIBUTING.md',
+    src: 'CONTRIBUTING.md',
     dest: 'development/contributing.md',
     category: 'Development',
     title: 'Contribution Guidelines',
