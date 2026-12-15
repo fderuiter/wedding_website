@@ -13,12 +13,12 @@
     "runtime": {
       "name": "node",
       "version": ">=22.22.1 <23.0.0",
-      "onFail": "error"
+      "onFail": "warn"
     },
     "packageManager": {
       "name": "npm",
       "version": "^10.9.0",
-      "onFail": "error"
+      "onFail": "warn"
     }
   },
   "sideEffects": [
@@ -269,7 +269,7 @@
     "{prisma/schema.prisma,src/lib/readinessManifest.ts}": "npm run check:prisma -- --skip-generate",
     "{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}": "npm run check:standalone -- --static-only",
     "{*.md,**/*.md,docs-portal/.vitepress/config.mts}": "npm run check:links",
-    "{.nvmrc,.npmrc}": "npm run check:setup-guides",
+    "{.nvmrc,.node-version,.npmrc}": "npm run check:setup-guides",
     "next.config.ts": "npm run check:runbooks"
   }
 }

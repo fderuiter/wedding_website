@@ -1621,8 +1621,9 @@ export function checkDockerBuild(
   }
   const pinnedOccurrences = new Map<string, PinnedImageOccurrence[]>();
 
-  // 0. Check .nvmrc and package.json Node.js major version parity
+  // 0. Check .nvmrc, .node-version, .npmrc, and package.json Node.js major version parity
   let expectedNodeMajor: string | null = null;
+  let nvmrcRaw: string | null = null;
   const nvmrcPath = path.join(rootDir, '.nvmrc');
   if (!fs.existsSync(nvmrcPath)) {
     violations.push({
@@ -1633,7 +1634,8 @@ export function checkDockerBuild(
       reason: '.nvmrc is missing from repository root.',
     });
   } else {
-    const nvmrcContent = fs.readFileSync(nvmrcPath, 'utf8').trim();
+    nvmrcRaw = fs.readFileSync(nvmrcPath, 'utf8');
+    const nvmrcContent = nvmrcRaw.trim();
     expectedNodeMajor = parseLeadingMajorVersion(nvmrcContent);
     if (!expectedNodeMajor) {
       violations.push({
@@ -1642,6 +1644,50 @@ export function checkDockerBuild(
         lineContent: nvmrcContent,
         imageRef: '.nvmrc',
         reason: `.nvmrc ("${nvmrcContent}") must declare a valid Node.js major version (e.g. "22").`,
+      });
+    }
+  }
+
+  const nodeVersionPath = path.join(rootDir, '.node-version');
+  if (!fs.existsSync(nodeVersionPath)) {
+    violations.push({
+      filePath: '.node-version',
+      lineNumber: 1,
+      lineContent: '',
+      imageRef: '.node-version',
+      reason: '.node-version is missing from repository root.',
+    });
+  } else if (nvmrcRaw !== null) {
+    const nodeVersionRaw = fs.readFileSync(nodeVersionPath, 'utf8');
+    if (nodeVersionRaw !== nvmrcRaw) {
+      violations.push({
+        filePath: '.node-version',
+        lineNumber: 1,
+        lineContent: nodeVersionRaw.trim(),
+        imageRef: '.node-version',
+        reason: `.node-version ("${nodeVersionRaw.trim()}") must match .nvmrc ("${nvmrcRaw.trim()}") byte for byte.`,
+      });
+    }
+  }
+
+  const npmrcPath = path.join(rootDir, '.npmrc');
+  if (!fs.existsSync(npmrcPath)) {
+    violations.push({
+      filePath: '.npmrc',
+      lineNumber: 1,
+      lineContent: '',
+      imageRef: '.npmrc',
+      reason: '.npmrc is missing from repository root.',
+    });
+  } else {
+    const npmrcRaw = fs.readFileSync(npmrcPath, 'utf8');
+    if (!/^engine-strict\s*=\s*false\s*$/m.test(npmrcRaw)) {
+      violations.push({
+        filePath: '.npmrc',
+        lineNumber: 1,
+        lineContent: npmrcRaw.trim(),
+        imageRef: '.npmrc',
+        reason: '.npmrc must set "engine-strict=false" at the repository root.',
       });
     }
   }
@@ -1704,7 +1750,7 @@ export function checkDockerBuild(
         pkg.devEngines?.runtime?.name !== 'node' ||
         !runtimeNodeVersion ||
         runtimeNodeMajor !== (expectedNodeMajor ?? pkgNodeMajor) ||
-        pkg.devEngines?.runtime?.onFail !== 'error'
+        pkg.devEngines?.runtime?.onFail !== 'warn'
       ) {
         violations.push({
           filePath: 'package.json',
@@ -1712,13 +1758,13 @@ export function checkDockerBuild(
           lineContent: '',
           imageRef: 'devEngines.runtime',
           reason:
-            'package.json devEngines.runtime must enforce name "node", Node major matching engines.node/.nvmrc, and onFail "error".',
+            'package.json devEngines.runtime must declare name "node", Node major matching engines.node/.nvmrc, and onFail "warn".',
         });
       }
       if (
         pkg.devEngines?.packageManager?.name !== 'npm' ||
         pkg.devEngines?.packageManager?.version !== enginesNpm ||
-        pkg.devEngines?.packageManager?.onFail !== 'error'
+        pkg.devEngines?.packageManager?.onFail !== 'warn'
       ) {
         violations.push({
           filePath: 'package.json',
@@ -1726,7 +1772,7 @@ export function checkDockerBuild(
           lineContent: '',
           imageRef: 'devEngines.packageManager',
           reason:
-            'package.json devEngines.packageManager must enforce name "npm", version matching engines.npm, and onFail "error".',
+            'package.json devEngines.packageManager must declare name "npm", version matching engines.npm, and onFail "warn".',
         });
       }
       const typesNodeVersion = pkg.devDependencies?.['@types/node'];

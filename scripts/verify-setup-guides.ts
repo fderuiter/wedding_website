@@ -428,6 +428,7 @@ type SetupPackageJson = {
 
 function validateNodeNpmToolchainParity(
   nvmrcRaw: string,
+  nodeVersionRaw: string,
   npmrcRaw: string,
   pkg: SetupPackageJson,
   errors: string[],
@@ -444,8 +445,13 @@ function validateNodeNpmToolchainParity(
   if (!nvmrcMajorMatch || expectedNodeMajor !== '22') {
     errors.push(`.nvmrc: Must pin Node.js 22 LTS major ("22"), found "${nvmrcTrimmed}"`);
   }
-  if (!/^engine-strict\s*=\s*true\s*$/m.test(npmrcRaw)) {
-    errors.push('.npmrc: Must set "engine-strict=true" at the repository root');
+  if (nodeVersionRaw !== nvmrcRaw) {
+    errors.push(
+      `.node-version: Must match .nvmrc byte for byte (expected "${nvmrcTrimmed}", found "${nodeVersionRaw.trim()}")`
+    );
+  }
+  if (!/^engine-strict\s*=\s*false\s*$/m.test(npmrcRaw)) {
+    errors.push('.npmrc: Must set "engine-strict=false" at the repository root');
   }
   const parseMajorFromRange = (range?: string): string | null => {
     if (!range) return null;
@@ -465,20 +471,20 @@ function validateNodeNpmToolchainParity(
   if (
     pkg.devEngines?.runtime?.name !== 'node' ||
     parseMajorFromRange(pkg.devEngines?.runtime?.version) !== expectedNodeMajor ||
-    pkg.devEngines?.runtime?.onFail !== 'error'
+    pkg.devEngines?.runtime?.onFail !== 'warn'
   ) {
     errors.push(
-      `package.json: "devEngines.runtime" must enforce Node.js ${expectedNodeMajor} with onFail: "error"`
+      `package.json: "devEngines.runtime" must target Node.js ${expectedNodeMajor} with onFail: "warn"`
     );
   }
   if (
     pkg.devEngines?.packageManager?.name !== 'npm' ||
     parseMajorFromRange(pkg.devEngines?.packageManager?.version) !== '10' ||
     !pkg.devEngines?.packageManager?.version?.includes('10.9') ||
-    pkg.devEngines?.packageManager?.onFail !== 'error'
+    pkg.devEngines?.packageManager?.onFail !== 'warn'
   ) {
     errors.push(
-      'package.json: "devEngines.packageManager" must enforce npm ^10.9.0 with onFail: "error"'
+      'package.json: "devEngines.packageManager" must target npm ^10.9.0 with onFail: "warn"'
     );
   }
   if (parseMajorFromRange(pkg.devDependencies?.['@types/node']) !== expectedNodeMajor) {
@@ -498,8 +504,19 @@ function validateNodeNpmToolchainParity(
     if (!docText.includes('.nvmrc')) {
       errors.push(`${docLabel}: Must reference ".nvmrc" for Node.js ${expectedNodeMajor} LTS alignment`);
     }
+    if (!docText.includes('.node-version')) {
+      errors.push(
+        `${docLabel}: Must reference ".node-version" for non-nvm Node.js ${expectedNodeMajor} LTS alignment`
+      );
+    }
     if (!docText.includes('10.9')) {
       errors.push(`${docLabel}: Must reference "npm@10.9.x" matching package.json devEngines`);
+    }
+    if (
+      !/\bcorepack[ \t]+enable[ \t]+npm\b/.test(docText) ||
+      /\bcorepack[ \t]+enable\b(?![ \t]+npm\b)/.test(docText)
+    ) {
+      errors.push(`${docLabel}: Must prescribe "corepack enable npm" rather than bare "corepack enable"`);
     }
     if (!/\bnpm\s+ci\b/.test(docText)) {
       errors.push(`${docLabel}: Must prescribe deterministic "npm ci" dependency installation`);
@@ -534,7 +551,7 @@ function validateNodeNpmToolchainParity(
 
 function verifyScopedToolchainGuides(repoRoot: string): string[] {
   const errors: string[] = [];
-  for (const relPath of ['.nvmrc', '.npmrc', 'package.json']) {
+  for (const relPath of ['.nvmrc', '.node-version', '.npmrc', 'package.json']) {
     const absPath = path.join(repoRoot, relPath);
     if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) {
       errors.push(`Required repository file not found: ${relPath}`);
@@ -545,6 +562,7 @@ function verifyScopedToolchainGuides(repoRoot: string): string[] {
   }
 
   const nvmrcRaw = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8');
+  const nodeVersionRaw = fs.readFileSync(path.join(repoRoot, '.node-version'), 'utf8');
   const npmrcRaw = fs.readFileSync(path.join(repoRoot, '.npmrc'), 'utf8');
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')) as SetupPackageJson;
   const readOptional = (relPath: string): string | undefined => {
@@ -554,7 +572,7 @@ function verifyScopedToolchainGuides(repoRoot: string): string[] {
       : undefined;
   };
 
-  validateNodeNpmToolchainParity(nvmrcRaw, npmrcRaw, pkg, errors, {
+  validateNodeNpmToolchainParity(nvmrcRaw, nodeVersionRaw, npmrcRaw, pkg, errors, {
     readmeRaw: readOptional('README.md'),
     devSetupRaw: readOptional('docs/developer-setup.md'),
     agentsRaw: readOptional('AGENTS.md'),
@@ -572,7 +590,7 @@ export function verifySetupGuides(
     const relTargets = targetFiles.map((raw) =>
       path.relative(repoRoot, path.resolve(repoRoot, raw)).replace(/\\/g, '/')
     );
-    if (relTargets.every((rel) => rel === '.nvmrc' || rel === '.npmrc')) {
+    if (relTargets.every((rel) => rel === '.nvmrc' || rel === '.node-version' || rel === '.npmrc')) {
       return verifyScopedToolchainGuides(repoRoot);
     }
   }
@@ -581,6 +599,7 @@ export function verifySetupGuides(
 
   const requiredFiles = [
     '.nvmrc',
+    '.node-version',
     '.npmrc',
     '.env.example',
     '.env.ci',
@@ -633,6 +652,7 @@ export function verifySetupGuides(
   }
 
   const nvmrcRaw = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8');
+  const nodeVersionRaw = fs.readFileSync(path.join(repoRoot, '.node-version'), 'utf8');
   const npmrcRaw = fs.readFileSync(path.join(repoRoot, '.npmrc'), 'utf8');
   const envExampleRaw = fs.readFileSync(path.join(repoRoot, '.env.example'), 'utf8');
   const envCiRaw = fs.readFileSync(path.join(repoRoot, '.env.ci'), 'utf8');
@@ -908,8 +928,8 @@ export function verifySetupGuides(
     'lint-staged'?: Record<string, string>;
   };
 
-  // Validate Node.js 22 LTS & npm@10.9.x toolchain parity across .nvmrc, .npmrc, package.json, pretest.mjs, and setup/versioning docs
-  validateNodeNpmToolchainParity(nvmrcRaw, npmrcRaw, pkg, errors, {
+  // Validate Node.js 22 LTS & npm@10.9.x toolchain parity across .nvmrc, .node-version, .npmrc, package.json, pretest.mjs, and setup/versioning docs
+  validateNodeNpmToolchainParity(nvmrcRaw, nodeVersionRaw, npmrcRaw, pkg, errors, {
     readmeRaw,
     devSetupRaw,
     agentsRaw,
@@ -1218,12 +1238,13 @@ export function verifySetupGuides(
   const hasToolchainGuidesRouting = Object.entries(lintStagedConfig).some(
     ([pattern, cmd]) =>
       pattern.includes('.nvmrc') &&
+      pattern.includes('.node-version') &&
       pattern.includes('.npmrc') &&
       cmd.includes('check:setup-guides')
   );
   if (!hasToolchainGuidesRouting) {
     errors.push(
-      'package.json: "lint-staged" must route "{.nvmrc,.npmrc}" to "check:setup-guides"'
+      'package.json: "lint-staged" must route "{.nvmrc,.node-version,.npmrc}" to "check:setup-guides"'
     );
   }
   const hasNextConfigRunbooksRouting = Object.entries(lintStagedConfig).some(

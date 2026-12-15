@@ -1115,6 +1115,8 @@ export function verifyDeploymentRunbooks(
 
   const requiredFiles = [
     '.nvmrc',
+    '.node-version',
+    '.npmrc',
     'package.json',
     'prisma.config.ts',
     'prisma/schema.prisma',
@@ -1932,12 +1934,23 @@ export function verifyDeploymentRunbooks(
     errors.push('docs/deployment/docker-vps.md: Must document `uploads_data` volume mounted at `/app/public/uploads`');
   }
 
-  // Verify Node.js 22 LTS toolchain parity across .nvmrc, Dockerfile, package.json, runtime/deployment docs, workflows, and Dependabot
-  const nvmrcRaw = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim();
+  // Verify Node.js 22 LTS toolchain parity across .nvmrc, .node-version, .npmrc, Dockerfile, package.json, runtime/deployment docs, workflows, and Dependabot
+  const nvmrcFileRaw = fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8');
+  const nvmrcRaw = nvmrcFileRaw.trim();
   const nvmrcMajorMatch = nvmrcRaw.match(/^v?(\d+)(?:\.\d+\.\d+)?$/);
   const expectedNodeMajor = nvmrcMajorMatch ? nvmrcMajorMatch[1] : '22';
   if (!nvmrcMajorMatch || expectedNodeMajor !== '22') {
     errors.push(`.nvmrc: Must pin Node.js 22 LTS major ("22"), found "${nvmrcRaw}"`);
+  }
+  const nodeVersionFileRaw = fs.readFileSync(path.join(repoRoot, '.node-version'), 'utf8');
+  if (nodeVersionFileRaw !== nvmrcFileRaw) {
+    errors.push(
+      `.node-version: Must match .nvmrc byte for byte (expected "${nvmrcRaw}", found "${nodeVersionFileRaw.trim()}")`
+    );
+  }
+  const npmrcFileRaw = fs.readFileSync(path.join(repoRoot, '.npmrc'), 'utf8');
+  if (!/^engine-strict\s*=\s*false\s*$/m.test(npmrcFileRaw)) {
+    errors.push('.npmrc: Must set `engine-strict=false` at the repository root');
   }
 
   const expectedDockerBaseRegex = new RegExp(
@@ -1971,10 +1984,10 @@ export function verifyDeploymentRunbooks(
   if (
     packageJson.devEngines?.runtime?.name !== 'node' ||
     extractSemverMajor(packageJson.devEngines?.runtime?.version) !== expectedNodeMajor ||
-    packageJson.devEngines?.runtime?.onFail !== 'error'
+    packageJson.devEngines?.runtime?.onFail !== 'warn'
   ) {
     errors.push(
-      `package.json: \`devEngines.runtime\` must enforce Node.js ${expectedNodeMajor} with \`onFail: "error"\` matching .nvmrc`
+      `package.json: \`devEngines.runtime\` must target Node.js ${expectedNodeMajor} with \`onFail: "warn"\` matching .nvmrc`
     );
   }
   if (extractSemverMajor(packageJson.devDependencies?.['@types/node']) !== expectedNodeMajor) {
@@ -2051,9 +2064,24 @@ export function verifyDeploymentRunbooks(
   const prismaCliPkgPath = path.join(repoRoot, 'docker/prisma-cli/package.json');
   if (fs.existsSync(prismaCliPkgPath)) {
     const prismaCliPkg = JSON.parse(fs.readFileSync(prismaCliPkgPath, 'utf8')) as {
+      devEngines?: {
+        runtime?: { name?: string; version?: string; onFail?: string };
+        packageManager?: { name?: string; version?: string; onFail?: string };
+      };
       dependencies?: Record<string, string>;
       overrides?: Record<string, unknown>;
     };
+    if (
+      prismaCliPkg.devEngines?.runtime?.name !== 'node' ||
+      extractSemverMajor(prismaCliPkg.devEngines?.runtime?.version) !== expectedNodeMajor ||
+      prismaCliPkg.devEngines?.runtime?.onFail !== 'warn' ||
+      prismaCliPkg.devEngines?.packageManager?.name !== 'npm' ||
+      prismaCliPkg.devEngines?.packageManager?.onFail !== 'warn'
+    ) {
+      errors.push(
+        `docker/prisma-cli/package.json: \`devEngines.runtime\` and \`devEngines.packageManager\` must target Node.js ${expectedNodeMajor} and npm with \`onFail: "warn"\``
+      );
+    }
     for (const [label, cliVal, rootVal] of [
       [
         'dependencies["@prisma/config"]',
@@ -2097,13 +2125,13 @@ export function verifyDeploymentRunbooks(
   if (
     !packageJson.engines?.npm ||
     packageJson.devEngines?.runtime?.name !== 'node' ||
-    packageJson.devEngines?.runtime?.onFail !== 'error' ||
+    packageJson.devEngines?.runtime?.onFail !== 'warn' ||
     packageJson.devEngines?.packageManager?.name !== 'npm' ||
     packageJson.devEngines?.packageManager?.version !== packageJson.engines.npm ||
-    packageJson.devEngines?.packageManager?.onFail !== 'error'
+    packageJson.devEngines?.packageManager?.onFail !== 'warn'
   ) {
     errors.push(
-      `package.json: \`engines.npm\`, \`devEngines.runtime\`, and \`devEngines.packageManager\` (\`onFail: "error"\`) must lock Node (\`${expectedNodeRange}\`) and npm (\`^10.9.0\`)`
+      `package.json: \`engines.npm\`, \`devEngines.runtime\`, and \`devEngines.packageManager\` (\`onFail: "warn"\`) must declare Node (\`${expectedNodeRange}\`) and npm (\`^10.9.0\`)`
     );
   }
   for (const [docLabel, docContent] of [
