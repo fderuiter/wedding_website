@@ -150,6 +150,12 @@ export const staticSteps: Step[] = [
     command: 'npx tsx scripts/check-doc-links.ts',
   },
   {
+    name: 'Check Documentation Prose Quality',
+    command: 'python3 scripts/check-doc-prose.py',
+    remediation:
+      'Documentation prose or SVG label quality violation detected.\nRun "python3 scripts/check-doc-prose.py" locally and remove any em dashes, en dashes, prose double hyphens, or banned buzzwords in "README.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", and "docs/assets/*.svg".',
+  },
+  {
     name: 'Verify Specification Route & Symbol Contracts',
     script: 'check:spec-contracts',
     command: 'npm run check:spec-contracts',

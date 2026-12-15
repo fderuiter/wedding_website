@@ -47,6 +47,9 @@ function copyFixtureFiles(srcRoot: string, destRoot: string): void {
     'DEPLOYMENT.md',
     'docs-portal/.vitepress/config.mts',
     'docs-portal/index.md',
+    'prisma/schema.prisma',
+    'src/lib/backupPersistence.ts',
+    'docs/assets/architecture.svg',
     'src/lib/basePath.ts',
     'src/components/demo/DemoToolbar.tsx',
     'src/app/project-info/ProjectInfoClient.tsx',
@@ -84,6 +87,18 @@ function copyFixtureFiles(srcRoot: string, destRoot: string): void {
   ];
   for (const relDir of readmeDirs) {
     fs.mkdirSync(path.join(destRoot, relDir), { recursive: true });
+  }
+
+  const srcFeaturesDir = path.join(srcRoot, 'src', 'features');
+  for (const entry of fs.readdirSync(srcFeaturesDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) {
+      continue;
+    }
+    const destFeatureDir = path.join(destRoot, 'src', 'features', entry.name);
+    fs.mkdirSync(destFeatureDir, { recursive: true });
+    if (fs.existsSync(path.join(srcFeaturesDir, entry.name, 'index.ts'))) {
+      fs.writeFileSync(path.join(destFeatureDir, 'index.ts'), 'export {};\n', 'utf8');
+    }
   }
 }
 
@@ -958,5 +973,83 @@ describe('verify-setup-guides contract check', () => {
     } finally {
       fs.rmSync(minimalDir, { recursive: true, force: true });
     }
+  });
+
+  it('rejects stale backup, multisite shared-table, feature-module, and Storybook counts in README.md and docs/assets/architecture.svg', () => {
+    // Non-barrel subdirectories like src/features/__tests__ must be ignored
+    const nonBarrelDir = path.join(tempDir, 'src', 'features', '__tests__');
+    fs.mkdirSync(nonBarrelDir, { recursive: true });
+    fs.writeFileSync(path.join(nonBarrelDir, 'placeholder.test.ts'), 'export {};\n', 'utf8');
+    expect(verifySetupGuides(tempDir)).toEqual([]);
+
+    // Semver range prefixes (^, ~, >=) on devDependencies.storybook must parse cleanly
+    const pkgPath = path.join(tempDir, 'package.json');
+    const originalPkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+      devDependencies: Record<string, string>;
+    };
+    for (const specifier of ['~11.0.5', '>=11.0.5']) {
+      fs.writeFileSync(
+        pkgPath,
+        JSON.stringify(
+          {
+            ...originalPkg,
+            devDependencies: {
+              ...originalPkg.devDependencies,
+              storybook: specifier,
+            },
+          },
+          null,
+          2
+        ) + '\n',
+        'utf8'
+      );
+      expect(verifySetupGuides(tempDir)).toEqual([]);
+    }
+
+    // Drift README.md counts to stale values
+    const readmePath = path.join(tempDir, 'README.md');
+    fs.writeFileSync(
+      readmePath,
+      fs
+        .readFileSync(readmePath, 'utf8')
+        .replace('18-model JSON/ZIP backups', '15-model JSON/ZIP backups')
+        .replace('18-model full-site backups', '15-model full-site backups')
+        .replace('all 18 domain Prisma entities', 'all 15 domain Prisma entities')
+        .replace('the remaining 18 tables', 'the remaining 15 tables')
+        .replace('11 Feature Modules', '8 Feature Modules')
+        .replace('11 feature barrels under `src/features/`', '8 feature barrels under `src/features/`')
+        .replace('11 domain feature modules (`src/features`)', '8 domain feature modules (`src/features`)')
+        .replace('Storybook 11', 'Storybook 10'),
+      'utf8'
+    );
+
+    // Drift docs/assets/architecture.svg labels and remove a pill
+    const svgPath = path.join(tempDir, 'docs/assets/architecture.svg');
+    fs.writeFileSync(
+      svgPath,
+      fs
+        .readFileSync(svgPath, 'utf8')
+        .replace('11 Domain Feature Modules (src/features/*)', '8 Domain Feature Modules (src/features/*)')
+        .replace('18 domain models, AuthLockout,', '15 domain models, AuthLockout,')
+        .replace('>wedding-party</text>', '>legacy-module</text>'),
+      'utf8'
+    );
+
+    const errors = verifySetupGuides(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('README.md: Must list shipped capability "18-model full-site backups"'),
+        expect.stringContaining('README.md: Must cite "18-model JSON/ZIP backups"'),
+        expect.stringContaining('README.md: Must cite "all 18 domain Prisma entities"'),
+        expect.stringContaining('README.md: Must cite "the remaining 18 tables"'),
+        expect.stringContaining('README.md: Architecture image alt text must cite "11 Feature Modules"'),
+        expect.stringContaining('README.md: Architecture section must list "11 feature barrels under `src/features/`'),
+        expect.stringContaining('README.md: Project Structure must cite "11 domain feature modules (`src/features`)"'),
+        expect.stringContaining('README.md: Must cite "Storybook 11"'),
+        expect.stringContaining('docs/assets/architecture.svg: Must label "18 domain models, AuthLockout,"'),
+        expect.stringContaining('docs/assets/architecture.svg: Must label "11 Domain Feature Modules (src/features/*)"'),
+        expect.stringContaining('docs/assets/architecture.svg: Missing feature module pill label "wedding-party"'),
+      ])
+    );
   });
 });
