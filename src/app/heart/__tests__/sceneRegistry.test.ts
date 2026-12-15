@@ -182,6 +182,56 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
         }
       }
     });
+
+    it('positions labels in front of the frontmost extruded mesh surface across depth and bevel configurations', () => {
+      const extrudedAssetIds = ['extruded-heart', 'floral-crest', 'monogram-medallion'] as const;
+      const configurations = [
+        { name: 'default', options: undefined },
+        { name: 'max depth', options: { depth: 2.5 } },
+        { name: 'max bevel', options: { bevelThickness: 0.6 } },
+        { name: 'max depth and max bevel', options: { depth: 2.5, bevelThickness: 0.6 } },
+        { name: 'bevel disabled', options: { bevelEnabled: false } },
+        {
+          name: 'max depth with bevel disabled',
+          options: { depth: 2.5, bevelEnabled: false, bevelThickness: 0.6 },
+        },
+      ] as const;
+
+      const measureFrontSurfaceZ = (result: BuiltAssetResult): number =>
+        result.parts.reduce((maxFrontZ, part) => {
+          part.geometry.computeBoundingBox();
+          const box = part.geometry.boundingBox;
+          if (!box) return maxFrontZ;
+          const offsetZ = part.position?.[2] ?? 0;
+          return Math.max(maxFrontZ, box.max.z + offsetZ);
+        }, -Infinity);
+
+      for (const assetId of extrudedAssetIds) {
+        const preset = ASSET_REGISTRY[assetId];
+
+        for (const { options } of configurations) {
+          const built = preset.build(options);
+          try {
+            const frontSurfaceZ = measureFrontSurfaceZ(built);
+            for (const label of built.labels) {
+              expect(label.position[2]).toBeGreaterThan(frontSurfaceZ);
+            }
+          } finally {
+            built.disposables.forEach((g) => g.dispose());
+          }
+        }
+
+        const flat = preset.build({ depth: 1.3, bevelEnabled: false, bevelThickness: 0.6 });
+        const beveled = preset.build({ depth: 1.3, bevelEnabled: true, bevelThickness: 0.6 });
+        try {
+          expect(flat.labels[0].position[2]).toBeLessThan(beveled.labels[0].position[2]);
+          expect(flat.labels[1].position[2]).toBeLessThan(beveled.labels[1].position[2]);
+        } finally {
+          flat.disposables.forEach((g) => g.dispose());
+          beveled.disposables.forEach((g) => g.dispose());
+        }
+      }
+    });
   });
 
   describe('Animation Preset Registry', () => {

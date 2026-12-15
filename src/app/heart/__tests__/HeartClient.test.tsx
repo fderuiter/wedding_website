@@ -1403,6 +1403,70 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(mockThreeTracking.materials[2].dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps extruded-heart Text labels outside the rotated mesh group in whole and shard modes', () => {
+    const expectedRotation = [0, Math.PI, Math.PI].join(',');
+
+    const assertLabelIsolation = (
+      container: HTMLElement,
+      expectedLabels: string[],
+      expectedMeshCount: number,
+    ) => {
+      const groups = container.querySelectorAll('group');
+      expect(groups).toHaveLength(2);
+      const [outerGroup, rotatedMeshGroup] = Array.from(groups);
+
+      expect(outerGroup).not.toHaveAttribute('rotation');
+      expect(rotatedMeshGroup).toHaveAttribute('rotation', expectedRotation);
+      expect(outerGroup.contains(rotatedMeshGroup)).toBe(true);
+      expect(rotatedMeshGroup.querySelectorAll('mesh')).toHaveLength(expectedMeshCount);
+
+      const textNodes = Array.from(outerGroup.querySelectorAll('[data-testid="webgl-text"]'));
+      expect(textNodes.map((node) => node.textContent)).toEqual(expectedLabels);
+      for (const textNode of textNodes) {
+        expect(textNode.parentElement).toBe(outerGroup);
+        expect(rotatedMeshGroup.contains(textNode)).toBe(false);
+      }
+    };
+
+    const { container, rerender } = render(
+      <Heart3D
+        scale={1}
+        primaryColor="#B91C1C"
+        secondaryColor="#D4AF37"
+        partner1Name="Alex"
+        partner2Name="Jordan"
+        assetPreset="extruded-heart"
+      />,
+    );
+    assertLabelIsolation(container, ['Alex', 'Jordan'], 2);
+
+    rerender(
+      <Heart3D
+        scale={1}
+        primaryColor="#B91C1C"
+        secondaryColor="#D4AF37"
+        partner1Name="Alex"
+        partner2Name="Jordan"
+        assetPreset="extruded-heart"
+        shardSide="left"
+      />,
+    );
+    assertLabelIsolation(container, ['Alex'], 1);
+
+    rerender(
+      <Heart3D
+        scale={1}
+        primaryColor="#B91C1C"
+        secondaryColor="#D4AF37"
+        partner1Name="Alex"
+        partner2Name="Jordan"
+        assetPreset="extruded-heart"
+        shardSide="right"
+      />,
+    );
+    assertLabelIsolation(container, ['Jordan'], 1);
+  });
+
   it('derives headings, Reset label, keyboard hints, and non-breakable ARIA instructions for floral-crest preset', () => {
     render(
       <ThemeProvider config={{ themePreset: 'romantic' }}>

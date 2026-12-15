@@ -214,23 +214,25 @@ export function Heart3D({
   const [leftLabel, rightLabel] = builtAsset.labels;
 
   return (
-    <group scale={scale} rotation={builtAsset.groupRotation}>
-      {visibleParts.map((part, idx) => {
-        const material =
-          part.clipSide === 'left' || (!part.clipSide && part.materialSlot === 'primary')
-            ? gold
-            : silver;
+    <group scale={scale}>
+      <group rotation={builtAsset.groupRotation}>
+        {visibleParts.map((part, idx) => {
+          const material =
+            part.clipSide === 'left' || (!part.clipSide && part.materialSlot === 'primary')
+              ? gold
+              : silver;
 
-        return (
-          <mesh
-            key={`${assetPreset}-${part.id}-${idx}`}
-            geometry={part.geometry}
-            material={material}
-            position={part.position}
-            rotation={part.rotation}
-          />
-        );
-      })}
+          return (
+            <mesh
+              key={`${assetPreset}-${part.id}-${idx}`}
+              geometry={part.geometry}
+              material={material}
+              position={part.position}
+              rotation={part.rotation}
+            />
+          );
+        })}
+      </group>
       {(!shardSide || shardSide === 'left') && (
         <Text
           font={fontUrl}
