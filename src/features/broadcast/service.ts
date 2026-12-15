@@ -35,6 +35,14 @@ import {
   getGuestPhone,
   hasBroadcastChannelContact,
 } from './audience';
+import {
+  buildBroadcastAudienceCountQuery,
+  buildBroadcastPreviewAggregateQuery,
+} from './audienceSql';
+
+function hasPrismaQueryRaw(): boolean {
+  return typeof (prisma as { $queryRaw?: unknown }).$queryRaw === 'function';
+}
 
 const RECIPIENT_CHUNK_SIZE = 250;
 const BATCH_WRITE_CONCURRENCY = 2;
@@ -1185,11 +1193,26 @@ export class BroadcastService {
 
   /**
    * Computes the matched recipient count for the given target filters without
-   * hydrating full guest objects when filters are SQL-expressible.
+   * hydrating full guest objects when PostgreSQL `$queryRaw` or SQL-expressible
+   * Prisma counts are available.
    */
   private static async countTargetGuests(filters?: BroadcastTargetFilters): Promise<number> {
     const { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers } =
       await this.buildTargetGuestQuery(filters);
+
+    if (hasPrismaQueryRaw()) {
+      const rows = await prisma.$queryRaw<Array<{ count: number | bigint | string }>>(
+        buildBroadcastAudienceCountQuery({
+          filters,
+          excludeSampleGuests,
+          isPublicSubEvent,
+          hasHouseholdMembers,
+        })
+      );
+      if (Array.isArray(rows)) {
+        return Number(rows[0]?.count ?? 0);
+      }
+    }
 
     if (
       !hasInMemoryOnlyFilters(filters) &&
@@ -1219,8 +1242,9 @@ export class BroadcastService {
   }
 
   /**
-   * Resolves preview audience counts and at most one sample guest row using
-   * SQL count queries when filters are SQL-expressible.
+   * Resolves preview audience counts and at most one sample guest row using a single
+   * PostgreSQL aggregate query when `$queryRaw` is available, falling back to Prisma
+   * count / findMany when `$queryRaw` is absent in unit test mocks.
    */
   private static async resolvePreviewAudienceSummary(params: {
     filters?: BroadcastTargetFilters;
@@ -1234,6 +1258,48 @@ export class BroadcastService {
     const { filters, channel, needSampleGuest } = params;
     const { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers } =
       await this.buildTargetGuestQuery(filters);
+
+    if (hasPrismaQueryRaw()) {
+      const rows = await prisma.$queryRaw<
+        Array<{
+          matchedCount: number | bigint | string;
+          missingContactCount: number | bigint | string;
+          sampleGuestId: string | null;
+        }>
+      >(
+        buildBroadcastPreviewAggregateQuery({
+          filters,
+          channel,
+          needSampleGuest,
+          excludeSampleGuests,
+          isPublicSubEvent,
+          hasHouseholdMembers,
+        })
+      );
+
+      if (Array.isArray(rows)) {
+        const aggregate = rows[0];
+        const matchedCount = Number(aggregate?.matchedCount ?? 0);
+        const missingContactCount = Number(aggregate?.missingContactCount ?? 0);
+        const sampleGuestId =
+          needSampleGuest && matchedCount > 0 && typeof aggregate?.sampleGuestId === 'string'
+            ? aggregate.sampleGuestId
+            : null;
+
+        const sampleGuest = sampleGuestId
+          ? await prisma.invitationCode.findUnique({
+            where: { id: sampleGuestId },
+            select: buildPreviewSampleGuestSelect(hasHouseholdMembers),
+          })
+          : null;
+
+        return {
+          sampleGuest,
+          matchedCount,
+          missingContactCount,
+        };
+      }
+    }
 
     const canSqlCount =
       !hasInMemoryOnlyFilters(filters) &&
