@@ -8,10 +8,9 @@ import {
   type Scene3dConfig,
 } from '@/lib/scene3d';
 import { is3DTokenKey, validate3DTokenValue } from '@/lib/theme/scene3d';
+import { evaluateOnboardingMilestones } from '@/lib/onboardingMilestones';
 import {
   cleanOptionalSetupText,
-  hasCustomStoryText,
-  hasNonPlaceholderVenueDetails,
   resolveSetupCopyField,
   syncUnmodifiedStarterCopy,
   synthesizeSetupStarterCopy,
@@ -461,152 +460,37 @@ export async function handleSetupAndSettingsWorkflowRoutes(
   if (pathname === '/api/admin/onboarding-milestones' && method === 'GET') {
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
-    const hasWeddingDate =
-      Boolean(config.weddingDate?.trim()) &&
-      !Number.isNaN(new Date(config.weddingDate).getTime());
-    const isInitializedInDemo =
-      !snapshot.isSetupMode || Boolean(snapshot.setupStep2Saved);
-    const weddingDetailsCompleted =
-      isInitializedInDemo &&
-      Boolean(
-        config.partner1Name.trim() &&
-          config.partner2Name.trim() &&
-          config.baseUrl.trim(),
-      ) &&
-      hasWeddingDate;
-    const venueDetailsCompleted = hasNonPlaceholderVenueDetails(config);
-    const customStoryConfigured = hasCustomStoryText(config);
-    const hasPublicSubEvent = snapshot.subEvent.some((s) => !s.isPrivate);
-    const hasPublicScheduleNode = snapshot.contentNode.some((node) => {
-      const data = node.data ?? {};
-      if (data.isSample === true || data.isSample === 'true') return false;
-      if (data.isPrivate === true || data.isPrivate === 'true') return false;
-      const hasScheduleTag =
-        node.tags.includes('Schedule') || node.tags.includes('schedule');
-      const hasStartTime =
-        typeof data.startTime === 'string' && data.startTime.trim().length > 0;
-      const hasCeremonyTitle =
-        typeof data.ceremonyTitle === 'string' &&
-        data.ceremonyTitle.trim().length > 0;
-      return (
-        node.type === 'Schedule' ||
-        hasScheduleTag ||
-        hasStartTime ||
-        (node.type === 'Logistics' && hasCeremonyTitle)
-      );
-    });
-    const storyAndScheduleCompleted =
-      customStoryConfigured && (hasPublicSubEvent || hasPublicScheduleNode);
-    const guestListCompleted = snapshot.invitationCode.some(
+    const guestCount = snapshot.invitationCode.filter(
       (i) =>
         !i.isSample &&
         !i.partyTags.some(
           (tag) => tag.trim().toLowerCase() === 'address-collection',
         ),
+    ).length;
+    const registryItemCount = snapshot.registryItem.filter(
+      (r) => !r.isSample,
+    ).length;
+    const externalRegistryCount = (snapshot.externalRegistry ?? []).filter(
+      (s) => !s.isSample,
+    ).length;
+    const seatingCount = snapshot.seatingTable.filter((t) => !t.isSample).length;
+    const publicSubEventCount = snapshot.subEvent.filter(
+      (s) => !s.isPrivate,
+    ).length;
+
+    return wrapMiddlewareJson(
+      evaluateOnboardingMilestones({
+        config,
+        isSiteInitialized:
+          !snapshot.isSetupMode || Boolean(snapshot.setupStep2Saved),
+        guestCount,
+        registryItemCount,
+        externalRegistryCount,
+        seatingCount,
+        publicSubEventCount,
+        candidateContentNodes: snapshot.contentNode,
+      }),
     );
-    const registryCompleted =
-      snapshot.registryItem.some((r) => !r.isSample) ||
-      (snapshot.externalRegistry ?? []).some((s) => !s.isSample);
-    const seatingCompleted = snapshot.seatingTable.some((t) => !t.isSample);
-    const faqCompleted = snapshot.contentNode.some(
-      (n) =>
-        n.type.toUpperCase() === 'FAQ' &&
-        !n.data?.isSample &&
-        n.data?.isVisible !== false &&
-        Boolean(n.data?.question && n.data?.answer),
-    );
-
-    const milestones = [
-      {
-        id: 'wedding-details',
-        title: 'Wedding Details',
-        description: weddingDetailsCompleted
-          ? 'Partner names, wedding date, and site URL are configured.'
-          : 'Verify partner names, wedding date, and your public website URL.',
-        completed: weddingDetailsCompleted,
-        href: '/admin/dashboard/settings',
-        actionLabel: weddingDetailsCompleted
-          ? 'Edit Wedding Details'
-          : 'Configure Wedding Details',
-      },
-      {
-        id: 'venue-details',
-        title: 'Venue Details',
-        description: 'Add your ceremony venue name, city, and state when ready.',
-        completed: venueDetailsCompleted,
-        href: '/admin/dashboard/settings',
-        actionLabel: venueDetailsCompleted
-          ? 'Edit Venue Details'
-          : 'Add Venue Details',
-      },
-      {
-        id: 'story-and-schedule',
-        title: 'Story & Schedule',
-        description:
-          'Share your custom couple story and publish at least one public schedule event.',
-        completed: storyAndScheduleCompleted,
-        href: !customStoryConfigured
-          ? '/admin/dashboard/settings'
-          : '/admin/dashboard/sub-events',
-        actionLabel: storyAndScheduleCompleted
-          ? 'Edit Story & Schedule'
-          : !customStoryConfigured
-            ? 'Write Our Story'
-            : 'Add Schedule Event',
-      },
-      {
-        id: 'guest-list',
-        title: 'Guest List',
-        description: 'Import or add guest invitations so guests can RSVP.',
-        completed: guestListCompleted,
-        href: '/admin/dashboard/invitation-codes',
-        actionLabel: guestListCompleted ? 'Manage Guest List' : 'Add Guest List',
-      },
-      ...(isFeatureEnabled('registry', config.modules)
-        ? [
-          {
-            id: 'registry',
-            title: 'Gift Registry',
-            description: 'Add gifts or cash funds to your wedding registry.',
-            completed: registryCompleted,
-            href: '/registry/add-item',
-            actionLabel: registryCompleted ? 'Add More Gifts' : 'Add Registry Gifts',
-          },
-        ]
-        : []),
-      {
-        id: 'seating-layout',
-        title: 'Seating Layout',
-        description: 'Create reception tables and organize your seating chart.',
-        completed: seatingCompleted,
-        href: '/admin/dashboard/seating-chart',
-        actionLabel: seatingCompleted
-          ? 'Edit Seating Layout'
-          : 'Create Seating Layout',
-      },
-      {
-        id: 'faq-setup',
-        title: 'Wedding Q&A (FAQs)',
-        description:
-          'Publish guest Q&A answers for attire, RSVP deadlines, travel, and accommodations.',
-        completed: faqCompleted,
-        href: '/admin/dashboard/content',
-        actionLabel: faqCompleted ? 'Manage Wedding Q&A' : 'Add Starter FAQs',
-      },
-    ];
-
-    const totalCount = milestones.length;
-    const completedCount = milestones.filter((m) => m.completed).length;
-    const pendingCount = totalCount - completedCount;
-
-    return wrapMiddlewareJson({
-      success: true,
-      completedCount,
-      pendingCount,
-      totalCount,
-      allComplete: completedCount === totalCount,
-      milestones,
-    });
   }
 
   // --- Admin Overview KPI Summary ---
