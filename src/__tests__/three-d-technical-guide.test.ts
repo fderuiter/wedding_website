@@ -109,14 +109,18 @@ describe('docs/3D_TECHNICAL_GUIDE.md specification & portal verification', () =>
     }
   });
 
-  it('documents /heart route gating, dual-clipped Heart3D geometry, shard reconstruction, forces, FPS tiers, WebGLFallback, and <Html> focus handoff', () => {
+  it('documents /heart route gating, split-mesh Heart3D geometry, shard reconstruction, forces, FPS tiers, WebGLFallback, and <Html> focus handoff', () => {
     expect(guideContent).toContain('interactive3D');
     expect(guideContent).toContain('enforceActiveGuestPageSession');
 
     expect(guideContent).toContain('ExtrudeGeometry');
-    expect(guideContent).toContain('planeLeft');
-    expect(guideContent).toContain('planeRight');
-    expect(guideContent).toContain('localClippingEnabled: true');
+    expect(guideContent).toContain('ASSET_REGISTRY');
+    expect(guideContent).toContain('x <= 0');
+    expect(guideContent).toContain('x >= 0');
+    expect(guideContent).toContain('materialSlot');
+    expect(guideContent).not.toContain('planeLeft');
+    expect(guideContent).not.toContain('planeRight');
+    expect(guideContent).not.toContain('localClippingEnabled: true');
 
     expect(guideContent).toContain('reconstructTimeout: 3000');
     expect(guideContent).toContain('Space');
@@ -188,6 +192,7 @@ describe('docs/3D_TECHNICAL_GUIDE.md specification & portal verification', () =>
         'src/app/heart/constants.ts',
         'src/app/heart/components/HeartScene.tsx',
         'src/app/heart/components/Heart3D.tsx',
+        'src/app/heart/registry/assets.ts',
         'src/app/heart/components/ScreenBounds.tsx',
         'src/app/heart/components/Sparkles.tsx',
         'src/app/heart/hooks/useHeartPhysics.ts',

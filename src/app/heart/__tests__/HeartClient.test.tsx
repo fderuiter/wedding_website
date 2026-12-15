@@ -295,13 +295,25 @@ jest.mock('@/lib/config', () => ({
 
 const mockThreeTracking = {
   extrudeGeometries: [] as { options: Record<string, unknown>; dispose: jest.Mock }[],
+  bufferGeometries: [] as { dispose: jest.Mock }[],
   materials: [] as { options: Record<string, unknown>; dispose: jest.Mock }[],
 };
 
 jest.mock('three', () => {
   const THREE = jest.requireActual('three');
+  class TrackedBufferGeometry extends THREE.BufferGeometry {
+    constructor() {
+      super();
+      const disposeSpy = jest.fn(() => {
+        THREE.BufferGeometry.prototype.dispose.call(this);
+      });
+      this.dispose = disposeSpy;
+      mockThreeTracking.bufferGeometries.push({ dispose: disposeSpy });
+    }
+  }
   return {
     ...THREE,
+    BufferGeometry: TrackedBufferGeometry,
     Shape: class {
       moveTo() {}
       lineTo() {}
@@ -358,6 +370,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     jest.clearAllMocks();
     canvasRenderCount = 0;
     mockThreeTracking.extrudeGeometries.length = 0;
+    mockThreeTracking.bufferGeometries.length = 0;
     mockThreeTracking.materials.length = 0;
     global.innerWidth = 1024;
     getMockDynamicState().mountCount = 0;
@@ -1318,7 +1331,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     }
   });
 
-  it('shares one geometry and two materials across PhysicsHeart shards and disposes replaced resources on prop updates and unmount', () => {
+  it('shares split left/right geometries and two materials across PhysicsHeart shards and disposes replaced resources on prop updates and unmount', () => {
     const baseProps: React.ComponentProps<typeof HeartScene> = {
       scale: 0.6,
       interacted: false,
@@ -1336,35 +1349,48 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     const { rerender, unmount } = render(<HeartScene {...baseProps} />);
 
-    // PhysicsHeart mounts 3 Heart3D instances (whole, left, right) but allocates only 1 geometry + 2 materials
+    // PhysicsHeart mounts 3 Heart3D instances (whole, left, right), builds and immediately disposes
+    // 1 temporary ExtrudeGeometry, and shares 2 split BufferGeometry halves + 2 unclipped materials
     expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+    expect(mockThreeTracking.bufferGeometries).toHaveLength(2);
     expect(mockThreeTracking.materials).toHaveLength(2);
-    const [initialGeom] = mockThreeTracking.extrudeGeometries;
+    const [initialExtrude] = mockThreeTracking.extrudeGeometries;
+    const [initialLeftGeom, initialRightGeom] = mockThreeTracking.bufferGeometries;
     const [initialGold, initialSilver] = mockThreeTracking.materials;
-    expect(initialGeom.dispose).not.toHaveBeenCalled();
+    expect(initialExtrude.dispose).toHaveBeenCalledTimes(1);
+    expect(initialLeftGeom.dispose).not.toHaveBeenCalled();
+    expect(initialRightGeom.dispose).not.toHaveBeenCalled();
     expect(initialGold.dispose).not.toHaveBeenCalled();
     expect(initialSilver.dispose).not.toHaveBeenCalled();
+    expect(initialGold.options).not.toHaveProperty('clippingPlanes');
+    expect(initialSilver.options).not.toHaveProperty('clippingPlanes');
 
     // Changing primaryColor replaces and disposes ONLY gold material
     rerender(<HeartScene {...baseProps} primaryColor="#aa1122" />);
     expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+    expect(mockThreeTracking.bufferGeometries).toHaveLength(2);
     expect(mockThreeTracking.materials).toHaveLength(3);
-    expect(initialGeom.dispose).not.toHaveBeenCalled();
+    expect(initialLeftGeom.dispose).not.toHaveBeenCalled();
+    expect(initialRightGeom.dispose).not.toHaveBeenCalled();
     expect(initialGold.dispose).toHaveBeenCalledTimes(1);
     expect(initialSilver.dispose).not.toHaveBeenCalled();
 
-    // Changing performanceTier replaces and disposes ONLY geometry
+    // Changing performanceTier replaces and disposes ONLY the split half geometries
     rerender(<HeartScene {...baseProps} primaryColor="#aa1122" performanceTier="medium" />);
     expect(mockThreeTracking.extrudeGeometries).toHaveLength(2);
-    expect(initialGeom.dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.extrudeGeometries[1].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.bufferGeometries).toHaveLength(4);
+    expect(initialLeftGeom.dispose).toHaveBeenCalledTimes(1);
+    expect(initialRightGeom.dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.extrudeGeometries[1].options).toMatchObject({
       bevelSegments: 2,
       curveSegments: 8,
     });
 
-    // Unmounting disposes the active geometry and both active materials once each
+    // Unmounting disposes both active split geometries and both active materials once each
     unmount();
-    expect(mockThreeTracking.extrudeGeometries[1].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.bufferGeometries[2].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.bufferGeometries[3].dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.materials[1].dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.materials[2].dispose).toHaveBeenCalledTimes(1);
   });
@@ -1381,6 +1407,8 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     );
 
     expect(mockThreeTracking.extrudeGeometries).toHaveLength(1);
+    expect(mockThreeTracking.extrudeGeometries[0].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.bufferGeometries).toHaveLength(2);
     expect(mockThreeTracking.materials).toHaveLength(2);
 
     rerender(
@@ -1398,7 +1426,8 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(mockThreeTracking.materials[0].dispose).not.toHaveBeenCalled();
 
     unmount();
-    expect(mockThreeTracking.extrudeGeometries[0].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.bufferGeometries[0].dispose).toHaveBeenCalledTimes(1);
+    expect(mockThreeTracking.bufferGeometries[1].dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.materials[0].dispose).toHaveBeenCalledTimes(1);
     expect(mockThreeTracking.materials[2].dispose).toHaveBeenCalledTimes(1);
   });

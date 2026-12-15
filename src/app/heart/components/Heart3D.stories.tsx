@@ -20,7 +20,7 @@ function WebGLMockCanvasContainer({ children }: { children: React.ReactNode }) {
     >
       <Canvas
         camera={{ position: [0, 0, 7.5], fov: 45 }}
-        gl={{ localClippingEnabled: true, antialias: true }}
+        gl={{ antialias: true }}
       >
         <ambientLight intensity={0.9} />
         <directionalLight position={[10, 10, 10]} intensity={1.8} />

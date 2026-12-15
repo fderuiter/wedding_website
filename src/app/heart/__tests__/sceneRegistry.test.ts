@@ -183,6 +183,80 @@ describe('Curated 3D Scene Registries & Token Guardrails', () => {
       }
     });
 
+    it('splits extruded-heart into capped left (x <= 0) and right (x >= 0) halves within the 6,000-triangle budget', () => {
+      const configurations = [
+        { performanceTier: 'high' as const, bevelEnabled: true },
+        { performanceTier: 'medium' as const, bevelEnabled: true },
+        { performanceTier: 'low' as const, bevelEnabled: true },
+        { performanceTier: 'high' as const, bevelEnabled: false },
+      ];
+
+      for (const options of configurations) {
+        const built = ASSET_REGISTRY['extruded-heart'].build(options);
+        try {
+          expect(built.parts).toHaveLength(2);
+          expect(built.disposables).toHaveLength(2);
+
+          const leftPart = built.parts.find((part) => part.id === 'left');
+          const rightPart = built.parts.find((part) => part.id === 'right');
+          expect(leftPart).toBeDefined();
+          expect(rightPart).toBeDefined();
+          expect(leftPart!.materialSlot).toBe('primary');
+          expect(rightPart!.materialSlot).toBe('secondary');
+          expect(leftPart!.geometry).not.toBe(rightPart!.geometry);
+          expect(built.disposables).toEqual([leftPart!.geometry, rightPart!.geometry]);
+
+          const leftPos = leftPart!.geometry.getAttribute('position');
+          const leftNorm = leftPart!.geometry.getAttribute('normal');
+          const leftUv = leftPart!.geometry.getAttribute('uv');
+          const rightPos = rightPart!.geometry.getAttribute('position');
+          const rightNorm = rightPart!.geometry.getAttribute('normal');
+          const rightUv = rightPart!.geometry.getAttribute('uv');
+
+          expect(leftPos.count).toBeGreaterThan(0);
+          expect(rightPos.count).toBeGreaterThan(0);
+          expect(leftNorm.count).toBe(leftPos.count);
+          expect(leftUv.count).toBe(leftPos.count);
+          expect(rightNorm.count).toBe(rightPos.count);
+          expect(rightUv.count).toBe(rightPos.count);
+
+          let leftCapVertices = 0;
+          for (let i = 0; i < leftPos.count; i++) {
+            const x = leftPos.getX(i);
+            expect(x).toBeLessThanOrEqual(0);
+            if (x === 0 && leftNorm.getX(i) === 1 && leftNorm.getY(i) === 0 && leftNorm.getZ(i) === 0) {
+              leftCapVertices += 1;
+            }
+          }
+
+          let rightCapVertices = 0;
+          for (let i = 0; i < rightPos.count; i++) {
+            const x = rightPos.getX(i);
+            expect(x).toBeGreaterThanOrEqual(0);
+            if (x === 0 && rightNorm.getX(i) === -1 && rightNorm.getY(i) === 0 && rightNorm.getZ(i) === 0) {
+              rightCapVertices += 1;
+            }
+          }
+
+          expect(leftCapVertices).toBeGreaterThanOrEqual(9);
+          expect(rightCapVertices).toBeGreaterThanOrEqual(9);
+
+          leftPart!.geometry.computeBoundingBox();
+          rightPart!.geometry.computeBoundingBox();
+          expect(leftPart!.geometry.boundingBox!.min.x).toBeLessThan(0);
+          expect(leftPart!.geometry.boundingBox!.max.x).toBe(0);
+          expect(rightPart!.geometry.boundingBox!.min.x).toBe(0);
+          expect(rightPart!.geometry.boundingBox!.max.x).toBeGreaterThan(0);
+
+          const totalTriangles = countAssetTriangles(built);
+          expect(totalTriangles).toBeGreaterThan(0);
+          expect(totalTriangles).toBeLessThanOrEqual(MAX_ASSET_TRIANGLES);
+        } finally {
+          built.disposables.forEach((g) => g.dispose());
+        }
+      }
+    });
+
     it('positions labels in front of the frontmost extruded mesh surface across depth and bevel configurations', () => {
       const extrudedAssetIds = ['extruded-heart', 'floral-crest', 'monogram-medallion'] as const;
       const configurations = [
