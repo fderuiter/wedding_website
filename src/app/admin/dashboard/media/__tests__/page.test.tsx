@@ -2310,4 +2310,376 @@ describe('MediaDashboardPage', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('reconciles off-page batch approvals by updating counts and clamping directly to the highest valid page', async () => {
+    let remainingPending = Array.from({ length: 5 }, (_, idx) => ({
+      id: `offpage-p-${idx + 1}`,
+      url: `/uploads/offpage-${idx + 1}.jpg`,
+      caption: `Guest Shot ${idx + 1}`,
+      createdAt: `2026-06-20T20:0${idx}:00.000Z`,
+    }));
+    const requestedModerationPages: number[] = [];
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        const parsed = new URL(url, 'http://localhost');
+        const reqPage = Number(parsed.searchParams.get('page') || '1');
+        requestedModerationPages.push(reqPage);
+        const limit = 2;
+        const total = remainingPending.length;
+        const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+        const clampedPage = total > 0 ? Math.min(reqPage, totalPages) : 1;
+        const slice = remainingPending.slice((clampedPage - 1) * limit, clampedPage * limit);
+        return {
+          photos: slice,
+          pendingCount: total,
+          pagination: { page: clampedPage, limit, total, totalPages },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    mockPost.mockImplementation(async (url: string, body: any) => {
+      if (url === '/api/admin/photos/moderation/batch') {
+        const ids: string[] = body.ids || [];
+        remainingPending = remainingPending.filter((p) => !ids.includes(p.id));
+        return {
+          success: true,
+          results: ids.map((id) => ({ id, success: true, action: body.action })),
+        };
+      }
+      return { success: true };
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('5');
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+
+    // Select both items on Page 1
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+    expect(screen.getByTestId('batch-approve-btn')).toHaveTextContent('Approve Selected (2)');
+
+    // Navigate to Page 2, then Page 3
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-offpage-p-3')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-offpage-p-5')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('pending-selection-summary')).toHaveTextContent(
+      '0 on Page 3 · 2 off-page'
+    );
+
+    // Approve the 2 off-page selections while standing on Page 3
+    fireEvent.click(screen.getByTestId('batch-approve-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('3');
+      expect(screen.getByTestId('pending-photo-counter')).toHaveTextContent('3 Pending');
+      expect(screen.getByTestId('moderation-pagination-summary')).toHaveTextContent(
+        'Page 2 of 2 · Showing 3–3 of 3 pending'
+      );
+      expect(screen.getByTestId('pending-photo-card-offpage-p-5')).toBeInTheDocument();
+    });
+
+    expect(requestedModerationPages[requestedModerationPages.length - 1]).toBe(2);
+    expect(screen.queryByTestId('empty-moderation-queue')).not.toBeInTheDocument();
+  });
+
+  it('clamps multi-page mixed cross-page rejection directly from page 4 to page 2 without rendering All caught up', async () => {
+    let remainingPending = Array.from({ length: 7 }, (_, idx) => ({
+      id: `multi-p-${idx + 1}`,
+      url: `/uploads/multi-${idx + 1}.jpg`,
+      caption: `Multi Shot ${idx + 1}`,
+      createdAt: `2026-06-20T21:0${idx}:00.000Z`,
+    }));
+    const requestedModerationPages: number[] = [];
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        const parsed = new URL(url, 'http://localhost');
+        const reqPage = Number(parsed.searchParams.get('page') || '1');
+        requestedModerationPages.push(reqPage);
+        const limit = 2;
+        const total = remainingPending.length;
+        const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+        const clampedPage = total > 0 ? Math.min(reqPage, totalPages) : 1;
+        const slice = remainingPending.slice((clampedPage - 1) * limit, clampedPage * limit);
+        return {
+          photos: slice,
+          pendingCount: total,
+          pagination: { page: clampedPage, limit, total, totalPages },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    mockPost.mockImplementation(async (url: string, body: any) => {
+      if (url === '/api/admin/photos/moderation/batch') {
+        const ids: string[] = body.ids || [];
+        remainingPending = remainingPending.filter((p) => !ids.includes(p.id));
+        return {
+          success: true,
+          results: ids.map((id) => ({ id, success: true, action: body.action })),
+        };
+      }
+      return { success: true };
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('7');
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+
+    // Navigate to Page 3 and select both items on Page 3
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-multi-p-3')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-multi-p-5')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+
+    // Navigate to Page 4 and also select the 1 item on Page 4 (3 selected across pages 3 and 4)
+    fireEvent.click(screen.getByTestId('moderation-next-page-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-multi-p-7')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+
+    // Trigger cross-page reject dialog and confirm
+    fireEvent.click(screen.getByTestId('batch-reject-btn'));
+    const confirmBtn = await screen.findByTestId('confirm-off-page-reject-btn');
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('4');
+      expect(screen.getByTestId('pending-photo-counter')).toHaveTextContent('4 Pending');
+      expect(screen.getByTestId('moderation-pagination-summary')).toHaveTextContent(
+        'Page 2 of 2 · Showing 3–4 of 4 pending'
+      );
+      expect(screen.getByTestId('pending-photo-card-multi-p-3')).toBeInTheDocument();
+      expect(screen.getByTestId('pending-photo-card-multi-p-4')).toBeInTheDocument();
+    });
+
+    expect(requestedModerationPages[requestedModerationPages.length - 1]).toBe(2);
+    expect(screen.queryByTestId('empty-moderation-queue')).not.toBeInTheDocument();
+  });
+
+  it('guards All caught up empty state when pendingPhotos is empty while effectivePendingTotal > 0, keeping page recovery and pagination controls visible and accessible', async () => {
+    let returnStrandedPage = true;
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        const parsed = new URL(url, 'http://localhost');
+        const reqPage = Number(parsed.searchParams.get('page') || '1');
+        if (returnStrandedPage) {
+          return {
+            photos: [],
+            pendingCount: 5,
+            pagination: { page: 4, limit: 2, total: 5, totalPages: 3 },
+          };
+        }
+        return {
+          photos: [
+            {
+              id: 'recovered-p-5',
+              url: '/uploads/recovered-5.jpg',
+              caption: 'Recovered Page 3 Photo',
+              createdAt: '2026-06-20T22:00:00.000Z',
+            },
+          ],
+          pendingCount: 5,
+          pagination: { page: reqPage, limit: 2, total: 5, totalPages: 3 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    const { container } = render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('5');
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+
+    expect(screen.queryByTestId('empty-moderation-queue')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('All caught up! No guest photos waiting for review.')
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId('empty-moderation-page-recovery')).toBeInTheDocument();
+    expect(screen.getByTestId('moderation-pagination-controls')).toBeInTheDocument();
+    expect(screen.getByTestId('moderation-pagination-summary')).toHaveTextContent(
+      'Page 4 of 3 · Showing 0 of 5 pending'
+    );
+
+    const recoveryAxe = await axe(container);
+    expect(recoveryAxe).toHaveNoViolations();
+
+    returnStrandedPage = false;
+    fireEvent.click(screen.getByTestId('moderation-recover-page-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('pending-photo-card-recovered-p-5')).toBeInTheDocument();
+      expect(screen.queryByTestId('empty-moderation-page-recovery')).not.toBeInTheDocument();
+      expect(screen.getByTestId('moderation-pagination-summary')).toHaveTextContent(
+        'Page 3 of 3 · Showing 5–5 of 5 pending'
+      );
+    });
+  });
+
+  it('prevents duplicate per-card and batch moderation submissions with busy disabled submit locks and releases locks on failure for retry', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return {
+          photos: [
+            {
+              id: 'lock-p-1',
+              url: '/uploads/lock-1.jpg',
+              caption: 'Lock Photo 1',
+              createdAt: '2026-06-20T22:00:00.000Z',
+            },
+            {
+              id: 'lock-p-2',
+              url: '/uploads/lock-2.jpg',
+              caption: 'Lock Photo 2',
+              createdAt: '2026-06-20T22:01:00.000Z',
+            },
+          ],
+          pendingCount: 2,
+          pagination: { page: 1, limit: 50, total: 2, totalPages: 1 },
+        };
+      }
+      if (url === '/api/admin/photos/qr') {
+        return {
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        };
+      }
+      return [];
+    });
+
+    let rejectFirstPatch!: (err: Error) => void;
+    mockPatch.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFirstPatch = reject;
+        })
+    );
+
+    try {
+      render(<MediaDashboardPage />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('pending-count-badge')).toHaveTextContent('2');
+      });
+
+      fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+
+      const approveP1 = screen.getByTestId('approve-photo-lock-p-1');
+      const rejectP1 = screen.getByTestId('reject-photo-lock-p-1');
+
+      // Rapid double-click on per-card Approve sends only one PATCH
+      fireEvent.click(approveP1);
+      fireEvent.click(approveP1);
+      expect(mockPatch).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(approveP1).toBeDisabled();
+        expect(approveP1).toHaveAttribute('aria-busy', 'true');
+        expect(rejectP1).toBeDisabled();
+        expect(rejectP1).toHaveAttribute('aria-busy', 'true');
+      });
+
+      // Fail first attempt -> lock releases in finally so item stays retryable
+      rejectFirstPatch(new Error('Temporary network hiccup'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('pending-error-badge-lock-p-1')).toBeInTheDocument();
+        expect(approveP1).not.toBeDisabled();
+        expect(approveP1).not.toHaveAttribute('aria-busy');
+        expect(rejectP1).not.toBeDisabled();
+      });
+
+      // Now select both items and rapid double-click Approve Selected
+      fireEvent.click(screen.getByTestId('select-all-pending-btn'));
+      let resolveBatch!: (value: unknown) => void;
+      mockPost.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBatch = resolve;
+          })
+      );
+
+      const batchApproveBtn = screen.getByTestId('batch-approve-btn');
+      const batchRejectBtn = screen.getByTestId('batch-reject-btn');
+
+      fireEvent.click(batchApproveBtn);
+      fireEvent.click(batchApproveBtn);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(batchApproveBtn).toBeDisabled();
+        expect(batchApproveBtn).toHaveAttribute('aria-busy', 'true');
+        expect(batchRejectBtn).toBeDisabled();
+        expect(batchRejectBtn).toHaveAttribute('aria-busy', 'true');
+        expect(approveP1).toBeDisabled();
+        expect(approveP1).toHaveAttribute('aria-busy', 'true');
+      });
+
+      resolveBatch({
+        success: true,
+        results: [
+          { id: 'lock-p-1', success: true, action: 'approve' },
+          { id: 'lock-p-2', success: true, action: 'approve' },
+        ],
+      });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('empty-moderation-queue')).toBeInTheDocument();
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

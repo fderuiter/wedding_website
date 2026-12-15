@@ -27,9 +27,25 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   const photos = Array.isArray(result) ? ((result as any).photos || result) : (result?.photos || []);
   const total = typeof result?.total === 'number' ? result.total : photos.length;
-  const curPage = result?.page || (page && !isNaN(page) ? page : 1);
-  const curLimit = result?.limit || (limit && !isNaN(limit) ? limit : 50);
-  const totalPages = typeof result?.totalPages === 'number' ? result.totalPages : (curLimit > 0 ? Math.ceil(total / curLimit) : 1);
+  const curLimit =
+    typeof result?.limit === 'number' && result.limit > 0
+      ? result.limit
+      : limit && !isNaN(limit) && limit > 0
+        ? Math.min(limit, 100)
+        : 50;
+  const totalPages =
+    typeof result?.totalPages === 'number'
+      ? result.totalPages
+      : total > 0 && curLimit > 0
+        ? Math.ceil(total / curLimit)
+        : 0;
+  const rawPage =
+    typeof result?.page === 'number' && result.page >= 1
+      ? result.page
+      : page && !isNaN(page) && page >= 1
+        ? page
+        : 1;
+  const curPage = total > 0 && totalPages > 0 ? Math.min(rawPage, totalPages) : 1;
 
   return NextResponse.json(
     {

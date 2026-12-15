@@ -205,6 +205,40 @@ describe('Photo Moderation Service & Visibility Rules', () => {
       expect(result.limit).toBe(5);
       expect(result.totalPages).toBe(2);
     });
+
+    it('clamps out-of-range page numbers to totalPages in fallback pagination when total > 0', async () => {
+      const mockPhotoNodes = Array.from({ length: 25 }, (_, idx) => ({
+        id: `photo-pending-${idx + 1}`,
+        type: 'Photo' as const,
+        tags: ['gallery', 'guest-upload'],
+        data: { url: `/photo-${idx + 1}.png`, status: 'PENDING' as const, isVisible: false },
+        createdAt: new Date(Date.UTC(2026, 5, 20, 12, idx)),
+        updatedAt: new Date(Date.UTC(2026, 5, 20, 12, idx)),
+      }));
+
+      mockRepo.getNodesByType.mockResolvedValueOnce(mockPhotoNodes);
+
+      const result = await service.getPendingPhotos({ page: 5, limit: 20 });
+
+      expect(result.total).toBe(25);
+      expect(result.totalPages).toBe(2);
+      expect(result.page).toBe(2);
+      expect(result.limit).toBe(20);
+      expect(result.photos).toHaveLength(5);
+      expect(result).toHaveLength(5);
+      expect(result.photos[0].id).toBe('photo-pending-5');
+    });
+
+    it('returns page 1 and totalPages 0 in fallback pagination when queue is empty and page > 1', async () => {
+      mockRepo.getNodesByType.mockResolvedValueOnce([]);
+
+      const result = await service.getPendingPhotos({ page: 4, limit: 20 });
+
+      expect(result.total).toBe(0);
+      expect(result.totalPages).toBe(0);
+      expect(result.page).toBe(1);
+      expect(result.photos).toEqual([]);
+    });
   });
 
   describe('moderatePhoto', () => {

@@ -16546,29 +16546,7 @@
                       "type": "object",
                       "properties": {
                         "page": {
-                          "nullable": true,
-                          "anyOf": [
-                            {
-                              "type": "object",
-                              "additionalProperties": true
-                            },
-                            {
-                              "type": "array",
-                              "items": {
-                                "type": "object",
-                                "additionalProperties": true
-                              }
-                            },
-                            {
-                              "type": "string"
-                            },
-                            {
-                              "type": "number"
-                            },
-                            {
-                              "type": "boolean"
-                            }
-                          ]
+                          "type": "number"
                         },
                         "limit": {
                           "nullable": true,
