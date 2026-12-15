@@ -192,8 +192,10 @@ function extractReadmeProjectStructurePaths(readmeContent: string): string[] {
   return paths;
 }
 
-function parseIssueTemplateFrontmatterName(markdown: string): string | null {
-  const match = markdown.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m);
+function parseIssueTemplateFrontmatterName(content: string): string | null {
+  const match =
+    content.match(/^---\r?\n[\s\S]*?^name:\s*(.+?)\s*$/m) ??
+    content.match(/^name:\s*(.+?)\s*$/m);
   if (!match) {
     return null;
   }
@@ -633,7 +635,7 @@ export function verifySetupGuides(
     '.github/CONTRIBUTING.md',
     '.github/TESTING.md',
     'AGENTS.md',
-    '.github/ISSUE_TEMPLATE/documentation.md',
+    '.github/ISSUE_TEMPLATE/documentation.yml',
     'DEPLOYMENT.md',
     'docs-portal/.vitepress/config.mts',
     'docs-portal/index.md',
@@ -719,7 +721,7 @@ export function verifySetupGuides(
   const testingRaw = fs.readFileSync(path.join(repoRoot, '.github/TESTING.md'), 'utf8');
   const agentsRaw = fs.readFileSync(path.join(repoRoot, 'AGENTS.md'), 'utf8');
   const docIssueTemplateRaw = fs.readFileSync(
-    path.join(repoRoot, '.github/ISSUE_TEMPLATE/documentation.md'),
+    path.join(repoRoot, '.github/ISSUE_TEMPLATE/documentation.yml'),
     'utf8'
   );
   const deploymentRaw = fs.readFileSync(path.join(repoRoot, 'DEPLOYMENT.md'), 'utf8');
@@ -1188,6 +1190,7 @@ export function verifySetupGuides(
   const lintStagedValues = Object.values(lintStagedConfig);
   for (const requiredValidator of [
     'check:action-pins',
+    'check:issue-templates',
     'lint:migrations',
     'check:prisma',
     'check:standalone',
@@ -1653,7 +1656,7 @@ export function verifySetupGuides(
     parseIssueTemplateFrontmatterName(docIssueTemplateRaw) ?? 'Documentation Improvement';
   if (!contributingRaw.includes(docTemplateName)) {
     errors.push(
-      `.github/CONTRIBUTING.md: Must cite exact issue template name "${docTemplateName}" from .github/ISSUE_TEMPLATE/documentation.md`
+      `.github/CONTRIBUTING.md: Must cite exact issue template name "${docTemplateName}" from .github/ISSUE_TEMPLATE/documentation.yml`
     );
   }
   if (/\bDocs Improvement\b/.test(contributingRaw)) {

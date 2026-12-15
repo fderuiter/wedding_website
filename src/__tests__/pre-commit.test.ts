@@ -528,6 +528,8 @@ for (const file of process.argv.slice(2)) {
           'eslint --cache --cache-location .eslintcache --cache-strategy content --no-warn-ignored --no-error-on-unmatched-pattern --fix --max-warnings=0',
         '{.github/workflows/*.{yml,yaml},.github/actions/*/action.{yml,yaml}}':
           'npm run check:action-pins',
+        '{.github/ISSUE_TEMPLATE/**/*.{yml,yaml,md},.github/labels.json}':
+          'npm run check:issue-templates',
         'prisma/migrations/**/*.sql': 'npm run lint:migrations',
         '{prisma/schema.prisma,src/lib/readinessManifest.ts}':
           'npm run check:prisma -- --skip-generate',
@@ -554,6 +556,7 @@ for (const file of process.argv.slice(2)) {
         },
         scripts: {
           'check:action-pins': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-action-pins.ts')}`,
+          'check:issue-templates': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-issue-templates.ts')}`,
           'lint:migrations': `${process.execPath} --experimental-strip-types ${path.join(REPO_ROOT, 'scripts', 'verify-migration-compatibility.ts')}`,
           'check:prisma': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-prisma-schema.ts')}`,
           'check:standalone': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-docker-build.ts')}`,
@@ -1102,6 +1105,7 @@ for (const file of process.argv.slice(2)) {
         },
         scripts: {
           'check:action-pins': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-action-pins.ts')}`,
+          'check:issue-templates': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-issue-templates.ts')}`,
           'lint:migrations': `${process.execPath} --experimental-strip-types ${path.join(REPO_ROOT, 'scripts', 'verify-migration-compatibility.ts')}`,
           'check:prisma': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-prisma-schema.ts')}`,
           'check:links': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-doc-links.ts')}`,
@@ -1511,6 +1515,7 @@ for (const file of process.argv.slice(2)) {
         'npm:check:setup-guides',
         'npm:check:identifiers',
         'npm:check:action-pins',
+        'npm:check:issue-templates',
         'npm:check:standalone',
         'npm:check:links',
         'npm:check:spec-contracts',
@@ -2103,6 +2108,7 @@ for (const file of process.argv.slice(2)) {
               'check:setup-guides': 'node -e "process.exit(0)"',
               'check:identifiers': 'node -e "process.exit(0)"',
               'check:action-pins': 'node -e "process.exit(0)"',
+              'check:issue-templates': 'node -e "process.exit(0)"',
               'check:standalone': 'node -e "process.exit(0)"',
               'check:links': 'node -e "process.exit(0)"',
               'check:spec-contracts': 'node -e "process.exit(0)"',

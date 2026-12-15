@@ -1,0 +1,67 @@
+name: Deployment Support
+description: Get help with self-hosting, Docker Compose, Node standalone, or static export deployments.
+title: "[Deploy]: "
+labels:
+  - deployment
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Need help deploying or configuring the wedding website? Check `DEPLOYMENT.md` first, then share your environment details below (never paste secrets, passwords, or database credentials).
+  - type: dropdown
+    id: deployment_method
+    attributes:
+      label: Deployment Method
+      description: Which deployment mode are you using?
+      options:
+        - Docker Compose
+        - Node standalone
+        - Static export
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App Version or Commit SHA
+      description: Release tag (e.g., v1.2.0), GHCR image tag, or Git commit SHA.
+      placeholder: "e.g., v1.0.0 or ghcr.io/fderuiter/wedding_website:latest"
+    validations:
+      required: true
+  - type: dropdown
+    id: hosting_platform
+    attributes:
+      label: Hosting Platform
+      description: Where are you deploying the application?
+      options:
+        - Docker / VPS
+        - Google Cloud Run
+        - Vercel
+        - Railway or Render
+        - GitHub Pages (Static export)
+        - Local development machine
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment_summary
+    attributes:
+      label: Environment & Configuration Summary
+      description: Share your OS, Node.js/Docker/PostgreSQL versions, reverse proxy setup, and enabled optional features (S3, Stripe) with all secrets redacted.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction_steps
+    attributes:
+      label: Steps Taken & Error Output
+      description: List the commands you ran and paste the exact error messages or logs (redact secrets).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional Context
+      description: Add any extra details about networking, TLS, or migration state.
+    validations:
+      required: false

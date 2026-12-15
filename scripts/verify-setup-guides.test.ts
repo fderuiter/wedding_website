@@ -43,7 +43,7 @@ function copyFixtureFiles(srcRoot: string, destRoot: string): void {
     '.github/CONTRIBUTING.md',
     '.github/TESTING.md',
     'AGENTS.md',
-    '.github/ISSUE_TEMPLATE/documentation.md',
+    '.github/ISSUE_TEMPLATE/documentation.yml',
     'DEPLOYMENT.md',
     'docs-portal/.vitepress/config.mts',
     'docs-portal/index.md',

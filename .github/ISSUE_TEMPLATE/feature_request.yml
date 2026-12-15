@@ -1,0 +1,54 @@
+name: Feature Request
+description: Suggest a new feature or enhancement for the wedding website.
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea that would make this self-hosted wedding website more useful for couples or guests? Share the problem and proposed solution below.
+  - type: dropdown
+    id: feature_area
+    attributes:
+      label: Feature Area
+      description: Which part of the application does this request relate to?
+      options:
+        - Guest Experience & RSVP
+        - Gift Registry & Checkout
+        - Seating Chart & Logistics
+        - Admin Dashboard & Setup Wizard
+        - Media Gallery & Broadcasts
+        - Self-Hosting & Deployment
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem_statement
+    attributes:
+      label: Problem Statement
+      description: Describe the problem or use case this feature would solve.
+      placeholder: "I'm trying to ... but currently ..."
+    validations:
+      required: true
+  - type: textarea
+    id: proposed_solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, UI, or configuration you would like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Describe any workarounds or alternative designs you considered.
+    validations:
+      required: false
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional Context
+      description: Add mockups, examples, or links that help illustrate the request.
+    validations:
+      required: false

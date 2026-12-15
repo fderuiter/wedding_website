@@ -1,0 +1,39 @@
+name: Documentation Improvement
+description: Report missing, unclear, or outdated documentation.
+title: "[Docs]: "
+labels:
+  - documentation
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Help us keep the setup guides, deployment runbooks, and contributor docs accurate and easy to follow.
+  - type: input
+    id: doc_location
+    attributes:
+      label: Documentation Location
+      description: File path or documentation portal URL (e.g., README.md, DEPLOYMENT.md, docs/developer-setup.md).
+      placeholder: "e.g., DEPLOYMENT.md#docker-compose"
+    validations:
+      required: true
+  - type: textarea
+    id: issue_description
+    attributes:
+      label: What Is Missing, Unclear, or Outdated?
+      description: Describe the gap or inaccuracy you found in the documentation.
+    validations:
+      required: true
+  - type: textarea
+    id: suggested_improvement
+    attributes:
+      label: Suggested Improvement
+      description: Share the wording, command, or example you would like added or updated.
+    validations:
+      required: true
+  - type: textarea
+    id: additional_context
+    attributes:
+      label: Additional Context
+      description: Add any screenshots or related links.
+    validations:
+      required: false

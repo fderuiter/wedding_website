@@ -1,8 +1,11 @@
-blank_issues_enabled: false # Encourage users to use templates
+blank_issues_enabled: false
 contact_links:
   - name: Self-Hosting & Community Discussions
     url: https://github.com/fderuiter/wedding_website/discussions
     about: Ask self-hosting, deployment, or configuration questions in GitHub Discussions.
-  - name: Project Readme
+  - name: Project README
     url: https://github.com/fderuiter/wedding_website/blob/main/README.md
-    about: Please check the README for general info and setup instructions first.
+    about: Check the README for feature overview, live demo links, and local setup instructions.
+  - name: Deployment Guide
+    url: https://github.com/fderuiter/wedding_website/blob/main/DEPLOYMENT.md
+    about: Review Docker Compose, standalone Node.js, static export, and cloud hosting runbooks.
