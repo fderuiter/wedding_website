@@ -592,8 +592,14 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     });
     expect(prepareReleaseSection).not.toContain(': write');
     expect(prepareReleaseSection).not.toContain('git checkout --detach');
-    expect(prepareReleaseSection).toContain('git ls-tree "$TARGET_SHA" -- CHANGELOG.md');
+    expect(prepareReleaseSection).toContain(
+      'for required_file in package.json package-lock.json CHANGELOG.md docker-compose.ghcr.yml; do'
+    );
+    expect(prepareReleaseSection).toContain('git ls-tree "$TARGET_SHA" -- "$required_file"');
+    expect(prepareReleaseSection).toContain('git show "${TARGET_SHA}:package.json"');
+    expect(prepareReleaseSection).toContain('git show "${TARGET_SHA}:package-lock.json"');
     expect(prepareReleaseSection).toContain('git show "${TARGET_SHA}:CHANGELOG.md"');
+    expect(prepareReleaseSection).toContain('git show "${TARGET_SHA}:docker-compose.ghcr.yml"');
     expect(releaseJobs['publish-release']?.needs).toEqual(['prepare-release']);
     expect(releaseJobs['publish-release']?.permissions).toEqual({
       contents: 'write',
@@ -2871,9 +2877,40 @@ process.exit(1);
       execFileSync('git', ['init', '--initial-branch=main'], { cwd: releaseRepoDir });
       execFileSync('git', ['config', 'user.email', 'release@example.com'], { cwd: releaseRepoDir });
       execFileSync('git', ['config', 'user.name', 'Release Bot'], { cwd: releaseRepoDir });
+      fs.writeFileSync(
+        path.join(releaseRepoDir, 'package.json'),
+        JSON.stringify({ name: 'wedding_website', version: '0.2.0' }, null, 2) + '\n'
+      );
+      fs.writeFileSync(
+        path.join(releaseRepoDir, 'package-lock.json'),
+        JSON.stringify(
+          {
+            name: 'wedding_website',
+            version: '0.2.0',
+            lockfileVersion: 3,
+            packages: {
+              '': { name: 'wedding_website', version: '0.2.0' },
+            },
+          },
+          null,
+          2
+        ) + '\n'
+      );
+      fs.writeFileSync(
+        path.join(releaseRepoDir, 'CHANGELOG.md'),
+        [
+          '# Changelog',
+          '',
+          '## [0.2.0] - 2026-11-01',
+          '',
+          '- Fixture v0.2.0 release notes',
+          '- **Adopter Action Required:** None.',
+          '',
+        ].join('\n')
+      );
       fs.copyFileSync(
-        path.join(process.cwd(), 'CHANGELOG.md'),
-        path.join(releaseRepoDir, 'CHANGELOG.md')
+        path.join(process.cwd(), 'docker-compose.ghcr.yml'),
+        path.join(releaseRepoDir, 'docker-compose.ghcr.yml')
       );
       fs.mkdirSync(path.join(releaseRepoDir, 'scripts'), { recursive: true });
       fs.copyFileSync(
@@ -2937,6 +2974,35 @@ process.exit(1);
         env: { ...process.env, TAG_NAME: 'v0.2.0' },
       });
       expect(verifyOkRes.status).toBe(0);
+      const releaseSumsContent = fs.readFileSync(
+        path.join(releaseBundleDir, 'assets', 'SHA256SUMS'),
+        'utf8'
+      );
+      expect(releaseSumsContent).toContain('  docker-compose.ghcr.yml');
+
+      // Tampering with docker-compose.ghcr.yml fails checkout-free publish-release verification before signing/publishing
+      const origGhcrOverlay = fs.readFileSync(
+        path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml'),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml'),
+        `${origGhcrOverlay}\n# tampered\n`
+      );
+      const verifyOverlayTamperRes = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', verifyPublishScript!],
+        {
+          cwd: tempDir,
+          encoding: 'utf8',
+          env: { ...process.env, TAG_NAME: 'v0.2.0' },
+        }
+      );
+      expect(verifyOverlayTamperRes.status).not.toBe(0);
+      fs.writeFileSync(
+        path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml'),
+        origGhcrOverlay
+      );
 
       // Tampering with sbom-index.spdx.json fails checkout-free publish-release verification before signing/publishing
       const origIndexSbom = fs.readFileSync(
@@ -3006,6 +3072,7 @@ process.exit(1);
           '--verify-tag',
           '--latest=true',
           '/tmp/release-bundle/assets/SHA256SUMS',
+          '/tmp/release-bundle/assets/docker-compose.ghcr.yml',
           '/tmp/release-bundle/assets/sbom-index.spdx.json',
           '/tmp/release-bundle/assets/sbom-amd64.spdx.json',
           '/tmp/release-bundle/assets/sbom-arm64.spdx.json',
@@ -3520,8 +3587,14 @@ process.exit(1);
     expect(resolveRun).not.toBe('');
     expect(resolveRun).not.toContain('git checkout --detach');
     expect(sbomsRun).toContain('bash scripts/ghcr-release-promotion.sh extract-release-sboms');
-    expect(bundleRun).toContain('git ls-tree "$TARGET_SHA" -- CHANGELOG.md');
+    expect(bundleRun).toContain(
+      'for required_file in package.json package-lock.json CHANGELOG.md docker-compose.ghcr.yml; do'
+    );
+    expect(bundleRun).toContain('git ls-tree "$TARGET_SHA" -- "$required_file"');
+    expect(bundleRun).toContain('git show "${TARGET_SHA}:package.json"');
+    expect(bundleRun).toContain('git show "${TARGET_SHA}:package-lock.json"');
     expect(bundleRun).toContain('git show "${TARGET_SHA}:CHANGELOG.md"');
+    expect(bundleRun).toContain('git show "${TARGET_SHA}:docker-compose.ghcr.yml"');
 
     const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'release-default-head-'));
     const bareOrigin = path.join(tempRoot, 'origin.git');
@@ -3571,7 +3644,34 @@ process.exit(1);
       spawnSync('git', ['-C', workRepo, 'config', 'user.name', 'CI Bot'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'remote', 'add', 'origin', bareOrigin], { stdio: 'pipe' });
 
+      const writeVersionFixtures = (version: string) => {
+        fs.writeFileSync(
+          path.join(workRepo, 'package.json'),
+          JSON.stringify({ name: 'wedding_website', version }, null, 2) + '\n'
+        );
+        fs.writeFileSync(
+          path.join(workRepo, 'package-lock.json'),
+          JSON.stringify(
+            {
+              name: 'wedding_website',
+              version,
+              lockfileVersion: 3,
+              packages: {
+                '': { name: 'wedding_website', version },
+              },
+            },
+            null,
+            2
+          ) + '\n'
+        );
+        fs.copyFileSync(
+          path.join(process.cwd(), 'docker-compose.ghcr.yml'),
+          path.join(workRepo, 'docker-compose.ghcr.yml')
+        );
+      };
+
       // 1. Historical tag v0.9.0: lacks scripts/ghcr-release-promotion.sh and scripts/release-integrity.sh
+      writeVersionFixtures('0.9.0');
       fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.0\n');
       fs.writeFileSync(
         path.join(workRepo, 'CHANGELOG.md'),
@@ -3601,6 +3701,7 @@ process.exit(1);
       fs.writeFileSync(path.join(workRepo, 'scripts', 'release-integrity.sh'), tamperedScript, {
         mode: 0o755,
       });
+      writeVersionFixtures('0.9.1');
       fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.1\n');
       fs.writeFileSync(
         path.join(workRepo, 'CHANGELOG.md'),
@@ -3623,6 +3724,7 @@ process.exit(1);
 
       // 3. Historical tag v0.9.2: missing CHANGELOG.md
       fs.unlinkSync(path.join(workRepo, 'CHANGELOG.md'));
+      writeVersionFixtures('0.9.2');
       fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.2\n');
       spawnSync('git', ['-C', workRepo, 'add', '-A'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'commit', '-m', 'missing changelog v0.9.2'], { stdio: 'pipe' });
@@ -3633,6 +3735,7 @@ process.exit(1);
 
       // 4. Historical tag v0.9.3: CHANGELOG.md is a Git symlink (mode 120000)
       fs.symlinkSync('version.txt', path.join(workRepo, 'CHANGELOG.md'));
+      writeVersionFixtures('0.9.3');
       fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v0.9.3\n');
       spawnSync('git', ['-C', workRepo, 'add', '-A'], { stdio: 'pipe' });
       spawnSync('git', ['-C', workRepo, 'commit', '-m', 'symlinked changelog v0.9.3'], { stdio: 'pipe' });
@@ -3654,6 +3757,7 @@ process.exit(1);
         fs.copyFileSync(src, dst);
         fs.chmodSync(dst, 0o755);
       }
+      writeVersionFixtures('1.0.0');
       fs.writeFileSync(path.join(workRepo, 'version.txt'), 'v1.0.0\n');
       fs.writeFileSync(
         path.join(workRepo, 'CHANGELOG.md'),
@@ -3913,6 +4017,23 @@ process.exit(1);
       expect(symlinkRes.status).not.toBe(0);
       expect(symlinkRes.stdout + symlinkRes.stderr).toContain('must be a regular file blob');
       expect(symlinkRes.stdout + symlinkRes.stderr).toContain('120000');
+
+      // Fail closed when release tag does not match package.json version at target commit
+      const mismatchRes = await runBashAsync(bundleRun, {
+        cwd: workRepo,
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          TAG_NAME: 'v0.9.9',
+          TARGET_SHA: v090Sha,
+          INDEX_DIGEST: indexDigest,
+          REPO: 'fderuiter/wedding_website',
+        },
+      });
+      expect(mismatchRes.status).not.toBe(0);
+      expect(mismatchRes.stdout + mismatchRes.stderr).toContain(
+        `package.json version '0.9.0' at '${v090Sha}' does not match release tag 'v0.9.9' ('0.9.9')`
+      );
     } finally {
       fs.rmSync('/tmp/release-bundle', { recursive: true, force: true });
       await new Promise<void>((resolve) => server.close(() => resolve()));
