@@ -151,12 +151,39 @@ export function substituteThankYouTemplateTokens(
     .replace(/\{\{\s*amount\s*\}\}/g, formattedAmount);
 }
 
+export type RegistryGiftTypeFilter = 'ALL' | 'PHYSICAL' | 'FUND';
+
+export interface RegistryCatalogFacets {
+  categories: string[];
+  minPrice: number | null;
+  maxPrice: number | null;
+  hasPhysicalItems?: boolean;
+}
+
+export interface GetCatalogMetadataOptions {
+  excludeGroupGiftingRestricted?: boolean;
+  includePhysicalCapabilityCheck?: boolean;
+  includeFundsOrGroupGiftsCapabilityCheck?: boolean;
+}
+
+export interface RegistryCatalogMetadata {
+  facets: RegistryCatalogFacets;
+  hasActivePhysicalItems: boolean;
+  hasActiveFundsOrGroupGifts: boolean;
+}
+
 export interface GetItemsOptions {
   page?: number;
   limit?: number;
   category?: string;
+  categories?: string[];
   minPrice?: number;
   maxPrice?: number;
+  giftType?: RegistryGiftTypeFilter;
+  groupGiftsOnly?: boolean;
+  availableOnly?: boolean;
+  search?: string;
+  excludeGroupGiftingRestricted?: boolean;
   includeContributors?: boolean;
   sortBy?: string;
 }
@@ -167,6 +194,7 @@ export interface PaginatedRegistryItems {
   page: number;
   limit: number;
   totalPages: number;
+  facets?: RegistryCatalogFacets;
 }
 
 export interface RegistryItemLookup {
@@ -187,8 +215,13 @@ export interface GetItemLookupsOptions {
   page?: number;
   limit?: number;
   category?: string;
+  categories?: string[];
   minPrice?: number;
   maxPrice?: number;
+  giftType?: RegistryGiftTypeFilter;
+  groupGiftsOnly?: boolean;
+  availableOnly?: boolean;
+  search?: string;
   sortBy?: string;
   excludeGroupGiftingRestricted?: boolean;
 }
@@ -253,6 +286,7 @@ export interface IRegistryRepository {
   getItemLookups?(options?: GetItemLookupsOptions): Promise<PaginatedRegistryItemLookups>;
   getItemById(id: string, options?: { includeContributors?: boolean }): Promise<RegistryItemDTO | null>;
   getActiveCatalogCapabilitiesSummary?(): Promise<ActiveCatalogCapabilitiesSummary>;
+  getCatalogMetadata?(options?: GetCatalogMetadataOptions): Promise<RegistryCatalogMetadata>;
   getExternalRegistries?(options?: GetExternalRegistriesOptions): Promise<ExternalRegistryDTO[]>;
   createExternalRegistry?(
     data: ExternalRegistryCreateInput,

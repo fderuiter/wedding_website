@@ -61,6 +61,33 @@ function subscribeActiveStore(listener: () => void): () => void {
   return store ? store.subscribe(listener) : () => {};
 }
 
+function syncDemoRegistryItemsCache(
+  queryClient: ReturnType<typeof useQueryClient>,
+  registryItems: ReturnType<typeof projectActiveDataset>['registryItems'],
+): void {
+  const page = {
+    items: registryItems,
+    total: registryItems.length,
+    page: 1,
+    limit: Math.max(100, registryItems.length),
+    totalPages: 1,
+  };
+  for (const query of queryClient.getQueryCache().findAll({ queryKey: ['registry-items'] })) {
+    const isInfiniteRegistryQuery =
+      (Array.isArray(query.queryKey) &&
+        query.queryKey.length > 1 &&
+        typeof query.queryKey[1] === 'object' &&
+        query.queryKey[1] !== null) ||
+      (typeof query.state.data === 'object' &&
+        query.state.data !== null &&
+        'pages' in query.state.data);
+    queryClient.setQueryData(
+      query.queryKey,
+      isInfiniteRegistryQuery ? { pages: [page], pageParams: [1] } : page,
+    );
+  }
+}
+
 function getClientDemoSnapshot(): StaticDemoSnapshot {
   const store = getActiveStore();
   return store ? store.getSnapshot() : getServerDemoSnapshot();
@@ -147,16 +174,7 @@ export default function ActiveDemoProvider({
     const store = getActiveStore();
     if (!store) return;
     const dataset = projectActiveDataset(store.getSnapshot());
-    queryClient.setQueriesData(
-      { queryKey: ['registry-items'] },
-      {
-        items: dataset.registryItems,
-        total: dataset.registryItems.length,
-        page: 1,
-        limit: Math.max(100, dataset.registryItems.length),
-        totalPages: 1,
-      },
-    );
+    syncDemoRegistryItemsCache(queryClient, dataset.registryItems);
     void queryClient.invalidateQueries({ queryKey: ['admin-registry'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-wedding-party'] });
     void queryClient.invalidateQueries({ queryKey: ['admin-attractions'] });
@@ -259,16 +277,7 @@ export default function ActiveDemoProvider({
     const freshDataset = freshSnapshot
       ? projectActiveDataset(freshSnapshot)
       : projectActiveDataset(getServerDemoSnapshot());
-    queryClient.setQueriesData(
-      { queryKey: ['registry-items'] },
-      {
-        items: freshDataset.registryItems,
-        total: freshDataset.registryItems.length,
-        page: 1,
-        limit: Math.max(100, freshDataset.registryItems.length),
-        totalPages: 1,
-      },
-    );
+    syncDemoRegistryItemsCache(queryClient, freshDataset.registryItems);
     if (typeof setPreviewConfig === 'function') {
       const classicTokens = getServerExportTokens('classic');
       setPreviewConfig({

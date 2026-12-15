@@ -98,6 +98,7 @@ export { default as EditItemPage } from './pages/edit-item';
 export { default as RegistryPage } from './pages/index';
 export type { RegistryPageProps } from './pages/index';
 export { buildRegistryCapabilities } from './api/capabilities';
+export { resolveRegistryCapabilityQueryNeeds } from './api/capabilities';
 export { formatRegistryItemsForViewer } from './api/get-items';
 export { runAfterOrInline } from './api/stripeSettlementHelpers';
 export { POST as registryAddItemPOST } from './api/add-item';

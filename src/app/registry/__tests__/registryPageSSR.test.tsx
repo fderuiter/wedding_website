@@ -13,6 +13,7 @@ const mockRegistryPageSpy = jest.fn((_props?: RegistryPageProps) => (
 ));
 const mockGetAllItems = jest.fn();
 const mockGetExternalRegistries = jest.fn();
+const mockGetCatalogMetadata = jest.fn();
 const mockGetActiveCatalogCapabilitiesSummary = jest.fn();
 
 jest.mock('next/navigation', () => ({
@@ -42,11 +43,14 @@ jest.mock('@/features/registry', () => {
   const actualGetItems = jest.requireActual('@/features/registry/api/get-items');
   return {
     RegistryPage: (props: RegistryPageProps) => mockRegistryPageSpy(props),
+    REGISTRY_INITIAL_VISIBLE_ITEMS: 12,
     buildRegistryCapabilities: actualCapabilities.buildRegistryCapabilities,
+    resolveRegistryCapabilityQueryNeeds: actualCapabilities.resolveRegistryCapabilityQueryNeeds,
     formatRegistryItemsForViewer: actualGetItems.formatRegistryItemsForViewer,
     registryService: {
       getAllItems: (...args: unknown[]) => mockGetAllItems(...args),
       getExternalRegistries: (...args: unknown[]) => mockGetExternalRegistries(...args),
+      getCatalogMetadata: (...args: unknown[]) => mockGetCatalogMetadata(...args),
       getActiveCatalogCapabilitiesSummary: (...args: unknown[]) =>
         mockGetActiveCatalogCapabilitiesSummary(...args),
     },
@@ -105,24 +109,28 @@ describe('/registry Server Component SSR hydration', () => {
       shippingCountry: 'US',
     });
 
-    mockGetActiveCatalogCapabilitiesSummary.mockResolvedValue({
+    mockGetCatalogMetadata.mockResolvedValue({
+      facets: {
+        categories: ['Kitchen', 'Outdoor'],
+        minPrice: 25,
+        maxPrice: 450,
+      },
       hasActivePhysicalItems: true,
       hasActiveFundsOrGroupGifts: true,
-      hasActiveExternalRegistries: true,
     });
 
     mockGetAllItems.mockResolvedValue({
       items: [sampleItem],
       total: 1,
       page: 1,
-      limit: 1000,
+      limit: 12,
       totalPages: 1,
     });
 
     mockGetExternalRegistries.mockResolvedValue([visibleStore]);
   });
 
-  it('hydrates masked items, non-sample stores, capabilities, and guest session for signed-in guests', async () => {
+  it('hydrates masked items, non-sample stores, facets, capabilities, and guest session for signed-in guests', async () => {
     mockIsAdminRequest.mockResolvedValue(false);
     mockIsGuestRequest.mockResolvedValue(true);
     mockGetGuestInviteSession.mockResolvedValue({
@@ -136,12 +144,22 @@ describe('/registry Server Component SSR hydration', () => {
 
     expect(screen.getByTestId('registry-page-ssr')).toBeInTheDocument();
     expect(mockGetAllItems).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 1, includeContributors: false })
+      expect.objectContaining({
+        page: 1,
+        limit: 12,
+        includeContributors: false,
+      })
     );
     expect(mockGetExternalRegistries).toHaveBeenCalledWith({
       includeHidden: false,
       includeSample: false,
     });
+    expect(mockGetCatalogMetadata).toHaveBeenCalledWith({
+      excludeGroupGiftingRestricted: false,
+      includePhysicalCapabilityCheck: true,
+      includeFundsOrGroupGiftsCapabilityCheck: true,
+    });
+    expect(mockGetActiveCatalogCapabilitiesSummary).not.toHaveBeenCalled();
 
     const passedProps = mockRegistryPageSpy.mock.calls[0]?.[0];
     expect(passedProps).toBeDefined();
@@ -154,6 +172,11 @@ describe('/registry Server Component SSR hydration', () => {
       hasPasscodeSession: true,
     });
     expect(passedProps?.initialStores).toEqual([visibleStore]);
+    expect(passedProps?.initialFacets).toEqual({
+      categories: ['Kitchen', 'Outdoor'],
+      minPrice: 25,
+      maxPrice: 450,
+    });
     expect(passedProps?.initialCapabilities?.shippingAddress?.addressLine1).toBe('123 Main St');
     expect(passedProps?.initialCapabilities?.defaultPaymentHandle).toBe('@couple-handle');
     expect(typeof passedProps?.initialDataUpdatedAt).toBe('number');
@@ -177,7 +200,7 @@ describe('/registry Server Component SSR hydration', () => {
     render(view);
 
     expect(mockGetAllItems).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 1, includeContributors: true })
+      expect.objectContaining({ page: 1, limit: 12, includeContributors: true })
     );
     expect(mockGetExternalRegistries).toHaveBeenCalledWith({
       includeHidden: false,
@@ -195,7 +218,116 @@ describe('/registry Server Component SSR hydration', () => {
     });
   });
 
-  it('skips server auth and database reads during STATIC_EXPORT builds', async () => {
+  it('runs Wave 1 (config + auth) in parallel and Wave 2 (page 1 items + stores + metadata) in parallel', async () => {
+    let resolveConfig!: (v: unknown) => void;
+    let resolveAdmin!: (v: boolean) => void;
+    let resolveGuest!: (v: boolean) => void;
+    let resolveInvite!: (v: unknown) => void;
+
+    mockGetAppConfig.mockImplementationOnce(() => new Promise((r) => { resolveConfig = r; }));
+    mockIsAdminRequest.mockImplementationOnce(() => new Promise((r) => { resolveAdmin = r; }));
+    mockIsGuestRequest.mockImplementationOnce(() => new Promise((r) => { resolveGuest = r; }));
+    mockGetGuestInviteSession.mockImplementationOnce(() => new Promise((r) => { resolveInvite = r; }));
+
+    let resolveItems!: (v: unknown) => void;
+    let resolveStores!: (v: unknown) => void;
+    let resolveMetadata!: (v: unknown) => void;
+
+    mockGetAllItems.mockImplementationOnce(() => new Promise((r) => { resolveItems = r; }));
+    mockGetExternalRegistries.mockImplementationOnce(() => new Promise((r) => { resolveStores = r; }));
+    mockGetCatalogMetadata.mockImplementationOnce(() => new Promise((r) => { resolveMetadata = r; }));
+
+    const pendingPage = RegistryRoutePage();
+
+    // All 4 Wave 1 promises must be started before any resolves
+    expect(mockGetAppConfig).toHaveBeenCalledTimes(1);
+    expect(mockIsAdminRequest).toHaveBeenCalledTimes(1);
+    expect(mockIsGuestRequest).toHaveBeenCalledTimes(1);
+    expect(mockGetGuestInviteSession).toHaveBeenCalledTimes(1);
+    expect(mockGetAllItems).not.toHaveBeenCalled();
+    expect(mockGetExternalRegistries).not.toHaveBeenCalled();
+    expect(mockGetCatalogMetadata).not.toHaveBeenCalled();
+
+    // Resolve Wave 1
+    resolveConfig({
+      modules: { ...DEFAULT_MODULE_CONFIG, registry: true, groupGifting: true },
+      registryGiftAccessTier: 'PASSCODE_GUESTS',
+      shippingDisclosureTier: 'PASSCODE_GUESTS',
+      maxPendingReservations: 5,
+      defaultPaymentHandle: '@couple-handle',
+      defaultPaymentHandleType: 'Venmo',
+      shippingRecipientName: 'Alex & Taylor',
+      shippingAddressLine1: '123 Main St',
+      shippingCity: 'San Francisco',
+      shippingState: 'CA',
+      shippingZip: '94102',
+      shippingCountry: 'US',
+    });
+    resolveAdmin(false);
+    resolveGuest(true);
+    resolveInvite(null);
+
+    await new Promise((r) => setTimeout(r, 0));
+
+    // All 3 Wave 2 promises must be started in parallel before any resolves
+    expect(mockGetAllItems).toHaveBeenCalledTimes(1);
+    expect(mockGetExternalRegistries).toHaveBeenCalledTimes(1);
+    expect(mockGetCatalogMetadata).toHaveBeenCalledTimes(1);
+
+    resolveItems({ items: [sampleItem], total: 1, page: 1, limit: 12, totalPages: 1 });
+    resolveStores([visibleStore]);
+    resolveMetadata({
+      facets: { categories: ['Kitchen'], minPrice: 100, maxPrice: 450 },
+      hasActivePhysicalItems: true,
+      hasActiveFundsOrGroupGifts: true,
+    });
+
+    const view = await pendingPage;
+    render(view);
+    expect(screen.getByTestId('registry-page-ssr')).toBeInTheDocument();
+  });
+
+  it('skips capability checks when viewer tier or config prevents disclosure and derives hasExternalRegistries from initialStores', async () => {
+    mockIsAdminRequest.mockResolvedValue(false);
+    mockIsGuestRequest.mockResolvedValue(false);
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetExternalRegistries.mockResolvedValue([]);
+    mockGetAppConfig.mockResolvedValue({
+      modules: { ...DEFAULT_MODULE_CONFIG, registry: true, groupGifting: false },
+      registryGiftAccessTier: 'PASSCODE_GUESTS',
+      shippingDisclosureTier: 'PASSCODE_GUESTS',
+      maxPendingReservations: 5,
+      defaultPaymentHandle: null,
+      defaultPaymentHandleType: null,
+      shippingRecipientName: null,
+      shippingAddressLine1: null,
+      shippingCity: null,
+      shippingState: null,
+      shippingZip: null,
+      shippingCountry: null,
+    });
+
+    const view = await RegistryRoutePage();
+    render(view);
+
+    expect(mockGetAllItems).toHaveBeenCalledWith(
+      expect.objectContaining({
+        limit: 12,
+        excludeGroupGiftingRestricted: true,
+      })
+    );
+    expect(mockGetCatalogMetadata).toHaveBeenCalledWith({
+      excludeGroupGiftingRestricted: true,
+      includePhysicalCapabilityCheck: false,
+      includeFundsOrGroupGiftsCapabilityCheck: false,
+    });
+    const passedProps = mockRegistryPageSpy.mock.calls[0]?.[0];
+    expect(passedProps?.initialStores).toEqual([]);
+    expect(passedProps?.initialCapabilities?.shippingAddress).toBeFalsy();
+    expect(passedProps?.initialCapabilities?.defaultPaymentHandle).toBeFalsy();
+  });
+
+  it('skips config, auth, and database reads during STATIC_EXPORT builds', async () => {
     const prevStaticExport = process.env.STATIC_EXPORT;
     process.env.STATIC_EXPORT = 'true';
     try {
@@ -203,15 +335,18 @@ describe('/registry Server Component SSR hydration', () => {
       render(view);
 
       expect(screen.getByTestId('registry-page-ssr')).toBeInTheDocument();
+      expect(mockGetAppConfig).not.toHaveBeenCalled();
       expect(mockIsAdminRequest).not.toHaveBeenCalled();
       expect(mockIsGuestRequest).not.toHaveBeenCalled();
       expect(mockGetGuestInviteSession).not.toHaveBeenCalled();
       expect(mockGetAllItems).not.toHaveBeenCalled();
       expect(mockGetExternalRegistries).not.toHaveBeenCalled();
+      expect(mockGetCatalogMetadata).not.toHaveBeenCalled();
       expect(mockGetActiveCatalogCapabilitiesSummary).not.toHaveBeenCalled();
 
       const passedProps = mockRegistryPageSpy.mock.calls[0]?.[0];
       expect(passedProps?.initialItems).toBeUndefined();
+      expect(passedProps?.initialFacets).toBeUndefined();
       expect(passedProps?.initialSession).toBeUndefined();
       expect(passedProps?.initialIsAdmin).toBeUndefined();
     } finally {

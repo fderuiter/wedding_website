@@ -22,6 +22,7 @@ import {
 } from '@/lib/sampleData/builder';
 import type {
   ActiveCatalogCapabilitiesSummary,
+  GetCatalogMetadataOptions,
   IRegistryRepository,
   GetClaimHubContributionsParams,
   GetItemLookupsOptions,
@@ -29,6 +30,9 @@ import type {
   GetExternalRegistriesOptions,
   PaginatedRegistryItemLookups,
   PaginatedRegistryItems,
+  RegistryCatalogFacets,
+  RegistryCatalogMetadata,
+  RegistryGiftTypeFilter,
   RegistryItemLookup,
   CreateRegistryItemInput,
   ContributorDeleteResult,
@@ -67,20 +71,50 @@ const MAX_ACTIVE_HOUSEHOLD_RESERVATIONS = 5;
 class RegistryRepository implements IRegistryRepository {
   constructor(public client: any = prisma) {}
 
+  private normalizeCategories(category?: string, categories?: string[]): string[] {
+    const raw: string[] = [];
+    if (Array.isArray(categories)) {
+      raw.push(...categories);
+    }
+    if (typeof category === 'string' && category.trim()) {
+      raw.push(category);
+    }
+    const deduped = new Set<string>();
+    for (const entry of raw) {
+      const trimmed = entry.trim();
+      if (trimmed && trimmed !== 'All') {
+        deduped.add(trimmed);
+      }
+    }
+    return Array.from(deduped);
+  }
+
   private buildItemQueryParams(options: {
     page?: number;
     limit?: number;
     category?: string;
+    categories?: string[];
     minPrice?: number;
     maxPrice?: number;
+    giftType?: RegistryGiftTypeFilter;
+    groupGiftsOnly?: boolean;
+    availableOnly?: boolean;
+    search?: string;
+    excludeGroupGiftingRestricted?: boolean;
     sortBy?: string;
   }) {
     const {
       page = 1,
       limit = REGISTRY_DEFAULT_PAGE_LIMIT,
       category,
+      categories,
       minPrice,
       maxPrice,
+      giftType,
+      groupGiftsOnly,
+      availableOnly,
+      search,
+      excludeGroupGiftingRestricted = false,
       sortBy,
     } = options;
 
@@ -92,10 +126,22 @@ class RegistryRepository implements IRegistryRepository {
     const skip = (normalizedPage - 1) * normalizedLimit;
     const take = normalizedLimit;
 
+    const normalizedCategories = this.normalizeCategories(category, categories);
+    const trimmedSearch = search?.trim() || undefined;
+    const effectiveGiftType: RegistryGiftTypeFilter | undefined =
+      excludeGroupGiftingRestricted ? undefined : giftType;
+    const effectiveGroupGiftsOnly =
+      Boolean(groupGiftsOnly) && !excludeGroupGiftingRestricted;
+
     const where: Record<string, unknown> = {};
-    if (category && category.trim()) {
-      where.category = category.trim();
+    const andClauses: Array<Record<string, unknown>> = [];
+
+    if (normalizedCategories.length === 1) {
+      where.category = normalizedCategories[0];
+    } else if (normalizedCategories.length > 1) {
+      where.category = { in: normalizedCategories };
     }
+
     if (minPrice !== undefined || maxPrice !== undefined) {
       const priceFilter: { gte?: number; lte?: number } = {};
       if (minPrice !== undefined) {
@@ -107,11 +153,53 @@ class RegistryRepository implements IRegistryRepository {
       where.price = priceFilter;
     }
 
+    if (excludeGroupGiftingRestricted) {
+      andClauses.push({
+        itemType: { notIn: ['CASH_FUND', 'EXPERIENCE_FUND'] },
+      });
+    } else if (effectiveGiftType === 'FUND') {
+      andClauses.push({
+        itemType: { in: ['CASH_FUND', 'EXPERIENCE_FUND'] },
+      });
+    } else if (effectiveGiftType === 'PHYSICAL') {
+      andClauses.push({
+        itemType: { notIn: ['CASH_FUND', 'EXPERIENCE_FUND'] },
+      });
+    }
+
+    if (effectiveGroupGiftsOnly) {
+      where.isGroupGift = true;
+    }
+
+    if (availableOnly) {
+      where.purchased = false;
+    }
+
+    if (trimmedSearch) {
+      andClauses.push({
+        OR: [
+          { name: { contains: trimmedSearch, mode: 'insensitive' } },
+          { description: { contains: trimmedSearch, mode: 'insensitive' } },
+        ],
+      });
+    }
+
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
+    }
+
     let orderBy: Array<Record<string, 'asc' | 'desc'>> = [];
     if (sortBy === 'price-asc') {
       orderBy = [{ price: 'asc' }];
     } else if (sortBy === 'price-desc') {
       orderBy = [{ price: 'desc' }];
+    } else if (sortBy === 'most-wanted') {
+      orderBy = [
+        { isMostWanted: 'desc' },
+        { displayOrder: 'asc' },
+        { amountContributed: 'desc' },
+        { createdAt: 'desc' },
+      ];
     } else {
       orderBy = [
         { isMostWanted: 'desc' },
@@ -128,8 +216,14 @@ class RegistryRepository implements IRegistryRepository {
       skip,
       take,
       category,
+      normalizedCategories,
       minPrice,
       maxPrice,
+      giftType: effectiveGiftType,
+      groupGiftsOnly: effectiveGroupGiftsOnly,
+      availableOnly: Boolean(availableOnly),
+      search: trimmedSearch,
+      excludeGroupGiftingRestricted,
       sortBy,
       queryWhere,
       orderBy,
@@ -138,24 +232,42 @@ class RegistryRepository implements IRegistryRepository {
 
   private filterAndSortSeededItems<
     T extends {
+      name?: string;
+      description?: string;
       category: string;
       price: number;
+      itemType?: string | null;
+      isGroupGift?: boolean | null;
+      purchased?: boolean | null;
       isMostWanted?: boolean;
       displayOrder?: number;
+      amountContributed?: number | null;
+      contributors?: unknown[];
     },
   >(
     items: T[],
     options: {
       category?: string;
+      categories?: string[];
       minPrice?: number;
       maxPrice?: number;
+      giftType?: RegistryGiftTypeFilter;
+      groupGiftsOnly?: boolean;
+      availableOnly?: boolean;
+      search?: string;
+      excludeGroupGiftingRestricted?: boolean;
       sortBy?: string;
     }
   ): T[] {
-    let seeded = items;
-    if (options.category && options.category.trim()) {
-      const targetCategory = options.category.trim();
-      seeded = seeded.filter((item) => item.category === targetCategory);
+    let seeded = [...items];
+    if (options.excludeGroupGiftingRestricted) {
+      seeded = projectGuestRegistryItems(seeded, false);
+    }
+
+    const targetCategories = this.normalizeCategories(options.category, options.categories);
+    if (targetCategories.length > 0) {
+      const categorySet = new Set(targetCategories);
+      seeded = seeded.filter((item) => categorySet.has(item.category));
     }
     if (options.minPrice !== undefined) {
       seeded = seeded.filter((item) => item.price >= options.minPrice!);
@@ -163,11 +275,41 @@ class RegistryRepository implements IRegistryRepository {
     if (options.maxPrice !== undefined) {
       seeded = seeded.filter((item) => item.price <= options.maxPrice!);
     }
+    if (!options.excludeGroupGiftingRestricted && options.giftType && options.giftType !== 'ALL') {
+      seeded = seeded.filter((item) => {
+        const isFund = item.itemType === 'CASH_FUND' || item.itemType === 'EXPERIENCE_FUND';
+        return options.giftType === 'FUND' ? isFund : !isFund;
+      });
+    }
+    if (!options.excludeGroupGiftingRestricted && options.groupGiftsOnly) {
+      seeded = seeded.filter((item) => Boolean(item.isGroupGift));
+    }
+    if (options.availableOnly) {
+      seeded = seeded.filter((item) => !item.purchased);
+    }
+    if (options.search && options.search.trim()) {
+      const needle = options.search.trim().toLowerCase();
+      seeded = seeded.filter(
+        (item) =>
+          (item.name?.toLowerCase().includes(needle) ?? false) ||
+          (item.description?.toLowerCase().includes(needle) ?? false)
+      );
+    }
 
     if (options.sortBy === 'price-asc') {
       seeded.sort((a, b) => a.price - b.price);
     } else if (options.sortBy === 'price-desc') {
       seeded.sort((a, b) => b.price - a.price);
+    } else if (options.sortBy === 'most-wanted') {
+      seeded.sort((a, b) => {
+        const priorityDiff = Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted));
+        if (priorityDiff !== 0) return priorityDiff;
+        const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+        const contributedDiff = (b.amountContributed ?? 0) - (a.amountContributed ?? 0);
+        if (contributedDiff !== 0) return contributedDiff;
+        return (b.contributors?.length ?? 0) - (a.contributors?.length ?? 0);
+      });
     } else {
       seeded.sort((a, b) => {
         const priorityDiff = Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted));
@@ -192,8 +334,14 @@ class RegistryRepository implements IRegistryRepository {
       skip,
       take,
       category,
+      normalizedCategories,
       minPrice,
       maxPrice,
+      giftType,
+      groupGiftsOnly,
+      availableOnly,
+      search,
+      excludeGroupGiftingRestricted,
       sortBy,
       queryWhere,
       orderBy,
@@ -204,7 +352,18 @@ class RegistryRepository implements IRegistryRepository {
         buildArchetypeSeedData('classic').registryItems.map((item) =>
           includeContributors ? item : { ...item, contributors: [] }
         ),
-        { category, minPrice, maxPrice, sortBy }
+        {
+          category,
+          categories: normalizedCategories,
+          minPrice,
+          maxPrice,
+          giftType,
+          groupGiftsOnly,
+          availableOnly,
+          search,
+          excludeGroupGiftingRestricted,
+          sortBy,
+        }
       );
 
       const total = seeded.length;
@@ -258,29 +417,41 @@ class RegistryRepository implements IRegistryRepository {
    * without relation joins or full schema parsing.
    */
   async getItemLookups(options: GetItemLookupsOptions = {}): Promise<PaginatedRegistryItemLookups> {
-    const { excludeGroupGiftingRestricted = false } = options;
     const {
       normalizedPage,
       normalizedLimit,
       skip,
       take,
       category,
+      normalizedCategories,
       minPrice,
       maxPrice,
+      giftType,
+      groupGiftsOnly,
+      availableOnly,
+      search,
+      excludeGroupGiftingRestricted,
       sortBy,
       queryWhere,
       orderBy,
     } = this.buildItemQueryParams(options);
 
     if (isStaticExportBuild()) {
-      let seeded = this.filterAndSortSeededItems(
+      const seeded = this.filterAndSortSeededItems(
         [...buildArchetypeSeedData('classic').registryItems],
-        { category, minPrice, maxPrice, sortBy }
+        {
+          category,
+          categories: normalizedCategories,
+          minPrice,
+          maxPrice,
+          giftType,
+          groupGiftsOnly,
+          availableOnly,
+          search,
+          excludeGroupGiftingRestricted,
+          sortBy,
+        }
       );
-
-      if (excludeGroupGiftingRestricted) {
-        seeded = projectGuestRegistryItems(seeded, false);
-      }
 
       const total = seeded.length;
       const items: RegistryItemLookup[] = seeded
@@ -492,6 +663,190 @@ class RegistryRepository implements IRegistryRepository {
       hasActivePhysicalItems: true,
       hasActiveFundsOrGroupGifts: true,
       hasActiveExternalRegistries: true,
+    };
+  }
+
+  private computeFacetsFromRows(
+    rows: Array<{
+      category?: string | null;
+      itemType?: string | null;
+      price?: number | null;
+      _min?: { price?: number | null };
+      _max?: { price?: number | null };
+    }>
+  ): RegistryCatalogFacets {
+    const categorySet = new Set<string>();
+    let minPrice: number | null = null;
+    let maxPrice: number | null = null;
+    let hasPhysicalItems = false;
+
+    for (const row of rows) {
+      const trimmedCategory = typeof row.category === 'string' ? row.category.trim() : '';
+      if (trimmedCategory) {
+        categorySet.add(trimmedCategory);
+      }
+      if (row.itemType !== 'CASH_FUND' && row.itemType !== 'EXPERIENCE_FUND') {
+        hasPhysicalItems = true;
+      }
+      const rowMin =
+        typeof row._min?.price === 'number'
+          ? row._min.price
+          : typeof row.price === 'number'
+            ? row.price
+            : null;
+      const rowMax =
+        typeof row._max?.price === 'number'
+          ? row._max.price
+          : typeof row.price === 'number'
+            ? row.price
+            : null;
+      if (rowMin !== null && Number.isFinite(rowMin)) {
+        minPrice = minPrice === null ? rowMin : Math.min(minPrice, rowMin);
+      }
+      if (rowMax !== null && Number.isFinite(rowMax)) {
+        maxPrice = maxPrice === null ? rowMax : Math.max(maxPrice, rowMax);
+      }
+    }
+
+    return {
+      categories: Array.from(categorySet).sort(),
+      minPrice: minPrice === null ? null : Math.floor(minPrice),
+      maxPrice: maxPrice === null ? null : Math.ceil(maxPrice),
+      hasPhysicalItems,
+    };
+  }
+
+  /**
+   * Computes lightweight full-catalog facets (`categories`, `minPrice`, `maxPrice`,
+   * `hasPhysicalItems`) and optionally checks viewer capability flags without scanning
+   * full item rows or duplicating ExternalRegistry queries.
+   */
+  async getCatalogMetadata(
+    options: GetCatalogMetadataOptions = {}
+  ): Promise<RegistryCatalogMetadata> {
+    const {
+      excludeGroupGiftingRestricted = false,
+      includePhysicalCapabilityCheck = false,
+      includeFundsOrGroupGiftsCapabilityCheck = false,
+    } = options;
+
+    if (isStaticExportBuild()) {
+      const seedData = buildArchetypeSeedData('classic');
+      const allSeeded = seedData.registryItems;
+      const visibleSeeded = excludeGroupGiftingRestricted
+        ? projectGuestRegistryItems(allSeeded, false)
+        : allSeeded;
+      const nonSample = allSeeded.filter((item) => !item.isSample);
+      return {
+        facets: this.computeFacetsFromRows(visibleSeeded),
+        hasActivePhysicalItems: includePhysicalCapabilityCheck
+          ? nonSample.some(
+            (item) =>
+              (item.itemType ?? 'PHYSICAL') === 'PHYSICAL' &&
+                (/^https?:\/\//i.test(item.vendorUrl?.trim() ?? '') || Boolean(item.isGroupGift))
+          )
+          : false,
+        hasActiveFundsOrGroupGifts: includeFundsOrGroupGiftsCapabilityCheck
+          ? nonSample.some(
+            (item) =>
+              (!item.purchased ||
+                  (item.contributors ?? []).some((c) => c.status === 'RESERVED')) &&
+                (item.itemType === 'CASH_FUND' ||
+                  item.itemType === 'EXPERIENCE_FUND' ||
+                  Boolean(item.isGroupGift)) &&
+                !item.paymentHandle?.trim()
+          )
+          : false,
+      };
+    }
+
+    const facetWhere = excludeGroupGiftingRestricted
+      ? { itemType: { notIn: ['CASH_FUND', 'EXPERIENCE_FUND'] } }
+      : undefined;
+
+    const facetsPromise: Promise<RegistryCatalogFacets> =
+      typeof this.client?.registryItem?.groupBy === 'function'
+        ? this.client.registryItem
+          .groupBy({
+            by: ['category', 'itemType'],
+            ...(facetWhere ? { where: facetWhere } : {}),
+            _min: { price: true },
+            _max: { price: true },
+          })
+          .then((rows: Array<{ category?: string | null; itemType?: string | null; _min?: { price?: number | null }; _max?: { price?: number | null } }>) =>
+            this.computeFacetsFromRows(rows)
+          )
+        : typeof this.client?.registryItem?.findMany === 'function'
+          ? this.client.registryItem
+            .findMany({
+              ...(facetWhere ? { where: facetWhere } : {}),
+              select: { category: true, price: true, itemType: true },
+            })
+            .then((rows: Array<{ category?: string | null; price?: number | null; itemType?: string | null }>) =>
+              this.computeFacetsFromRows(rows)
+            )
+          : Promise.resolve({
+            categories: [],
+            minPrice: null,
+            maxPrice: null,
+            hasPhysicalItems: false,
+          });
+
+    const canFindFirst = typeof this.client?.registryItem?.findFirst === 'function';
+
+    const physicalPromise =
+      includePhysicalCapabilityCheck && canFindFirst
+        ? this.client.registryItem.findFirst({
+          where: {
+            isSample: false,
+            itemType: 'PHYSICAL',
+            OR: [
+              { vendorUrl: { startsWith: 'http://', mode: 'insensitive' } },
+              { vendorUrl: { startsWith: 'https://', mode: 'insensitive' } },
+              { isGroupGift: true },
+            ],
+          },
+          select: { id: true },
+        })
+        : Promise.resolve(includePhysicalCapabilityCheck ? true : null);
+
+    const fundsOrGroupPromise =
+      includeFundsOrGroupGiftsCapabilityCheck && canFindFirst
+        ? this.client.registryItem.findFirst({
+          where: {
+            isSample: false,
+            AND: [
+              {
+                OR: [
+                  { purchased: false },
+                  { contributors: { some: { status: 'RESERVED' } } },
+                ],
+              },
+              {
+                OR: [
+                  { itemType: { in: ['CASH_FUND', 'EXPERIENCE_FUND'] } },
+                  { isGroupGift: true },
+                ],
+              },
+              {
+                OR: [{ paymentHandle: null }, { paymentHandle: '' }],
+              },
+            ],
+          },
+          select: { id: true },
+        })
+        : Promise.resolve(includeFundsOrGroupGiftsCapabilityCheck ? true : null);
+
+    const [facets, activePhysical, activeFundOrGroup] = await Promise.all([
+      facetsPromise,
+      physicalPromise,
+      fundsOrGroupPromise,
+    ]);
+
+    return {
+      facets,
+      hasActivePhysicalItems: Boolean(activePhysical),
+      hasActiveFundsOrGroupGifts: Boolean(activeFundOrGroup),
     };
   }
 

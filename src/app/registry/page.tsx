@@ -10,12 +10,13 @@ import {
   formatRegistryItemsForViewer,
   RegistryPage,
   registryService,
+  resolveRegistryCapabilityQueryNeeds,
   type InitialGuestSession,
   type RegistryPageProps,
 } from '@/features/registry';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
-import { REGISTRY_MAX_CATALOG_LIMIT } from '@/utils/registryPagination';
+import { REGISTRY_INITIAL_VISIBLE_ITEMS } from '@/utils/registryPagination';
 
 export const metadata: Metadata = createPageMetadata({
   title: 'Gift Registry',
@@ -23,41 +24,65 @@ export const metadata: Metadata = createPageMetadata({
   canonical: '/registry',
 });
 
-async function loadRegistryServerProps(
-  config: Awaited<ReturnType<typeof getAppConfig>>
-): Promise<RegistryPageProps | null> {
-  try {
-    const [isAdmin, hasPasscodeSession, inviteSession, catalogSummary] = await Promise.all([
-      isAdminRequest().catch(() => false),
-      isGuestRequest().catch(() => false),
-      getGuestInviteSession().catch(() => null),
-      registryService.getActiveCatalogCapabilitiesSummary(),
-    ]);
+interface Wave1Context {
+  config: Awaited<ReturnType<typeof getAppConfig>>;
+  isAdmin: boolean;
+  hasPasscodeSession: boolean;
+  inviteSession: Awaited<ReturnType<typeof getGuestInviteSession>>;
+}
 
-    const [rawItemsResult, initialStores] = await Promise.all([
+async function loadRegistryServerProps({
+  config,
+  isAdmin,
+  hasPasscodeSession,
+  inviteSession,
+}: Wave1Context): Promise<RegistryPageProps | null> {
+  try {
+    const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
+    const excludeGroupGiftingRestricted = !isAdmin && !groupGiftingEnabled;
+    const capabilityNeeds = resolveRegistryCapabilityQueryNeeds({
+      config,
+      isAdmin,
+      isPasscodeGuest: hasPasscodeSession,
+      guestSession: inviteSession,
+    });
+
+    const [rawItemsResult, initialStores, catalogMetadata] = await Promise.all([
       registryService.getAllItems({
         page: 1,
-        limit: REGISTRY_MAX_CATALOG_LIMIT,
+        limit: REGISTRY_INITIAL_VISIBLE_ITEMS,
         includeContributors: isAdmin,
+        ...(excludeGroupGiftingRestricted ? { excludeGroupGiftingRestricted: true } : {}),
       }),
       registryService.getExternalRegistries({
         includeHidden: false,
         includeSample: isAdmin,
       }),
+      registryService.getCatalogMetadata({
+        excludeGroupGiftingRestricted,
+        includePhysicalCapabilityCheck: capabilityNeeds.needsPhysicalItemsCheck,
+        includeFundsOrGroupGiftsCapabilityCheck: capabilityNeeds.needsFundsOrGroupGiftsCheck,
+      }),
     ]);
 
-    const groupGiftingEnabled = isFeatureEnabled('groupGifting', config.modules);
     const initialItems = formatRegistryItemsForViewer(rawItemsResult, {
       isAdmin,
       groupGiftingEnabled,
-      fallbackLimit: REGISTRY_MAX_CATALOG_LIMIT,
+      fallbackLimit: REGISTRY_INITIAL_VISIBLE_ITEMS,
     });
+    const hasActiveExternalRegistries = initialStores.some(
+      (store) => !store.isSample && store.isVisible !== false
+    );
     const initialCapabilities = buildRegistryCapabilities({
       config,
       isAdmin,
       isPasscodeGuest: hasPasscodeSession,
       guestSession: inviteSession,
-      catalogSummary,
+      catalogSummary: {
+        hasActivePhysicalItems: catalogMetadata.hasActivePhysicalItems,
+        hasActiveFundsOrGroupGifts: catalogMetadata.hasActiveFundsOrGroupGifts,
+        hasActiveExternalRegistries,
+      },
     });
     const initialSession: InitialGuestSession = inviteSession
       ? {
@@ -77,6 +102,7 @@ async function loadRegistryServerProps(
 
     return {
       initialItems,
+      initialFacets: catalogMetadata.facets,
       initialStores,
       initialCapabilities,
       initialSession,
@@ -89,16 +115,27 @@ async function loadRegistryServerProps(
 }
 
 export default async function Page() {
-  const config = await getAppConfig();
-  if (!isFeatureEnabled('registry', config.modules)) {
-    notFound();
-  }
-
   if (isStaticExportBuild()) {
     return <RegistryPage />;
   }
 
-  const serverProps = await loadRegistryServerProps(config);
+  const [config, isAdmin, hasPasscodeSession, inviteSession] = await Promise.all([
+    getAppConfig(),
+    isAdminRequest().catch(() => false),
+    isGuestRequest().catch(() => false),
+    getGuestInviteSession().catch(() => null),
+  ]);
+
+  if (!isFeatureEnabled('registry', config.modules)) {
+    notFound();
+  }
+
+  const serverProps = await loadRegistryServerProps({
+    config,
+    isAdmin,
+    hasPasscodeSession,
+    inviteSession,
+  });
   if (!serverProps) {
     return <RegistryPage />;
   }

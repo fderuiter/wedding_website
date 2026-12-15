@@ -10,6 +10,7 @@ import type {
   ContributorLifecycleResult,
   ContributorRecord,
   CreateRegistryItemInput,
+  GetCatalogMetadataOptions,
   GetClaimHubContributionsParams,
   GetExternalRegistriesOptions,
   GetItemLookupsOptions,
@@ -18,6 +19,7 @@ import type {
   OrderTrackingDetails,
   PaginatedRegistryItemLookups,
   PaginatedRegistryItems,
+  RegistryCatalogMetadata,
   RegistryItem,
   StripeLedgerReconciliationResult,
 } from './types';
@@ -77,6 +79,30 @@ class RegistryService {
       hasActivePhysicalItems: true,
       hasActiveFundsOrGroupGifts: true,
       hasActiveExternalRegistries: true,
+    };
+  }
+
+  /**
+   * Computes lightweight full-catalog facets and optional capability flags.
+   */
+  async getCatalogMetadata(
+    options?: GetCatalogMetadataOptions
+  ): Promise<RegistryCatalogMetadata> {
+    if (typeof this.repository.getCatalogMetadata === 'function') {
+      return this.repository.getCatalogMetadata(options);
+    }
+    if (typeof registryRepository.getCatalogMetadata === 'function') {
+      return registryRepository.getCatalogMetadata(options);
+    }
+    return {
+      facets: {
+        categories: [],
+        minPrice: null,
+        maxPrice: null,
+        hasPhysicalItems: false,
+      },
+      hasActivePhysicalItems: Boolean(options?.includePhysicalCapabilityCheck),
+      hasActiveFundsOrGroupGifts: Boolean(options?.includeFundsOrGroupGiftsCapabilityCheck),
     };
   }
 
