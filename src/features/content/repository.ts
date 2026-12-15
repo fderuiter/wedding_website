@@ -91,12 +91,14 @@ export class ContentRepository implements IContentRepository {
         parseStoredPhotoNode(n)
       );
       const total = seedPending.length;
-      const photos = seedPending.slice(skip, skip + take);
       const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+      const resolvedPage = total > 0 ? Math.min(page, totalPages) : 1;
+      const resolvedSkip = (resolvedPage - 1) * limit;
+      const photos = seedPending.slice(resolvedSkip, resolvedSkip + take);
       return {
         photos,
         total,
-        page,
+        page: resolvedPage,
         limit,
         totalPages,
       };
@@ -127,7 +129,7 @@ export class ContentRepository implements IContentRepository {
       ],
     };
 
-    const [total, nodes] = await Promise.all([
+    const [total, initialNodes] = await Promise.all([
       this.client.contentNode.count({ where }),
       this.client.contentNode.findMany({
         where,
@@ -137,13 +139,26 @@ export class ContentRepository implements IContentRepository {
       }),
     ]);
 
-    const photos = nodes.map((n: any) => parseStoredPhotoNode(n));
     const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+    let resolvedPage = total > 0 ? page : 1;
+    let nodes = initialNodes;
+
+    if (total > 0 && page > totalPages) {
+      resolvedPage = totalPages;
+      nodes = await this.client.contentNode.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        skip: (resolvedPage - 1) * limit,
+        take,
+      });
+    }
+
+    const photos = nodes.map((n: any) => parseStoredPhotoNode(n));
 
     return {
       photos,
       total,
-      page,
+      page: resolvedPage,
       limit,
       totalPages,
     };

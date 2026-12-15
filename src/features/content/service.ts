@@ -240,14 +240,15 @@ export class ContentService {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
 
     const total = filtered.length;
-    const skip = (page - 1) * limit;
-    const paginatedPhotos = filtered.slice(skip, skip + limit);
     const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
+    const resolvedPage = total > 0 ? Math.min(page, totalPages) : 1;
+    const skip = (resolvedPage - 1) * limit;
+    const paginatedPhotos = filtered.slice(skip, skip + limit);
 
     return Object.assign([...paginatedPhotos], {
       photos: paginatedPhotos,
       total,
-      page,
+      page: resolvedPage,
       limit,
       totalPages,
     }) as any;

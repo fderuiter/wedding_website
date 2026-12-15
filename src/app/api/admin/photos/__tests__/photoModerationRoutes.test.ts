@@ -146,6 +146,44 @@ describe('Admin Photo Moderation Routes', () => {
       });
       expect(mockContentService.getPendingPhotos).toHaveBeenCalledWith({ page: undefined, limit: undefined });
     });
+
+    it('returns clamped pagination.page and X-Page header when requested page exceeds totalPages', async () => {
+      const page2Photos = Array.from({ length: 5 }, (_, idx) => ({
+        id: `p-page2-${idx + 1}`,
+        title: `Pending Photo ${idx + 21}`,
+        data: { status: 'PENDING', isVisible: false },
+      }));
+      const mockResult: any = Object.assign([...page2Photos], {
+        photos: page2Photos,
+        total: 25,
+        page: 2,
+        limit: 20,
+        totalPages: 2,
+      });
+      (mockContentService.getPendingPhotos as jest.Mock).mockResolvedValueOnce(mockResult);
+
+      const req = new NextRequest('http://localhost:3000/api/admin/photos/moderation?page=5&limit=20');
+      const res = await getModerationQueue(req);
+      const json = await res.json();
+
+      expect(res.status).toBe(200);
+      expect(json.success).toBe(true);
+      expect(json.pendingCount).toBe(25);
+      expect(json.count).toBe(5);
+      expect(json.photos).toEqual(page2Photos);
+      expect(json.data).toEqual(page2Photos);
+      expect(json.pagination).toEqual({
+        page: 2,
+        limit: 20,
+        total: 25,
+        totalPages: 2,
+      });
+      expect(res.headers.get('X-Total-Count')).toBe('25');
+      expect(res.headers.get('X-Page')).toBe('2');
+      expect(res.headers.get('X-Limit')).toBe('20');
+      expect(res.headers.get('X-Total-Pages')).toBe('2');
+      expect(mockContentService.getPendingPhotos).toHaveBeenCalledWith({ page: 5, limit: 20 });
+    });
   });
 
   describe('PATCH /api/admin/photos/moderation', () => {

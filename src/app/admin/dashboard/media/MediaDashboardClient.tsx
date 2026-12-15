@@ -138,6 +138,7 @@ interface PendingPhotoCardProps {
   photo: PendingPhoto;
   draft: PendingDraft | undefined;
   isSelected: boolean;
+  isModerating: boolean;
   itemError: string | undefined;
   onToggleSelect: (id: string) => void;
   onUpdateDraft: (photo: PendingPhoto, patch: Partial<PendingDraft>) => void;
@@ -149,6 +150,7 @@ const PendingPhotoCard = memo(function PendingPhotoCard({
   photo,
   draft,
   isSelected,
+  isModerating,
   itemError,
   onToggleSelect,
   onUpdateDraft,
@@ -285,6 +287,8 @@ const PendingPhotoCard = memo(function PendingPhotoCard({
         <Button
           variant="success"
           size="sm"
+          disabled={isModerating}
+          busy={isModerating}
           data-testid={`approve-photo-${photo.id}`}
           onClick={() => onApprove(photo.id)}
           className="flex-1 flex items-center justify-center gap-1 text-xs py-2"
@@ -296,6 +300,8 @@ const PendingPhotoCard = memo(function PendingPhotoCard({
         <Button
           variant="danger"
           size="sm"
+          disabled={isModerating}
+          busy={isModerating}
           data-testid={`reject-photo-${photo.id}`}
           onClick={() => onReject(photo.id)}
           className="flex-1 flex items-center justify-center gap-1 text-xs py-2"
@@ -583,6 +589,13 @@ function MediaDashboardContent({
     pendingEditsRef.current = pendingEdits;
   }, [pendingEdits]);
   const [pendingItemErrors, setPendingItemErrors] = useState<Record<string, string>>({});
+  const [inFlightPendingIds, setInFlightPendingIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const inFlightPendingIdsRef = useRef<Set<string>>(new Set());
+  const [isBatchModerating, setIsBatchModerating] = useState(false);
+  const isBatchModeratingRef = useRef(false);
+  const isBatchConfirmingRef = useRef(false);
   const [isExporting, setIsExporting] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const { confirm, addToast } = useToast();
@@ -676,6 +689,7 @@ function MediaDashboardContent({
         if (typeof document === 'undefined') return null;
         return (
           document.querySelector<HTMLElement>('[data-testid^="approve-photo-"]') ??
+          document.querySelector<HTMLElement>('[data-testid="moderation-recover-page-btn"]:not(:disabled)') ??
           document.querySelector<HTMLElement>('[data-testid="moderation-prev-page-btn"]:not(:disabled)') ??
           document.querySelector<HTMLElement>('[data-testid="moderation-next-page-btn"]:not(:disabled)') ??
           document.querySelector<HTMLElement>('[data-testid="empty-moderation-queue"]') ??
@@ -707,30 +721,59 @@ function MediaDashboardContent({
     });
   }, []);
 
+  const lockPendingIds = useCallback((ids: string[]): boolean => {
+    if (ids.length === 0) return false;
+    if (isBatchModeratingRef.current) return false;
+    if (ids.some((id) => inFlightPendingIdsRef.current.has(id))) return false;
+    for (const id of ids) {
+      inFlightPendingIdsRef.current.add(id);
+    }
+    setInFlightPendingIds(new Set(inFlightPendingIdsRef.current));
+    return true;
+  }, []);
+
+  const unlockPendingIds = useCallback((ids: string[]) => {
+    let changed = false;
+    for (const id of ids) {
+      if (inFlightPendingIdsRef.current.delete(id)) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      setInFlightPendingIds(new Set(inFlightPendingIdsRef.current));
+    }
+  }, []);
+
   const reconcilePendingAfterRemoval = useCallback(
     async (removedIds: string[]) => {
       if (removedIds.length === 0) return;
       const removedSet = new Set(removedIds);
+      const uniqueRemovedCount = removedSet.size;
       const removedVisibleCount = pendingPhotos.filter((p) => removedSet.has(p.id)).length;
-      if (removedVisibleCount === 0) return;
-
-      const remainingOnPage = pendingPhotos.length - removedVisibleCount;
-      const nextTotal = Math.max(0, effectivePendingTotal - removedVisibleCount);
+      const hasOffPageRemoval = removedVisibleCount < uniqueRemovedCount;
+      const nextTotal = Math.max(0, effectivePendingTotal - uniqueRemovedCount);
+      const safeLimit = Math.max(1, pendingLimit);
+      const nextTotalPages = nextTotal > 0 ? Math.ceil(nextTotal / safeLimit) : 0;
       const hadOffPageItems =
-        effectivePendingTotal > pendingPhotos.length || pendingTotalPages > 1 || pendingPage > 1;
+        hasOffPageRemoval ||
+        effectivePendingTotal > pendingPhotos.length ||
+        pendingTotalPages > 1 ||
+        pendingPage > 1;
 
-      setPendingPhotos((prev) => prev.filter((p) => !removedSet.has(p.id)));
+      if (removedVisibleCount > 0) {
+        setPendingPhotos((prev) => prev.filter((p) => !removedSet.has(p.id)));
+      }
       setPendingTotal(nextTotal);
 
       if (hadOffPageItems && nextTotal > 0) {
-        const targetModerationPage =
-          remainingOnPage === 0 && pendingPage > 1 ? pendingPage - 1 : pendingPage;
+        const targetModerationPage = Math.min(pendingPage, nextTotalPages);
         await fetchPendingPhotos(targetModerationPage);
       }
     },
     [
       effectivePendingTotal,
       fetchPendingPhotos,
+      pendingLimit,
       pendingPage,
       pendingPhotos,
       pendingTotalPages,
@@ -777,6 +820,7 @@ function MediaDashboardContent({
 
   const handleApprove = useCallback(
     async (id: string) => {
+      if (!lockPendingIds([id])) return;
       try {
         const draftOverride = pendingEditsRef.current[id];
         const payload = draftOverride
@@ -811,6 +855,8 @@ function MediaDashboardContent({
         announcePoliteStatus(
           `Photo approval failed (${detail}). Item remains in the moderation queue for retry.`
         );
+      } finally {
+        unlockPendingIds([id]);
       }
     },
     [
@@ -818,19 +864,22 @@ function MediaDashboardContent({
       announcePoliteStatus,
       clearPendingItemError,
       fetchMedia,
+      lockPendingIds,
       page,
       reconcilePendingAfterRemoval,
       scheduleModerationFocusHandoff,
+      unlockPendingIds,
     ]
   );
 
   const handleReject = useCallback(
     async (id: string) => {
-      const confirmed = await confirm(
-        'Reject this photo? Rejecting permanently deletes the uploaded photo and cannot be undone.'
-      );
-      if (!confirmed) return;
+      if (!lockPendingIds([id])) return;
       try {
+        const confirmed = await confirm(
+          'Reject this photo? Rejecting permanently deletes the uploaded photo and cannot be undone.'
+        );
+        if (!confirmed) return;
         await apiClient.patch('/api/admin/photos/moderation', { id, action: 'reject' });
         setSelectedPendingIds((prev) => prev.filter((i) => i !== id));
         setPendingEdits((prev) => {
@@ -855,6 +904,8 @@ function MediaDashboardContent({
         announcePoliteStatus(
           `Photo rejection failed (${detail}). Item remains in the moderation queue for retry.`
         );
+      } finally {
+        unlockPendingIds([id]);
       }
     },
     [
@@ -863,9 +914,11 @@ function MediaDashboardContent({
       clearPendingItemError,
       confirm,
       fetchMedia,
+      lockPendingIds,
       page,
       reconcilePendingAfterRemoval,
       scheduleModerationFocusHandoff,
+      unlockPendingIds,
     ]
   );
 
@@ -934,6 +987,15 @@ function MediaDashboardContent({
 
   const handleBatchApprove = async (idsToApprove: string[] = selectedPendingIds) => {
     if (idsToApprove.length === 0) return;
+    if (isBatchModeratingRef.current || idsToApprove.some((id) => inFlightPendingIdsRef.current.has(id))) {
+      return;
+    }
+    isBatchModeratingRef.current = true;
+    setIsBatchModerating(true);
+    for (const id of idsToApprove) {
+      inFlightPendingIdsRef.current.add(id);
+    }
+    setInFlightPendingIds(new Set(inFlightPendingIdsRef.current));
     try {
       const batchPendingEdits: Record<string, { caption: string; uploaderName: string }> = {};
       for (const id of idsToApprove) {
@@ -1013,11 +1075,24 @@ function MediaDashboardContent({
       announcePoliteStatus(
         `Batch photo approval failed (${detail}). Selected photos remain in the moderation drawer for retry.`
       );
+    } finally {
+      isBatchModeratingRef.current = false;
+      setIsBatchModerating(false);
+      unlockPendingIds(idsToApprove);
     }
   };
 
   const executeBatchReject = async (idsToReject: string[]) => {
     if (idsToReject.length === 0) return;
+    if (isBatchModeratingRef.current || idsToReject.some((id) => inFlightPendingIdsRef.current.has(id))) {
+      return;
+    }
+    isBatchModeratingRef.current = true;
+    setIsBatchModerating(true);
+    for (const id of idsToReject) {
+      inFlightPendingIdsRef.current.add(id);
+    }
+    setInFlightPendingIds(new Set(inFlightPendingIdsRef.current));
     try {
       const res = await apiClient.post('/api/admin/photos/moderation/batch', {
         ids: idsToReject,
@@ -1090,19 +1165,36 @@ function MediaDashboardContent({
       announcePoliteStatus(
         `Batch photo rejection failed (${detail}). Selected photos remain in the moderation drawer for retry.`
       );
+    } finally {
+      isBatchModeratingRef.current = false;
+      setIsBatchModerating(false);
+      unlockPendingIds(idsToReject);
     }
   };
 
   const handleBatchReject = async (idsToReject: string[] = selectedPendingIds) => {
-    if (idsToReject.length === 0) return;
+    if (
+      idsToReject.length === 0 ||
+      isBatchModeratingRef.current ||
+      isBatchConfirmingRef.current ||
+      idsToReject.some((id) => inFlightPendingIdsRef.current.has(id))
+    ) {
+      return;
+    }
     const hasOffPageItems = idsToReject.some((id) => !visiblePendingIdSet.has(id));
     if (hasOffPageItems) {
       setOffPageRejectDialogIds(idsToReject);
       return;
     }
-    const confirmed = await confirm(
-      `Reject ${idsToReject.length} selected photo(s)? Rejecting permanently deletes the uploaded photos and cannot be undone.`
-    );
+    isBatchConfirmingRef.current = true;
+    let confirmed = false;
+    try {
+      confirmed = await confirm(
+        `Reject ${idsToReject.length} selected photo(s)? Rejecting permanently deletes the uploaded photos and cannot be undone.`
+      );
+    } finally {
+      isBatchConfirmingRef.current = false;
+    }
     if (!confirmed) return;
     await executeBatchReject(idsToReject);
   };
@@ -1561,7 +1653,7 @@ function MediaDashboardContent({
               <Icon name="Loader2" className="w-6 h-6 animate-spin text-amber-600 dark:text-amber-400" aria-hidden="true" />
               <p className="text-sm font-medium">Loading guest photos waiting for review...</p>
             </div>
-          ) : pendingPhotos.length === 0 ? (
+          ) : pendingPhotos.length === 0 && effectivePendingTotal === 0 ? (
             <div
               className="text-center py-8 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-xl"
               data-testid="empty-moderation-queue"
@@ -1578,6 +1670,7 @@ function MediaDashboardContent({
                 <Button
                   variant="ghost"
                   size="sm"
+                  disabled={pendingPhotos.length === 0 || isBatchModerating}
                   onClick={toggleSelectAllPendingPhotos}
                   data-testid="select-all-pending-btn"
                 >
@@ -1615,7 +1708,8 @@ function MediaDashboardContent({
                   <Button
                     variant="success"
                     size="sm"
-                    disabled={selectedPendingIds.length === 0}
+                    disabled={selectedPendingIds.length === 0 || isBatchModerating}
+                    busy={isBatchModerating}
                     onClick={() => handleBatchApprove()}
                     data-testid="batch-approve-btn"
                   >
@@ -1624,7 +1718,8 @@ function MediaDashboardContent({
                   <Button
                     variant="danger"
                     size="sm"
-                    disabled={selectedPendingIds.length === 0}
+                    disabled={selectedPendingIds.length === 0 || isBatchModerating}
+                    busy={isBatchModerating}
                     onClick={() => handleBatchReject()}
                     data-testid="batch-reject-btn"
                   >
@@ -1633,24 +1728,57 @@ function MediaDashboardContent({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="pending-photos-list">
-                {pendingPhotos.map((photo) => (
-                  <PendingPhotoCard
-                    key={photo.id}
-                    photo={photo}
-                    draft={pendingEdits[photo.id]}
-                    isSelected={selectedPendingIdSet.has(photo.id)}
-                    itemError={pendingItemErrors[photo.id]}
-                    onToggleSelect={toggleSelectPendingPhoto}
-                    onUpdateDraft={updatePendingDraft}
-                    onApprove={handleApprove}
-                    onReject={handleReject}
-                  />
-                ))}
-              </div>
+              {pendingPhotos.length === 0 ? (
+                <div
+                  className="text-center py-8 px-4 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/60 dark:bg-amber-950/30 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  data-testid="empty-moderation-page-recovery"
+                  tabIndex={-1}
+                >
+                  <p className="text-sm font-medium text-stone-800 dark:text-stone-200 mb-3">
+                    No pending photos on Page {pendingPage}. {effectivePendingTotal} pending{' '}
+                    {effectivePendingTotal === 1 ? 'photo remains' : 'photos remain'} on earlier pages.
+                  </p>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      const resolvedTotalPages = Math.max(
+                        1,
+                        pendingTotalPages,
+                        Math.ceil(effectivePendingTotal / Math.max(1, pendingLimit))
+                      );
+                      const targetPage = Math.max(1, Math.min(pendingPage, resolvedTotalPages));
+                      void fetchPendingPhotos(targetPage);
+                    }}
+                    data-testid="moderation-recover-page-btn"
+                  >
+                    Go to Latest Page
+                  </Button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="pending-photos-list">
+                  {pendingPhotos.map((photo) => (
+                    <PendingPhotoCard
+                      key={photo.id}
+                      photo={photo}
+                      draft={pendingEdits[photo.id]}
+                      isSelected={selectedPendingIdSet.has(photo.id)}
+                      isModerating={isBatchModerating || inFlightPendingIds.has(photo.id)}
+                      itemError={pendingItemErrors[photo.id]}
+                      onToggleSelect={toggleSelectPendingPhoto}
+                      onUpdateDraft={updatePendingDraft}
+                      onApprove={handleApprove}
+                      onReject={handleReject}
+                    />
+                  ))}
+                </div>
+              )}
 
-              {(pendingTotalPages > 1 || effectivePendingTotal > pendingLimit) && (
-                <footer
+              {(pendingTotalPages > 1 ||
+                effectivePendingTotal > pendingLimit ||
+                (pendingPhotos.length === 0 && effectivePendingTotal > 0)) && (
+                <div
                   data-testid="moderation-pagination-controls"
                   className="mt-6 pt-4 border-t border-stone-200 dark:border-stone-800 flex flex-wrap items-center justify-between gap-3 text-xs text-stone-600 dark:text-stone-300"
                 >
@@ -1675,6 +1803,9 @@ function MediaDashboardContent({
                         pendingTotalPages,
                         Math.ceil(effectivePendingTotal / Math.max(1, pendingLimit))
                       );
+                      if (pendingPhotos.length === 0) {
+                        return `Page ${pendingPage} of ${resolvedTotalPages} · Showing 0 of ${effectivePendingTotal} pending`;
+                      }
                       const rangeStart = (pendingPage - 1) * pendingLimit + 1;
                       const rangeEnd = Math.min(
                         effectivePendingTotal,
@@ -1701,7 +1832,7 @@ function MediaDashboardContent({
                   >
                     Next Page
                   </Button>
-                </footer>
+                </div>
               )}
             </>
           )}
@@ -1936,7 +2067,10 @@ function MediaDashboardContent({
                   type="button"
                   variant="danger"
                   size="sm"
+                  disabled={isBatchModerating}
+                  busy={isBatchModerating}
                   onClick={() => {
+                    if (isBatchModeratingRef.current) return;
                     const targetIds = offPageRejectDialogIds;
                     setOffPageRejectDialogIds(null);
                     void executeBatchReject(targetIds);

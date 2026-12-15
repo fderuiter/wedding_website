@@ -81,6 +81,75 @@ describe('ContentRepository.getPendingPhotos', () => {
     expect(result.limit).toBe(50);
     expect(result.total).toBe(0);
     expect(result.totalPages).toBe(0);
+    expect(mockPrisma.contentNode.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('clamps out-of-range page numbers to totalPages and re-queries only when total > 0 and page > totalPages', async () => {
+    const page2Nodes = Array.from({ length: 5 }, (_, idx) => ({
+      id: `node-p2-${idx + 1}`,
+      type: 'Photo',
+      tags: ['guest-upload'],
+      data: { url: `/p2-${idx + 1}.png`, status: 'PENDING', isVisible: false },
+      createdAt: new Date(`2026-01-0${idx + 1}`),
+      updatedAt: new Date(`2026-01-0${idx + 1}`),
+    }));
+
+    mockPrisma.contentNode.count.mockResolvedValueOnce(25);
+    mockPrisma.contentNode.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce(page2Nodes);
+
+    const result = await repo.getPendingPhotos({ page: 5, limit: 20 });
+
+    expect(mockPrisma.contentNode.count).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.contentNode.findMany).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.contentNode.findMany).toHaveBeenNthCalledWith(1, {
+      where: expect.any(Object),
+      orderBy: { createdAt: 'desc' },
+      skip: 80,
+      take: 20,
+    });
+    expect(mockPrisma.contentNode.findMany).toHaveBeenNthCalledWith(2, {
+      where: expect.any(Object),
+      orderBy: { createdAt: 'desc' },
+      skip: 20,
+      take: 20,
+    });
+
+    expect(result.page).toBe(2);
+    expect(result.totalPages).toBe(2);
+    expect(result.total).toBe(25);
+    expect(result.limit).toBe(20);
+    expect(result.photos).toHaveLength(5);
+    expect(result.photos[0].id).toBe('node-p2-1');
+  });
+
+  it('does not issue an extra findMany query for in-range pages or empty queues with page > 1', async () => {
+    mockPrisma.contentNode.count.mockResolvedValueOnce(25);
+    mockPrisma.contentNode.findMany.mockResolvedValueOnce([
+      {
+        id: 'node-in-range',
+        type: 'Photo',
+        tags: ['guest-upload'],
+        data: { url: '/p.png', status: 'PENDING', isVisible: false },
+        createdAt: new Date('2026-01-02'),
+        updatedAt: new Date('2026-01-02'),
+      },
+    ]);
+
+    const inRange = await repo.getPendingPhotos({ page: 2, limit: 20 });
+    expect(mockPrisma.contentNode.findMany).toHaveBeenCalledTimes(1);
+    expect(inRange.page).toBe(2);
+    expect(inRange.totalPages).toBe(2);
+
+    mockPrisma.contentNode.count.mockResolvedValueOnce(0);
+    mockPrisma.contentNode.findMany.mockResolvedValueOnce([]);
+
+    const empty = await repo.getPendingPhotos({ page: 5, limit: 20 });
+    expect(mockPrisma.contentNode.findMany).toHaveBeenCalledTimes(2);
+    expect(empty.page).toBe(1);
+    expect(empty.totalPages).toBe(0);
+    expect(empty.photos).toEqual([]);
   });
 });
 
