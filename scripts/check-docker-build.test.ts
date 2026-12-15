@@ -2411,4 +2411,110 @@ describe('check-docker-build', () => {
       );
     });
   });
+
+  describe('.devcontainer digest pin validation', () => {
+    it('passes when .devcontainer/docker-compose.yml pins matching @sha256 digests', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'docker-compose.yml'),
+        [
+          'services:',
+          '  app:',
+          `    image: node:22-bookworm-slim@${NODE_DIGEST}`,
+          '    command: sleep infinity',
+          '  db:',
+          `    image: postgres:15-alpine@${POSTGRES_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            dockerComposeFile: 'docker-compose.yml',
+            service: 'app',
+            workspaceFolder: '/workspaces/wedding_website',
+          },
+          null,
+          2
+        )
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('rejects unpinned or drifted images in .devcontainer/docker-compose.yml', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'docker-compose.yml'),
+        [
+          'services:',
+          '  app:',
+          '    image: node:22-bookworm-slim',
+          '  db:',
+          `    image: postgres:15-alpine@${ALT_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            dockerComposeFile: 'docker-compose.yml',
+            service: 'app',
+          },
+          null,
+          2
+        )
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.devcontainer/docker-compose.yml',
+            imageRef: 'node:22-bookworm-slim',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+          expect.objectContaining({
+            filePath: '.devcontainer/docker-compose.yml',
+            imageRef: `postgres:15-alpine@${ALT_DIGEST}`,
+            reason: expect.stringContaining('does not match'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects an unpinned image in .devcontainer/devcontainer.json', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            image: 'mcr.microsoft.com/devcontainers/javascript-node:22',
+          },
+          null,
+          2
+        )
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.devcontainer/devcontainer.json',
+            imageRef: 'mcr.microsoft.com/devcontainers/javascript-node:22',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+        ])
+      );
+    });
+  });
 });

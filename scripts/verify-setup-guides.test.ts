@@ -63,6 +63,7 @@ function copyFixtureFiles(srcRoot: string, destRoot: string): void {
   }
 
   const readmeDirs = [
+    '.devcontainer',
     '.githooks',
     '.github',
     '.storybook',

@@ -36,11 +36,14 @@ storybook-static
 Dockerfile
 .husky
 .vscode
+.devcontainer
 .idea
 .vercel
 .jules
 .Jules
 docker-compose*.yml
+render.yaml
+railway.toml
 vercel.json
 
 # 5. Documentation, Storybook, Playwright E2E, Linter Rules, and Test Suites

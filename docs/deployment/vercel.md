@@ -9,6 +9,12 @@
 
 Vercel provides a low-friction deployment target for Next.js applications. The application architecture treats Vercel as an **optional adapter** rather than an architectural default: all core business logic, ORM access, validation, and storage mechanisms remain provider-agnostic and avoid vendor lock-in.
 
+### One-Click Clone & Deploy
+
+Launch the guided Vercel import flow with pre-filled prompts for `DATABASE_URL`, `POSTGRES_URL_NON_POOLING`, `ADMIN_PASSWORD`, `ALLOWED_HOSTS`, `GUEST_PASSCODE`, and `GUEST_SESSION_SECRET` while preserving the root [`vercel.json`](../../vercel.json) cron schedule:
+
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website&env=DATABASE_URL,POSTGRES_URL_NON_POOLING,ADMIN_PASSWORD,ALLOWED_HOSTS,GUEST_PASSCODE,GUEST_SESSION_SECRET&envDescription=Required%20PostgreSQL%20and%20authentication%20secrets%20for%20Wedding%20Website&envLink=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website%2Fblob%2Fmain%2Fdocs%2Fdeployment%2Fvercel.md)
+
 ---
 
 ## 1. Database Provisioning & Connection

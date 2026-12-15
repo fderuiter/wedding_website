@@ -17,6 +17,8 @@ function copyRepoFixture(srcRoot: string, destRoot: string): void {
     'docker-compose.ci.yml',
     'docker-compose.rollout.yml',
     'next.config.ts',
+    'render.yaml',
+    'railway.toml',
     'vercel.json',
     'src/env.ts',
     'src/lib/config.ts',
@@ -1561,6 +1563,82 @@ describe('verify-deployment-runbooks', () => {
         expect.stringContaining(
           '.github/workflows/synthetic-detached-audit.yml (job "detached-checkout-job"): Local composite action `./.github/actions/setup-playwright` must not be invoked after `git checkout --detach`'
         ),
+      ])
+    );
+  });
+
+  it('rejects render.yaml with wrong healthCheckPath, npx preDeployCommand, or committed secrets', () => {
+    fs.writeFileSync(
+      path.join(tempDir, 'render.yaml'),
+      [
+        'databases:',
+        '  - name: wedding-website-db',
+        'services:',
+        '  - type: web',
+        '    name: wedding-website',
+        '    runtime: docker',
+        '    dockerfilePath: ./Dockerfile',
+        '    healthCheckPath: /api/health',
+        '    preDeployCommand: npx prisma migrate deploy',
+        '    envVars:',
+        '      - key: TRUST_PROXY',
+        '        value: "false"',
+        '      - key: DATABASE_URL',
+        '        value: postgres://user:pass@remote.render.com/db?sslmode=disable',
+        '      - key: GUEST_SESSION_SECRET',
+        '        value: placeholder-secret',
+        '      - key: CRON_SECRET',
+        '        generateValue: false',
+        '      - key: ADMIN_PASSWORD',
+        '        value: scrypt:fake:hash',
+        '      - key: GUEST_PASSCODE',
+        '        sync: true',
+        '      - key: ALLOWED_HOSTS',
+        '        sync: false',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('render.yaml: Web service must configure `healthCheckPath: /api/live`'),
+        expect.stringContaining('render.yaml: Web service `preDeployCommand` must not invoke `npx`'),
+        expect.stringContaining('render.yaml: `DATABASE_URL` must bind to a declared database via `fromDatabase`'),
+        expect.stringContaining('render.yaml: `DATABASE_URL` must not hardcode a static `value`'),
+        expect.stringContaining('render.yaml: Must set `TRUST_PROXY` to `"1"`'),
+        expect.stringContaining('render.yaml: `GUEST_SESSION_SECRET` must set `generateValue: true`'),
+        expect.stringContaining('render.yaml: `CRON_SECRET` must set `generateValue: true`'),
+        expect.stringContaining('render.yaml: `ADMIN_PASSWORD` must set `sync: false`'),
+        expect.stringContaining('render.yaml: `GUEST_PASSCODE` must set `sync: false`'),
+      ])
+    );
+  });
+
+  it('rejects railway.toml with wrong builder, dockerfilePath, healthcheckPath, or preDeployCommand', () => {
+    fs.writeFileSync(
+      path.join(tempDir, 'railway.toml'),
+      [
+        '[build]',
+        'builder = "NIXPACKS"',
+        'dockerfilePath = "Dockerfile.dev"',
+        '',
+        '[deploy]',
+        'preDeployCommand = ["npx", "prisma", "migrate", "deploy"]',
+        'healthcheckPath = "/api/live"',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('railway.toml: `[build]` must set `builder = "DOCKERFILE"`'),
+        expect.stringContaining('railway.toml: `[build]` must set `dockerfilePath = "Dockerfile"`'),
+        expect.stringContaining('railway.toml: `[deploy]` must set `healthcheckPath = "/api/health"`'),
+        expect.stringContaining('railway.toml: `[deploy]` `preDeployCommand` must not invoke `npx`'),
       ])
     );
   });
