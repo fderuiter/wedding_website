@@ -107,7 +107,10 @@ function collectStaticValueImports(filePath: string): string[] {
   return specifiers;
 }
 
-function findStaticZodImportChains(entryRelativePath: string): string[][] {
+function findStaticPackageImportChains(
+  entryRelativePath: string,
+  matchesPackage: (specifier: string) => boolean,
+): string[][] {
   const entryAbsolutePath = path.join(REPO_ROOT, entryRelativePath);
   const visited = new Set<string>();
   const chains: string[][] = [];
@@ -119,7 +122,7 @@ function findStaticZodImportChains(entryRelativePath: string): string[][] {
     visited.add(currentFile);
 
     for (const specifier of collectStaticValueImports(currentFile)) {
-      if (specifier === 'zod' || specifier.startsWith('zod/')) {
+      if (matchesPackage(specifier)) {
         chains.push([...trail, specifier]);
         continue;
       }
@@ -133,6 +136,13 @@ function findStaticZodImportChains(entryRelativePath: string): string[][] {
 
   dfs(entryAbsolutePath, [entryRelativePath]);
   return chains;
+}
+
+function findStaticZodImportChains(entryRelativePath: string): string[][] {
+  return findStaticPackageImportChains(
+    entryRelativePath,
+    (specifier) => specifier === 'zod' || specifier.startsWith('zod/'),
+  );
 }
 
 describe('Root-layout and public-route client bundle Zod exclusion guard', () => {
@@ -149,11 +159,13 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
   it.each([
     'src/components/home/HomePageClient.tsx',
     'src/app/guest/GuestPortalClient.tsx',
+    'src/app/guest/claim/GuestClaimClient.tsx',
     'src/app/guest/collect/GuestAddressCollectClient.tsx',
     'src/components/home/ScheduleRsvpDrawerBody.tsx',
     'src/components/photos/GuestPhotoDropzone.tsx',
     'src/app/things-to-do/components/ThingsToDoList.tsx',
     'src/features/registry/pages/index.tsx',
+    'src/features/registry/components/RegistryItemCard.tsx',
     'src/app/heart/HeartClient.tsx',
     'src/app/heart/components/HeartScene.tsx',
     'src/app/heart/components/Heart3D.tsx',
@@ -167,6 +179,7 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
       'src/utils/urlSafety.ts',
       'src/features/content/brandMonogram.ts',
       'src/features/content/faqRuntime.ts',
+      'src/features/registry/guestClaimClient.ts',
       'src/lib/modulesRuntime.ts',
       'src/lib/scene3dRuntime.ts',
       'src/lib/theme/scene3d.ts',
@@ -174,11 +187,24 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
       'src/utils/rsvpPromptsRuntime.ts',
       'src/utils/guestPhotoValidation.ts',
       'src/utils/contactValidation.ts',
+      'src/utils/contributionValidation.ts',
       'src/utils/publicAddressValidation.ts',
     ];
 
     for (const leafModule of leafModules) {
       expect(findStaticZodImportChains(leafModule)).toEqual([]);
     }
+  });
+
+  it('keeps RegistryItemCard.tsx free of static @stripe/react-stripe-js and qrcode.react imports', () => {
+    const heavyCheckoutChains = findStaticPackageImportChains(
+      'src/features/registry/components/RegistryItemCard.tsx',
+      (specifier) =>
+        specifier === '@stripe/react-stripe-js' ||
+        specifier.startsWith('@stripe/react-stripe-js/') ||
+        specifier === 'qrcode.react' ||
+        specifier.startsWith('qrcode.react/'),
+    );
+    expect(heavyCheckoutChains).toEqual([]);
   });
 });

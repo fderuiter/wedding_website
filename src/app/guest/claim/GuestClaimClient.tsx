@@ -3,7 +3,7 @@
 import { Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Container } from '@/components/ui/Layout';
-import { ClaimFulfillmentHub, GuestSessionProvider } from '@/features/registry';
+import { ClaimFulfillmentHub, GuestSessionProvider } from '@/features/registry/guestClaimClient';
 
 function GuestClaimContent() {
   const searchParams = useSearchParams();

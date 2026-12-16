@@ -1,11 +1,8 @@
 'use client';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import Link from 'next/link';
-import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
-import type { Stripe, StripeElements } from '@stripe/stripe-js';
-import { ThemedQRCode } from '@/components/ui/ThemedQRCode';
 import { useTheme } from '@/components/ThemeProvider';
-import {
+import type {
   RegistryItem,
   RegistryShippingAddress,
   RegistryGiftAccessTier,
@@ -64,6 +61,7 @@ import type {
   SimulatedTestCardId,
   SimulatedTestCardOption,
 } from './SimulatedCardCheckout';
+import type { StripeControllerHandle } from './StripeElementsCheckout';
 
 let loadedSimulatedTestCards: SimulatedTestCardOption[] | null = null;
 
@@ -75,6 +73,36 @@ const SimulatedCardCheckout = dynamic(
     }),
   {
     loading: () => null,
+  }
+);
+
+const StripeElementsCheckout = dynamic(
+  () => import('./StripeElementsCheckout').then((mod) => mod.StripeElementsCheckout),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        role="status"
+        aria-live="polite"
+        className="mb-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 min-h-[76px] flex items-center justify-center text-xs text-gray-500 dark:text-gray-400"
+      >
+        Loading secure card checkout...
+      </div>
+    ),
+  }
+);
+
+const ThemedQRCode = dynamic(
+  () => import('@/components/ui/ThemedQRCode').then((mod) => mod.ThemedQRCode),
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        role="status"
+        aria-label="Loading payment QR code"
+        className="w-[80px] h-[80px] rounded bg-slate-100 dark:bg-slate-800 animate-pulse"
+      />
+    ),
   }
 );
 
@@ -122,11 +150,6 @@ interface RegistryItemCardProps {
   reconciledReceipt?: ReconciledContributionReceipt | null;
   redirectRecoveryError?: string | null;
   initialSimulatedCardId?: SimulatedTestCardId;
-}
-
-interface StripeControllerHandle {
-  stripe: Stripe | null;
-  elements: StripeElements | null;
 }
 
 interface SyncedPaymentIntentSnapshot {
@@ -187,34 +210,6 @@ function isNonRetryablePaymentIntentError(
   if (isPasscodeOrAccessSubmissionError(errorMessage, has403Status)) return true;
   return /group gifting is currently disabled/i.test(errorMessage);
 }
-
-/**
- * Child component rendered strictly inside <Elements> when Card Checkout mode is active.
- */
-const StripeCardPaymentSection: React.FC<{
-  controllerRef: React.RefObject<StripeControllerHandle | null>;
-}> = ({ controllerRef }) => {
-  const stripe = useStripe();
-  const elements = useElements();
-
-  useEffect(() => {
-    controllerRef.current = { stripe, elements };
-    return () => {
-      controllerRef.current = null;
-    };
-  }, [stripe, elements, controllerRef]);
-
-  return (
-    <FormGroup group className="mb-4">
-      <Label className="block mb-1.5 font-medium text-sm text-gray-800 dark:text-gray-200">
-        Card &amp; Digital Wallet Details
-      </Label>
-      <div className="p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-700 min-h-[50px]">
-        <PaymentElement id="stripe-payment-element" />
-      </div>
-    </FormGroup>
-  );
-};
 
 function resolveEffectiveCardCheckoutEnabled(
   cardCheckoutEnabled: boolean | undefined,
@@ -2998,9 +2993,11 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
             />
           )}
           {isCardMode && !isDemoMode && (
-            <Elements stripe={stripePromise} options={elementsOptions}>
-              <StripeCardPaymentSection controllerRef={stripeControllerRef} />
-            </Elements>
+            <StripeElementsCheckout
+              stripePromise={stripePromise}
+              options={elementsOptions}
+              controllerRef={stripeControllerRef}
+            />
           )}
 
           <div className="mb-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50">

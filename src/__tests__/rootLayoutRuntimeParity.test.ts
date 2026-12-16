@@ -76,6 +76,9 @@ import {
 } from '@/utils/rsvpPrompts';
 import { deriveBrandMonogram } from '@/features/content/brandMonogram';
 import { deriveBrandMonogram as deriveBrandMonogramFromBarrel } from '@/features/content';
+import { validateContributionInput } from '@/utils/contributionValidation';
+// eslint-disable-next-line no-restricted-imports
+import { ContributionSchema } from '@/features/registry/schemas';
 
 function zodResolveModuleConfig(input?: unknown) {
   let parsedInput: Record<string, unknown> = {};
@@ -486,6 +489,207 @@ describe('Root-layout pure runtime guards parity with authoritative Zod schemas'
       }
 
       expect(validateOptionalContactPhone(rawPhone)).toBe(expected);
+    });
+  });
+
+  describe('validateContributionInput parity with ContributionSchema', () => {
+    const baseValid = {
+      itemId: 'item-123',
+      name: 'Alex Rivera',
+      amount: 75,
+    };
+
+    const contributionCases: Array<[string, unknown]> = [
+      ['minimal valid payload', baseValid],
+      [
+        'full valid payload with trimming, coercion, and optional fields',
+        {
+          itemId: 'item-456',
+          name: '  Jordan Taylor  ',
+          purchaserName: '  Backup Name  ',
+          email: '  jordan.taylor+gift@example.com  ',
+          amount: ' 125.50 ',
+          unitCount: '3',
+          code: '  INVITE26  ',
+          message: '  Wishing you both a lifetime of joy!  ',
+          coverFee: true,
+          transferConfirmed: true,
+          paymentIntentId: '  pi_12345  ',
+          clientSecret: '  pi_12345_secret_abc  ',
+          retailerOrderNumber: '  ORD-98765  ',
+          carrier: '  UPS  ',
+          trackingNumber: '  1Z999AA10123456784  ',
+          addressLine1: '  123 Main St  ',
+          addressLine2: '  Apt 4B  ',
+          city: '  Portland  ',
+          state: '  OR  ',
+          zipCode: '  97201  ',
+          country: '  USA  ',
+        },
+      ],
+      [
+        'valid payload using purchaserName when name is omitted',
+        {
+          itemId: 'item-1',
+          purchaserName: '  Morgan Lee  ',
+          amount: 50,
+        },
+      ],
+      [
+        'valid payload using purchaserName when name is whitespace',
+        {
+          itemId: 'item-1',
+          name: '   ',
+          purchaserName: 'Morgan Lee',
+          amount: 50,
+        },
+      ],
+      [
+        'valid payload with nullable fields set to null or empty string',
+        {
+          ...baseValid,
+          email: null,
+          unitCount: null,
+          message: null,
+          retailerOrderNumber: null,
+          carrier: '',
+          trackingNumber: '   ',
+          addressLine1: null,
+          addressLine2: '',
+          city: null,
+          state: '',
+          zipCode: null,
+          country: '',
+        },
+      ],
+      [
+        'valid payload with empty email string',
+        {
+          ...baseValid,
+          email: '',
+        },
+      ],
+      [
+        'valid boundary lengths for name, message, tracking, and address fields',
+        {
+          itemId: 'x',
+          name: '  ' + 'a'.repeat(100) + '  ',
+          amount: 0.01,
+          unitCount: 1,
+          message: 'm'.repeat(1000),
+          retailerOrderNumber: '  ' + 'r'.repeat(120) + '  ',
+          carrier: '  ' + 'c'.repeat(100) + '  ',
+          trackingNumber: '  ' + 't'.repeat(120) + '  ',
+          addressLine1: '  ' + 'a'.repeat(150) + '  ',
+          addressLine2: '  ' + 'b'.repeat(150) + '  ',
+          city: '  ' + 'c'.repeat(100) + '  ',
+          state: '  ' + 's'.repeat(100) + '  ',
+          zipCode: '  ' + 'z'.repeat(20) + '  ',
+          country: '  ' + 'u'.repeat(100) + '  ',
+        },
+      ],
+      ['null body', null],
+      ['undefined body', undefined],
+      ['primitive body', 'not-an-object'],
+      ['array body', []],
+      ['missing itemId', { name: 'Alex', amount: 50 }],
+      ['empty itemId', { itemId: '', name: 'Alex', amount: 50 }],
+      ['numeric itemId', { itemId: 123, name: 'Alex', amount: 50 }],
+      ['missing both name and purchaserName', { itemId: 'item-1', amount: 50 }],
+      ['whitespace-only name', { itemId: 'item-1', name: '   ', amount: 50 }],
+      ['name exceeding 100 chars', { itemId: 'item-1', name: 'a'.repeat(101), amount: 50 }],
+      ['purchaserName exceeding 100 chars', { itemId: 'item-1', purchaserName: 'a'.repeat(101), amount: 50 }],
+      ['non-string name', { itemId: 'item-1', name: 42, amount: 50 }],
+      ['whitespace-only email', { ...baseValid, email: '   ' }],
+      ['invalid email', { ...baseValid, email: 'not-an-email' }],
+      ['non-string email', { ...baseValid, email: 12345 }],
+      ['zero amount', { ...baseValid, amount: 0 }],
+      ['negative amount', { ...baseValid, amount: -25 }],
+      ['empty string amount', { ...baseValid, amount: '' }],
+      ['non-numeric string amount', { ...baseValid, amount: 'abc' }],
+      ['NaN amount', { ...baseValid, amount: Number.NaN }],
+      ['Infinity amount', { ...baseValid, amount: Number.POSITIVE_INFINITY }],
+      ['missing amount', { itemId: 'item-1', name: 'Alex' }],
+      ['zero unitCount', { ...baseValid, unitCount: 0 }],
+      ['negative unitCount', { ...baseValid, unitCount: -1 }],
+      ['fractional unitCount', { ...baseValid, unitCount: 1.5 }],
+      ['non-numeric string unitCount', { ...baseValid, unitCount: 'two' }],
+      ['empty string unitCount', { ...baseValid, unitCount: '' }],
+      ['message exceeding 1000 chars', { ...baseValid, message: 'm'.repeat(1001) }],
+      ['message with trailing spaces exceeding 1000 chars (untrimmed)', { ...baseValid, message: 'm'.repeat(999) + '  ' }],
+      ['non-boolean coverFee', { ...baseValid, coverFee: 'true' }],
+      ['non-boolean transferConfirmed', { ...baseValid, transferConfirmed: 1 }],
+      ['retailerOrderNumber exceeding 120 chars', { ...baseValid, retailerOrderNumber: 'r'.repeat(121) }],
+      ['carrier exceeding 100 chars', { ...baseValid, carrier: 'c'.repeat(101) }],
+      ['trackingNumber exceeding 120 chars', { ...baseValid, trackingNumber: 't'.repeat(121) }],
+      ['addressLine1 exceeding 150 chars', { ...baseValid, addressLine1: 'a'.repeat(151) }],
+      ['addressLine2 exceeding 150 chars', { ...baseValid, addressLine2: 'b'.repeat(151) }],
+      ['city exceeding 100 chars', { ...baseValid, city: 'c'.repeat(101) }],
+      ['state exceeding 100 chars', { ...baseValid, state: 's'.repeat(101) }],
+      ['zipCode exceeding 20 chars', { ...baseValid, zipCode: 'z'.repeat(21) }],
+      ['country exceeding 100 chars', { ...baseValid, country: 'u'.repeat(101) }],
+      [
+        'multiple simultaneous errors including superRefine name check',
+        {
+          itemId: '',
+          name: '   ',
+          email: 'bad-email',
+          amount: 0,
+          unitCount: 1.5,
+          message: 'm'.repeat(1001),
+          zipCode: 'z'.repeat(21),
+        },
+      ],
+    ];
+
+    it.each(contributionCases)('matches ContributionSchema.safeParse for %s', (_label, payload) => {
+      const expected = ContributionSchema.safeParse(payload);
+      const actual = validateContributionInput(payload);
+
+      expect(actual.success).toBe(expected.success);
+
+      if (expected.success) {
+        expect(actual.success).toBe(true);
+        if (actual.success) {
+          expect(actual.data).toEqual(expected.data);
+        }
+      } else {
+        expect(actual.success).toBe(false);
+        if (!actual.success) {
+          const expectedFieldMap = new Map<string, string>();
+          for (const issue of expected.error.issues) {
+            const key = issue.path.join('.');
+            if (!expectedFieldMap.has(key)) {
+              expectedFieldMap.set(key, issue.message);
+            }
+          }
+          const actualFieldMap = new Map<string, string>();
+          for (const issue of actual.error.issues) {
+            const key = issue.path.join('.');
+            if (!actualFieldMap.has(key)) {
+              actualFieldMap.set(key, issue.message);
+            }
+          }
+
+          expect(Array.from(actualFieldMap.keys())).toEqual(Array.from(expectedFieldMap.keys()));
+
+          for (const [field, expectedMsg] of expectedFieldMap.entries()) {
+            // For custom messages defined in ContributionSchema, verify exact message parity.
+            if (
+              expectedMsg.startsWith('Missing or invalid') ||
+              expectedMsg.startsWith('Contribution amount') ||
+              expectedMsg.startsWith('Unit count') ||
+              expectedMsg.startsWith('Personal note') ||
+              expectedMsg.startsWith('Name is required') ||
+              expectedMsg.startsWith('Invalid email') ||
+              expectedMsg.startsWith('Invalid request body') ||
+              expectedMsg.includes('must be under')
+            ) {
+              expect(actualFieldMap.get(field)).toBe(expectedMsg);
+            }
+          }
+        }
+      }
     });
   });
 });

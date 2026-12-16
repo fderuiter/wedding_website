@@ -271,6 +271,8 @@ const eslintConfig = [
                 '!@/features/content/brandMonogram',
                 // Zod-free leaf helper imported by public guest FAQ views to keep features/content/schemas.ts out of public route bundles.
                 '!@/features/content/faqRuntime',
+                // Zod-free client leaf imported by GuestClaimClient.tsx to keep features/registry/index.ts (schemas/services/API handlers) out of /guest/claim.
+                '!@/features/registry/guestClaimClient',
                 '../features/*/*',
                 '../../features/*/*',
                 '../../../features/*/*',
