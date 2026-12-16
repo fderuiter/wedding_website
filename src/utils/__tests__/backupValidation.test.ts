@@ -515,7 +515,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
       ].sort();
 
       expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(87);
-      expect(APP_CONFIG_SECRET_KEYS).toHaveLength(4);
+      expect(APP_CONFIG_SECRET_KEYS).toHaveLength(5);
       expect(combinedKeys).toEqual(prismaNames);
 
       const overlap = APP_CONFIG_BACKUP_KEYS.filter((k) =>
@@ -566,6 +566,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         resendApiKey: 'secret-resend',
         sendgridApiKey: 'secret-sendgrid',
         twilioAuthToken: 'secret-twilio',
+        adminPasswordHash: 'scrypt:salt:hash',
         features: [],
         createdAt: new Date(),
         updatedAt: new Date(),

@@ -281,11 +281,12 @@ export const BackupAppConfigSchema = z.object({
   maxPendingReservations: z.number().int().min(1).max(100).optional(),
   setupCompleted: z.boolean().optional(),
 
-  // Optional provider credentials (omitted on export; preserved from live DB if omitted/blank on import)
+  // Optional provider credentials & secrets (omitted on export; preserved from live DB if omitted/blank on import)
   smtpPass: z.string().nullable().optional(),
   resendApiKey: z.string().nullable().optional(),
   sendgridApiKey: z.string().nullable().optional(),
   twilioAuthToken: z.string().nullable().optional(),
+  adminPasswordHash: z.string().nullable().optional(),
 });
 
 // Media database-aligned schema
