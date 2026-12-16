@@ -1,6 +1,8 @@
 import { SendBroadcastSchema } from '../schemas';
 import { BroadcastService } from '../service';
+import { MultiChannelMessagingProvider } from '../providers';
 import { prisma } from '@/lib/prisma';
+import { getAppConfig } from '@/lib/config';
 import { GET as cronGET, POST as cronPOST } from '@/app/api/cron/broadcasts/route';
 import { DELETE as scheduleDELETE } from '@/app/api/admin/broadcast/schedule/[id]/route';
 import { NextRequest } from 'next/server';
@@ -589,6 +591,126 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
         });
       } finally {
         delete (prisma.invitationCode as unknown as { count?: jest.Mock }).count;
+      }
+    });
+
+    it('starts getAppConfig and due broadcastMessage.findMany concurrently in processScheduledBroadcasts', async () => {
+      let resolveConfig!: (value: unknown) => void;
+      let resolveFindMany!: (value: unknown) => void;
+
+      (getAppConfig as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveConfig = resolve;
+        })
+      );
+      (prisma.broadcastMessage.findMany as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveFindMany = resolve;
+        })
+      );
+
+      const pending = BroadcastService.processScheduledBroadcasts();
+
+      // Both startup reads must be initiated before either resolves
+      expect(getAppConfig).toHaveBeenCalledWith('global');
+      expect(prisma.broadcastMessage.findMany).toHaveBeenCalledTimes(1);
+
+      resolveConfig({
+        weddingDate: new Date('2026-10-25'),
+        venueName: 'Grand Hall',
+        emailProvider: 'none',
+        broadcastBatchSize: 50,
+        broadcastBatchDelayMs: 0,
+      });
+      resolveFindMany([]);
+
+      const processed = await pending;
+      expect(processed).toEqual([]);
+    });
+
+    it('streams cursor-paginated guest pages during processScheduledBroadcasts and reuses one provider across pages', async () => {
+      const pastTime = new Date(Date.now() - 60000);
+      const page1 = Array.from({ length: 250 }, (_, i) => ({
+        id: `sched-guest-${String(i).padStart(3, '0')}`,
+        guestName: `Guest ${i}`,
+        code: `SC${i}`,
+        email: `sched${i}@example.com`,
+      }));
+      const page2 = Array.from({ length: 40 }, (_, i) => ({
+        id: `sched-guest-${String(250 + i).padStart(3, '0')}`,
+        guestName: `Guest ${250 + i}`,
+        code: `SC${250 + i}`,
+        email: `sched${250 + i}@example.com`,
+      }));
+
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'msg-sched-stream',
+          channel: 'EMAIL',
+          subject: 'Streamed Scheduled',
+          body: 'Hi {{guestName}}',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+      ]);
+      (prisma.broadcastMessage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+      (prisma.invitationCode.findMany as jest.Mock)
+        .mockResolvedValueOnce(page1)
+        .mockResolvedValueOnce(page2);
+      const createManyMock = jest.fn().mockResolvedValue({ count: 0 });
+      (prisma.broadcastRecipient as unknown as { createMany?: jest.Mock }).createMany =
+        createManyMock;
+      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ status: 'SENT' });
+      (prisma.broadcastMessage.update as jest.Mock).mockImplementationOnce(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 'msg-sched-stream',
+          ...data,
+        })
+      );
+
+      const enablePoolSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'enableSmtpPool');
+      const closeSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'close');
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      try {
+        const processed = await BroadcastService.processScheduledBroadcasts();
+
+        expect(processed).toHaveLength(1);
+        expect(processed[0].totalRecipients).toBe(290);
+        expect(processed[0].sentCount).toBe(290);
+        expect(processed[0].failedCount).toBe(0);
+
+        expect(prisma.invitationCode.findMany).toHaveBeenCalledTimes(2);
+        expect(prisma.invitationCode.findMany).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            orderBy: { id: 'asc' },
+            take: 250,
+          })
+        );
+        expect(prisma.invitationCode.findMany).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            orderBy: { id: 'asc' },
+            take: 250,
+            cursor: { id: 'sched-guest-249' },
+            skip: 1,
+          })
+        );
+        expect(createManyMock).toHaveBeenCalledTimes(2);
+        expect(createManyMock.mock.calls[0][0].data).toHaveLength(250);
+        expect(createManyMock.mock.calls[1][0].data).toHaveLength(40);
+        expect(enablePoolSpy).toHaveBeenCalledTimes(1);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(290);
+      } finally {
+        enablePoolSpy.mockRestore();
+        closeSpy.mockRestore();
+        sendEmailSpy.mockRestore();
+        delete (prisma.broadcastRecipient as unknown as { createMany?: jest.Mock }).createMany;
       }
     });
   });

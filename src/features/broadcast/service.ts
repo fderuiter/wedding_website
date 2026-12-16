@@ -983,9 +983,11 @@ export class BroadcastService {
     config: any;
     baseUrl: string;
     persistBatch: (_outcomes: RecipientBatchOutcome[]) => Promise<void>;
+    provider?: MultiChannelMessagingProvider;
   }): Promise<{ sentCount: number; failedCount: number }> {
     const { targets, channel, subject, body, config, baseUrl, persistBatch } = params;
-    const provider = new MultiChannelMessagingProvider(config);
+    const ownsProvider = !params.provider;
+    const provider = params.provider ?? new MultiChannelMessagingProvider(config);
     const batchSize = config.broadcastBatchSize ?? 50;
     const batchDelayMs = config.broadcastBatchDelayMs ?? 500;
 
@@ -993,7 +995,7 @@ export class BroadcastService {
     let failedCount = 0;
 
     try {
-      if (channel === 'EMAIL') {
+      if (ownsProvider && channel === 'EMAIL') {
         provider.enableSmtpPool();
       }
 
@@ -1038,7 +1040,9 @@ export class BroadcastService {
 
       return { sentCount, failedCount };
     } finally {
-      await provider.close();
+      if (ownsProvider) {
+        await provider.close();
+      }
     }
   }
   private static async buildTargetGuestQuery(filters?: BroadcastTargetFilters): Promise<{
@@ -1183,6 +1187,57 @@ export class BroadcastService {
       isPublicSubEvent,
       excludeSampleGuests,
     });
+  }
+
+  /**
+   * Streams matching target guests in deterministic cursor-paginated pages bounded
+   * to RECIPIENT_CHUNK_SIZE so dispatch workers hold only one page in memory at a time.
+   */
+  private static async *streamTargetGuestPages(
+    filters?: BroadcastTargetFilters,
+    pageSize: number = RECIPIENT_CHUNK_SIZE
+  ): AsyncGenerator<Awaited<ReturnType<typeof BroadcastService.resolveTargetGuests>>, void, void> {
+    const { where, excludeSampleGuests, isPublicSubEvent, hasHouseholdMembers } =
+      await this.buildTargetGuestQuery(filters);
+    const select = buildTargetGuestSelect(filters, hasHouseholdMembers, 'dispatch');
+    const boundedPageSize = Math.max(1, Math.min(Math.trunc(pageSize), RECIPIENT_CHUNK_SIZE));
+
+    let cursorId: string | undefined;
+
+    while (true) {
+      const records = await prisma.invitationCode.findMany({
+        where,
+        select,
+        orderBy: { id: 'asc' },
+        take: boundedPageSize,
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+      });
+
+      if (!Array.isArray(records) || records.length === 0) {
+        break;
+      }
+
+      const lastRecordId = records[records.length - 1]?.id;
+      if (cursorId !== undefined && typeof lastRecordId === 'string' && lastRecordId === cursorId) {
+        break;
+      }
+
+      const filtered = filterTargetGuestsInMemory(records, filters, {
+        applyDbPredicates: false,
+        isPublicSubEvent,
+        excludeSampleGuests,
+      });
+
+      if (filtered.length > 0) {
+        yield filtered;
+      }
+
+      if (records.length !== boundedPageSize || typeof lastRecordId !== 'string' || !lastRecordId) {
+        break;
+      }
+
+      cursorId = lastRecordId;
+    }
   }
 
   /**
@@ -1620,11 +1675,20 @@ export class BroadcastService {
       return baseUrlWarning ? { ...broadcastMessage, baseUrlWarning } : broadcastMessage;
     }
 
-    const guests = await this.resolveTargetGuests(input.targetFilters);
+    const guestPages = this.streamTargetGuestPages(input.targetFilters);
+    const firstPageResult = await guestPages.next();
 
-    if (guests.length === 0) {
+    if (firstPageResult.done || firstPageResult.value.length === 0) {
       throw new Error('No target recipients found matching the filter criteria.');
     }
+
+    const firstPage = firstPageResult.value;
+    const streamedPages = (async function* () {
+      yield firstPage;
+      for await (const page of guestPages) {
+        yield page;
+      }
+    })();
 
     return this.executeDispatch(
       input.channel,
@@ -1632,15 +1696,56 @@ export class BroadcastService {
       input.body,
       input.targetFilters,
       config,
-      guests,
+      streamedPages,
       scheduledDate || undefined,
       undefined,
-      input.requestOrigin
+      input.requestOrigin,
+      firstPage.length
     );
   }
 
+  private static async persistPreparedRecipients(
+    preparedRecipients: PreparedBroadcastRecipient[]
+  ): Promise<void> {
+    if (preparedRecipients.length === 0) {
+      return;
+    }
+
+    const chunks: PreparedBroadcastRecipient[][] = [];
+    for (let i = 0; i < preparedRecipients.length; i += RECIPIENT_CHUNK_SIZE) {
+      chunks.push(preparedRecipients.slice(i, i + RECIPIENT_CHUNK_SIZE));
+    }
+
+    const insertChunk = async (client: typeof prisma, chunk: PreparedBroadcastRecipient[]) => {
+      const delegate = client.broadcastRecipient as unknown as {
+        createMany?: (args: { data: PreparedBroadcastRecipient[] }) => Promise<unknown>;
+        create?: (args: { data: PreparedBroadcastRecipient }) => Promise<unknown>;
+      };
+      if (typeof delegate?.createMany === 'function') {
+        await delegate.createMany({ data: chunk });
+      } else if (typeof delegate?.create === 'function') {
+        for (const item of chunk) {
+          await delegate.create({ data: item });
+        }
+      }
+    };
+
+    if (typeof prisma.$transaction === 'function') {
+      await prisma.$transaction(async (tx) => {
+        for (const chunk of chunks) {
+          await insertChunk(tx as unknown as typeof prisma, chunk);
+        }
+      });
+    } else {
+      for (const chunk of chunks) {
+        await insertChunk(prisma, chunk);
+      }
+    }
+  }
+
   /**
-   * Private helper to execute dispatch for a broadcast message.
+   * Private helper to execute dispatch for a broadcast message by streaming
+   * target guest pages one page at a time through a single messaging provider.
    */
   private static async executeDispatch(
     channel: BroadcastChannel,
@@ -1648,10 +1753,11 @@ export class BroadcastService {
     body: string,
     targetFilters: BroadcastTargetFilters | undefined,
     config: any,
-    guests: any[],
+    guestPages: AsyncIterable<any[]>,
     scheduledFor?: Date,
     existingBroadcast?: string | { id: string; [key: string]: unknown },
-    requestOrigin?: string
+    requestOrigin?: string,
+    initialTotalRecipients: number = 0
   ) {
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(config?.baseUrl, requestOrigin);
     let broadcastMessage;
@@ -1668,7 +1774,7 @@ export class BroadcastService {
           body,
           targetFilters: (targetFilters as any) || {},
           status: 'SENDING',
-          totalRecipients: guests.length,
+          totalRecipients: initialTotalRecipients,
           scheduledFor: scheduledFor || null,
         },
       });
@@ -1678,88 +1784,86 @@ export class BroadcastService {
       throw new Error('Broadcast message record not found');
     }
 
-    // Validate and prepare all recipient records in memory
-    const recipientRecords: {
-      recipient: PreparedBroadcastRecipient;
-      guest: any;
-    }[] = [];
+    const provider = new MultiChannelMessagingProvider(config);
+    const batchDelayMs = config?.broadcastBatchDelayMs ?? 500;
+    let totalRecipients = 0;
+    let sentCount = 0;
+    let failedCount = 0;
+    let hasDispatchedAnyBatch = false;
 
-    const preparedRecipients: PreparedBroadcastRecipient[] = [];
-
-    for (const guest of guests) {
-      const destination = channel === 'EMAIL'
-        ? getGuestEmail(guest)
-        : getGuestPhone(guest);
-
-      const isValid = Boolean(destination);
-      const recipientId = generateSecureUUID();
-      const recipientData = {
-        id: recipientId,
-        broadcastId: broadcastMessage.id,
-        invitationCodeId: guest.id || null,
-        guestName: guest.guestName,
-        destination: destination || 'Missing Contact Info',
-        status: isValid ? 'PENDING' : 'FAILED',
-        error: isValid ? null : `Missing ${channel === 'EMAIL' ? 'email address' : 'phone number'}`,
-      };
-
-      preparedRecipients.push(recipientData);
-      recipientRecords.push({ recipient: recipientData, guest });
-    }
-
-    // Persist recipients in fixed chunks using transactional bulk createMany
-    if (preparedRecipients.length > 0) {
-      const chunks: (typeof preparedRecipients)[] = [];
-      for (let i = 0; i < preparedRecipients.length; i += RECIPIENT_CHUNK_SIZE) {
-        chunks.push(preparedRecipients.slice(i, i + RECIPIENT_CHUNK_SIZE));
+    try {
+      if (channel === 'EMAIL') {
+        provider.enableSmtpPool();
       }
 
-      const insertChunk = async (client: any, chunk: typeof preparedRecipients) => {
-        if (typeof client.broadcastRecipient?.createMany === 'function') {
-          await client.broadcastRecipient.createMany({ data: chunk });
-        } else if (typeof client.broadcastRecipient?.create === 'function') {
-          for (const item of chunk) {
-            await client.broadcastRecipient.create({ data: item });
+      for await (const pageGuests of guestPages) {
+        if (!Array.isArray(pageGuests) || pageGuests.length === 0) {
+          continue;
+        }
+
+        const preparedRecipients: PreparedBroadcastRecipient[] = [];
+        const targets: RecipientDispatchTarget[] = [];
+
+        for (const guest of pageGuests) {
+          const destination = channel === 'EMAIL'
+            ? getGuestEmail(guest)
+            : getGuestPhone(guest);
+
+          const isValid = Boolean(destination);
+          const recipientId = generateSecureUUID();
+
+          preparedRecipients.push({
+            id: recipientId,
+            broadcastId: broadcastMessage.id,
+            invitationCodeId: guest.id || null,
+            guestName: guest.guestName,
+            destination: destination || 'Missing Contact Info',
+            status: isValid ? 'PENDING' : 'FAILED',
+            error: isValid ? null : `Missing ${channel === 'EMAIL' ? 'email address' : 'phone number'}`,
+          });
+
+          if (isValid) {
+            targets.push({
+              recipientId,
+              destination: destination as string,
+              guestName: guest.guestName,
+              code: guest.code,
+              householdName: guest.householdName,
+            });
+          } else {
+            failedCount++;
           }
         }
-      };
 
-      if (typeof prisma.$transaction === 'function') {
-        await prisma.$transaction(async (tx) => {
-          for (const chunk of chunks) {
-            await insertChunk(tx, chunk);
+        totalRecipients += pageGuests.length;
+
+        await this.persistPreparedRecipients(preparedRecipients);
+
+        if (targets.length > 0) {
+          if (hasDispatchedAnyBatch && batchDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, batchDelayMs));
           }
-        });
-      } else {
-        for (const chunk of chunks) {
-          await insertChunk(prisma, chunk);
+
+          const batchCounts = await this.runThrottledRecipientBatches({
+            targets,
+            channel,
+            subject,
+            body,
+            config,
+            baseUrl,
+            provider,
+            persistBatch: (outcomes) => this.persistDispatchBatch(outcomes),
+          });
+
+          sentCount += batchCounts.sentCount;
+          failedCount += batchCounts.failedCount;
+          hasDispatchedAnyBatch = true;
         }
       }
+    } finally {
+      await provider.close();
     }
 
-    const initialFailedCount = recipientRecords.filter((r) => r.recipient.status === 'FAILED').length;
-    const targets: RecipientDispatchTarget[] = recipientRecords
-      .filter((r) => r.recipient.status === 'PENDING')
-      .map(({ recipient, guest }) => ({
-        recipientId: recipient.id,
-        destination: recipient.destination,
-        guestName: guest.guestName,
-        code: guest.code,
-        householdName: guest.householdName,
-      }));
-
-    const batchCounts = await this.runThrottledRecipientBatches({
-      targets,
-      channel,
-      subject,
-      body,
-      config,
-      baseUrl,
-      persistBatch: (outcomes) => this.persistDispatchBatch(outcomes),
-    });
-
-    const sentCount = batchCounts.sentCount;
-    const failedCount = initialFailedCount + batchCounts.failedCount;
     const finalStatus = this.deriveBroadcastStatus(sentCount, failedCount);
 
     const updatedMessage: any = await prisma.broadcastMessage.update({
@@ -1768,7 +1872,7 @@ export class BroadcastService {
         status: finalStatus,
         sentCount,
         failedCount,
-        totalRecipients: guests.length,
+        totalRecipients,
         sentAt: new Date(),
       },
     });
@@ -1788,16 +1892,17 @@ export class BroadcastService {
     options?: { concurrency?: number }
   ) {
     const now = new Date();
-    const config = await getAppConfig('global');
-
-    const dueBroadcasts = await prisma.broadcastMessage.findMany({
-      where: {
-        status: 'SCHEDULED',
-        scheduledFor: {
-          lte: now,
+    const [config, dueBroadcasts] = await Promise.all([
+      getAppConfig('global'),
+      prisma.broadcastMessage.findMany({
+        where: {
+          status: 'SCHEDULED',
+          scheduledFor: {
+            lte: now,
+          },
         },
-      },
-    });
+      }),
+    ]);
 
     if (!Array.isArray(dueBroadcasts) || dueBroadcasts.length === 0) {
       return [];
@@ -1832,8 +1937,8 @@ export class BroadcastService {
             continue;
           }
 
-          // Resolve guests at execution time
-          const guests = await this.resolveTargetGuests(
+          // Stream matching guests in bounded pages at execution time
+          const guestPages = this.streamTargetGuestPages(
             broadcast.targetFilters as BroadcastTargetFilters
           );
 
@@ -1843,7 +1948,7 @@ export class BroadcastService {
             broadcast.body,
             broadcast.targetFilters as BroadcastTargetFilters,
             config,
-            guests,
+            guestPages,
             broadcast.scheduledFor || undefined,
             { ...broadcast, status: 'SENDING' },
             requestOrigin
@@ -1971,28 +2076,40 @@ export class BroadcastService {
     const skip = (page - 1) * take;
     const statusFilter = options.status;
 
-    const broadcast = (await prisma.broadcastMessage.findUnique({
-      where: { id },
-      include: {
-        recipients: {
-          ...(statusFilter ? { where: { status: statusFilter } } : {}),
-          select: {
-            id: true,
-            guestName: true,
-            destination: true,
-            status: true,
-            error: true,
+    const hasGroupBy =
+      typeof (prisma.broadcastRecipient as { groupBy?: unknown })?.groupBy === 'function';
+
+    const [broadcast, grouped] = await Promise.all([
+      prisma.broadcastMessage.findUnique({
+        where: { id },
+        include: {
+          recipients: {
+            ...(statusFilter ? { where: { status: statusFilter } } : {}),
+            select: {
+              id: true,
+              guestName: true,
+              destination: true,
+              status: true,
+              error: true,
+            },
+            orderBy: [
+              { status: 'asc' },
+              { guestName: 'asc' },
+              { createdAt: 'asc' },
+            ],
+            take,
+            skip,
           },
-          orderBy: [
-            { status: 'asc' },
-            { guestName: 'asc' },
-            { createdAt: 'asc' },
-          ],
-          take,
-          skip,
         },
-      },
-    })) as unknown as BroadcastHistoryItem | null;
+      }) as unknown as Promise<BroadcastHistoryItem | null>,
+      hasGroupBy
+        ? prisma.broadcastRecipient.groupBy({
+          by: ['status'],
+          where: { broadcastId: id },
+          _count: { _all: true },
+        })
+        : Promise.resolve(undefined),
+    ]);
 
     if (!broadcast) {
       return null;
@@ -2007,37 +2124,29 @@ export class BroadcastService {
       : Math.max(0, broadcast.totalRecipients ?? recipients.length);
     let hasGroupedCounts = false;
 
-    if (typeof (prisma.broadcastRecipient as { groupBy?: unknown })?.groupBy === 'function') {
-      const grouped = await prisma.broadcastRecipient.groupBy({
-        by: ['status'],
-        where: { broadcastId: id },
-        _count: { _all: true },
-      });
-
-      if (Array.isArray(grouped)) {
-        hasGroupedCounts = true;
-        let allTotal = 0;
-        let filteredTotal = 0;
-        let groupedFailedCount = 0;
-        for (const entry of grouped) {
-          const count = entry._count?._all ?? 0;
-          allTotal += count;
-          if (entry.status === 'VIEWED') {
-            viewedCount += count;
-          } else if (entry.status === 'PENDING') {
-            pendingCount += count;
-          } else if (entry.status === 'FAILED') {
-            groupedFailedCount += count;
-          }
-          if (statusFilter && entry.status === statusFilter) {
-            filteredTotal += count;
-          }
+    if (Array.isArray(grouped)) {
+      hasGroupedCounts = true;
+      let allTotal = 0;
+      let filteredTotal = 0;
+      let groupedFailedCount = 0;
+      for (const entry of grouped) {
+        const count = entry._count?._all ?? 0;
+        allTotal += count;
+        if (entry.status === 'VIEWED') {
+          viewedCount += count;
+        } else if (entry.status === 'PENDING') {
+          pendingCount += count;
+        } else if (entry.status === 'FAILED') {
+          groupedFailedCount += count;
         }
-        if (allTotal > 0) {
-          failedCount = groupedFailedCount;
+        if (statusFilter && entry.status === statusFilter) {
+          filteredTotal += count;
         }
-        totalForPagination = statusFilter ? filteredTotal : allTotal;
       }
+      if (allTotal > 0) {
+        failedCount = groupedFailedCount;
+      }
+      totalForPagination = statusFilter ? filteredTotal : allTotal;
     }
 
     if (!hasGroupedCounts) {
@@ -2071,44 +2180,46 @@ export class BroadcastService {
     recipientIds?: string[],
     requestOrigin?: string
   ) {
-    const config = await getAppConfig('global');
     const hasExplicitRecipients = Boolean(recipientIds && recipientIds.length > 0);
     const recipientWhere: Prisma.BroadcastRecipientWhereInput = hasExplicitRecipients
       ? { id: { in: recipientIds } }
       : { status: { in: ['FAILED', 'PENDING'] } };
 
-    const broadcast = await prisma.broadcastMessage.findUnique({
-      where: { id: broadcastId },
-      include: {
-        recipients: {
-          where: recipientWhere,
-          select: {
-            id: true,
-            invitationCodeId: true,
-            destination: true,
-            guestName: true,
-            status: true,
-            invitationCode: {
-              select: {
-                code: true,
-                householdName: true,
-                email: true,
-                extraFields: true,
-                members: {
-                  select: {
-                    role: true,
-                    email: true,
-                    phone: true,
-                    displayOrder: true,
+    const [config, broadcast] = await Promise.all([
+      getAppConfig('global'),
+      prisma.broadcastMessage.findUnique({
+        where: { id: broadcastId },
+        include: {
+          recipients: {
+            where: recipientWhere,
+            select: {
+              id: true,
+              invitationCodeId: true,
+              destination: true,
+              guestName: true,
+              status: true,
+              invitationCode: {
+                select: {
+                  code: true,
+                  householdName: true,
+                  email: true,
+                  extraFields: true,
+                  members: {
+                    select: {
+                      role: true,
+                      email: true,
+                      phone: true,
+                      displayOrder: true,
+                    },
+                    orderBy: { displayOrder: 'asc' },
                   },
-                  orderBy: { displayOrder: 'asc' },
                 },
               },
             },
           },
         },
-      },
-    });
+      }),
+    ]);
 
     if (!broadcast) {
       throw new Error('Broadcast message not found.');
@@ -2176,14 +2287,40 @@ export class BroadcastService {
         })
         : { sentCount: 0, failedCount: 0 };
 
-    const [sentCount, failedCount] = await Promise.all([
-      prisma.broadcastRecipient.count({
-        where: { broadcastId, status: { in: ['SENT', 'VIEWED'] } },
-      }),
-      prisma.broadcastRecipient.count({
-        where: { broadcastId, status: 'FAILED' },
-      }),
-    ]);
+    let sentCount: number | undefined;
+    let failedCount: number | undefined;
+
+    if (typeof (prisma.broadcastRecipient as { groupBy?: unknown })?.groupBy === 'function') {
+      const grouped = await prisma.broadcastRecipient.groupBy({
+        by: ['status'],
+        where: { broadcastId },
+        _count: { _all: true },
+      });
+
+      if (Array.isArray(grouped)) {
+        sentCount = 0;
+        failedCount = 0;
+        for (const entry of grouped) {
+          const count = entry._count?._all ?? 0;
+          if (entry.status === 'SENT' || entry.status === 'VIEWED') {
+            sentCount += count;
+          } else if (entry.status === 'FAILED') {
+            failedCount += count;
+          }
+        }
+      }
+    }
+
+    if (sentCount === undefined || failedCount === undefined) {
+      [sentCount, failedCount] = await Promise.all([
+        prisma.broadcastRecipient.count({
+          where: { broadcastId, status: { in: ['SENT', 'VIEWED'] } },
+        }),
+        prisma.broadcastRecipient.count({
+          where: { broadcastId, status: 'FAILED' },
+        }),
+      ]);
+    }
 
     const finalStatus = this.deriveBroadcastStatus(sentCount, failedCount);
 

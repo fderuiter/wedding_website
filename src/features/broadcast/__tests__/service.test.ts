@@ -3513,4 +3513,274 @@ describe('BroadcastService', () => {
       }
     });
   });
+
+  describe('parallel startup reads, grouped retry status counts, and cursor-paginated streaming', () => {
+    let originalGroupBy: unknown;
+
+    beforeEach(() => {
+      originalGroupBy = (prisma.broadcastRecipient as unknown as { groupBy?: unknown }).groupBy;
+      (prisma.broadcastRecipient as unknown as { groupBy?: jest.Mock }).groupBy = jest.fn();
+    });
+
+    afterEach(() => {
+      if (originalGroupBy === undefined) {
+        delete (prisma.broadcastRecipient as unknown as { groupBy?: unknown }).groupBy;
+      } else {
+        (prisma.broadcastRecipient as unknown as { groupBy?: unknown }).groupBy = originalGroupBy;
+      }
+    });
+
+    it('starts broadcastMessage.findUnique and broadcastRecipient.groupBy concurrently in getBroadcastById and returns null when missing', async () => {
+      let resolveFindUnique!: (value: unknown) => void;
+      let resolveGroupBy!: (value: unknown) => void;
+
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveFindUnique = resolve;
+        })
+      );
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveGroupBy = resolve;
+        })
+      );
+
+      const pendingResult = BroadcastService.getBroadcastById('bc-parallel-missing');
+
+      // Both queries must be initiated before either resolves
+      expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledTimes(1);
+      expect(prisma.broadcastRecipient.groupBy).toHaveBeenCalledTimes(1);
+      expect(prisma.broadcastRecipient.groupBy).toHaveBeenCalledWith({
+        by: ['status'],
+        where: { broadcastId: 'bc-parallel-missing' },
+        _count: { _all: true },
+      });
+
+      resolveFindUnique(null);
+      resolveGroupBy([]);
+
+      const result = await pendingResult;
+      expect(result).toBeNull();
+    });
+
+    it('starts getAppConfig and broadcastMessage.findUnique concurrently in retryFailedRecipients and uses a single groupBy query for post-retry status counts', async () => {
+      let resolveConfig!: (value: unknown) => void;
+      let resolveFindUnique!: (value: unknown) => void;
+
+      (getAppConfig as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveConfig = resolve;
+        })
+      );
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockImplementationOnce(
+        () => new Promise((resolve) => {
+          resolveFindUnique = resolve;
+        })
+      );
+
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValueOnce({ count: 2 });
+      (prisma.broadcastRecipient.groupBy as jest.Mock).mockResolvedValueOnce([
+        { status: 'SENT', _count: { _all: 3 } },
+        { status: 'VIEWED', _count: { _all: 2 } },
+        { status: 'FAILED', _count: { _all: 1 } },
+      ]);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-retry-grouped',
+        status: 'PARTIALLY_SENT',
+        sentCount: 5,
+        failedCount: 1,
+      });
+
+      try {
+        const pendingRetry = BroadcastService.retryFailedRecipients('b-retry-grouped');
+
+        // Both startup reads must be initiated before either resolves
+        expect(getAppConfig).toHaveBeenCalledWith('global');
+        expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledTimes(1);
+
+        resolveConfig({
+          weddingDate: new Date('2026-10-25'),
+          venueName: 'Grand Hall',
+          baseUrl: 'https://wedding.example.com',
+          emailProvider: 'smtp',
+          broadcastBatchSize: 50,
+          broadcastBatchDelayMs: 0,
+        });
+        resolveFindUnique({
+          id: 'b-retry-grouped',
+          channel: 'EMAIL',
+          subject: 'Retry Grouped',
+          body: 'Hi {{guestName}}',
+          recipients: [
+            { id: 'r-1', guestName: 'Alice', destination: 'alice@example.com', status: 'FAILED' },
+            { id: 'r-2', guestName: 'Bob', destination: 'bob@example.com', status: 'PENDING' },
+          ],
+        });
+
+        const result = await pendingRetry;
+
+        expect(prisma.broadcastRecipient.groupBy).toHaveBeenCalledTimes(1);
+        expect(prisma.broadcastRecipient.groupBy).toHaveBeenCalledWith({
+          by: ['status'],
+          where: { broadcastId: 'b-retry-grouped' },
+          _count: { _all: true },
+        });
+        expect(prisma.broadcastRecipient.count).not.toHaveBeenCalled();
+        expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
+          where: { id: 'b-retry-grouped' },
+          data: {
+            status: 'PARTIALLY_SENT',
+            sentCount: 5,
+            failedCount: 1,
+          },
+        });
+        expect(result.status).toBe('PARTIALLY_SENT');
+        expect(result.sentCount).toBe(5);
+        expect(result.failedCount).toBe(1);
+      } finally {
+        sendEmailSpy.mockRestore();
+      }
+    });
+
+    it('streams target guests in bounded cursor-paginated pages during sendBroadcast and reuses one provider across all pages', async () => {
+      const page1 = Array.from({ length: 250 }, (_, i) => ({
+        id: `guest-${String(i).padStart(3, '0')}`,
+        guestName: `Guest ${i}`,
+        code: `CODE${i}`,
+        email: i === 0 ? null : `guest${i}@example.com`,
+        householdName: `HH ${i}`,
+      }));
+      const page2 = Array.from({ length: 75 }, (_, i) => ({
+        id: `guest-${String(250 + i).padStart(3, '0')}`,
+        guestName: `Guest ${250 + i}`,
+        code: `CODE${250 + i}`,
+        email: `guest${250 + i}@example.com`,
+        householdName: `HH ${250 + i}`,
+      }));
+
+      (prisma as unknown as { $transaction?: jest.Mock }).$transaction = jest.fn(
+        async (cb: (tx: typeof prisma) => Promise<unknown>) => cb(prisma)
+      );
+      const createManyMock = jest.fn().mockResolvedValue({ count: 0 });
+      (prisma.broadcastRecipient as unknown as { createMany?: jest.Mock }).createMany =
+        createManyMock;
+
+      (prisma.invitationCode.findMany as jest.Mock)
+        .mockResolvedValueOnce(page1)
+        .mockResolvedValueOnce(page2);
+      (prisma.broadcastMessage.create as jest.Mock).mockResolvedValueOnce({
+        id: 'bm-streamed',
+        status: 'SENDING',
+      });
+      (prisma.broadcastRecipient.updateMany as jest.Mock).mockResolvedValue({ count: 50 });
+      (prisma.broadcastMessage.update as jest.Mock).mockImplementationOnce(
+        async ({ data }: { data: Record<string, unknown> }) => ({
+          id: 'bm-streamed',
+          ...data,
+        })
+      );
+
+      const enablePoolSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'enableSmtpPool');
+      const closeSpy = jest.spyOn(MultiChannelMessagingProvider.prototype, 'close');
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockResolvedValue({ success: true });
+
+      try {
+        const result = await BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'Streamed Broadcast',
+          body: 'Hello {{guestName}}',
+        });
+
+        // Two cursor-paginated queries bounded to RECIPIENT_CHUNK_SIZE (250)
+        expect(prisma.invitationCode.findMany).toHaveBeenCalledTimes(2);
+        expect(prisma.invitationCode.findMany).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({
+            orderBy: { id: 'asc' },
+            take: 250,
+          })
+        );
+        expect((prisma.invitationCode.findMany as jest.Mock).mock.calls[0][0]).not.toHaveProperty(
+          'cursor'
+        );
+        expect(prisma.invitationCode.findMany).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({
+            orderBy: { id: 'asc' },
+            take: 250,
+            cursor: { id: 'guest-249' },
+            skip: 1,
+          })
+        );
+
+        // Each page persisted separately with chunk size <= 250
+        expect(createManyMock).toHaveBeenCalledTimes(2);
+        expect(createManyMock.mock.calls[0][0].data).toHaveLength(250);
+        expect(createManyMock.mock.calls[1][0].data).toHaveLength(75);
+
+        // Single provider lifecycle shared across both pages
+        expect(enablePoolSpy).toHaveBeenCalledTimes(1);
+        expect(closeSpy).toHaveBeenCalledTimes(1);
+        expect(sendEmailSpy).toHaveBeenCalledTimes(324);
+
+        expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
+          where: { id: 'bm-streamed' },
+          data: expect.objectContaining({
+            status: 'PARTIALLY_SENT',
+            totalRecipients: 325,
+            sentCount: 324,
+            failedCount: 1,
+          }),
+        });
+        expect(result.totalRecipients).toBe(325);
+        expect(result.sentCount).toBe(324);
+        expect(result.failedCount).toBe(1);
+      } finally {
+        enablePoolSpy.mockRestore();
+        closeSpy.mockRestore();
+        sendEmailSpy.mockRestore();
+        delete (prisma as unknown as { $transaction?: jest.Mock }).$transaction;
+        delete (prisma.broadcastRecipient as unknown as { createMany?: jest.Mock }).createMany;
+      }
+    });
+
+    it('preserves zero-recipient validation without creating a broadcast record when streamed pages yield no matching guests', async () => {
+      // Page 1 returns 250 declined guests; page 2 returns 10 declined guests.
+      // With attendanceStatus: 'pending', all rows filter out in memory.
+      const page1 = Array.from({ length: 250 }, (_, i) => ({
+        id: `declined-${String(i).padStart(3, '0')}`,
+        guestName: `Declined ${i}`,
+        used: false,
+        extraFields: { attendanceStatus: 'declined' },
+      }));
+      const page2 = Array.from({ length: 10 }, (_, i) => ({
+        id: `declined-${String(250 + i).padStart(3, '0')}`,
+        guestName: `Declined ${250 + i}`,
+        used: false,
+        extraFields: { attendanceStatus: 'declined' },
+      }));
+
+      (prisma.invitationCode.findMany as jest.Mock)
+        .mockResolvedValueOnce(page1)
+        .mockResolvedValueOnce(page2);
+
+      await expect(
+        BroadcastService.sendBroadcast({
+          channel: 'EMAIL',
+          subject: 'No Match',
+          body: 'Hello {{guestName}}',
+          targetFilters: { attendanceStatus: 'pending' },
+        })
+      ).rejects.toThrow('No target recipients found matching the filter criteria.');
+
+      expect(prisma.invitationCode.findMany).toHaveBeenCalledTimes(2);
+      expect(prisma.broadcastMessage.create).not.toHaveBeenCalled();
+    });
+  });
 });
