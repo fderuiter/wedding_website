@@ -7,6 +7,9 @@ cd "$ROOT_DIR"
 echo "Installing dependencies..."
 CI=true npm ci
 
+echo "Configuring Git hooks..."
+env -u CI -u CONTINUOUS_INTEGRATION node scripts/install-git-hooks.js
+
 if [ ! -f .env ]; then
   echo "Creating .env from .env.example..."
   cp .env.example .env
@@ -86,7 +89,10 @@ if (!currentAdminHash || PLACEHOLDER_ADMIN_HASHES.has(currentAdminHash)) {
     { encoding: "utf8" }
   ).trim();
   content = setEnvVar(content, "ADMIN_PASSWORD", scryptHash);
-  console.log(`Generated Dev Container ADMIN_PASSWORD (save now): ${plainPassword}`);
+  const adminPasswordPath = path.join(process.cwd(), ".devcontainer", ".admin-password");
+  fs.writeFileSync(adminPasswordPath, `${plainPassword}\n`, { encoding: "utf8", mode: 0o600 });
+  fs.chmodSync(adminPasswordPath, 0o600);
+  console.log(`Generated Dev Container ADMIN_PASSWORD (saved to .devcontainer/.admin-password): ${plainPassword}`);
 }
 
 let guestPasscode = getEnvVar(content, "GUEST_PASSCODE");
