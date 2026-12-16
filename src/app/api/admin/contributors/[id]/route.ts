@@ -47,7 +47,7 @@ export const DELETE = withApiMiddleware(
 
     const { searchParams } = new URL(req.url);
     const queryConfirm = searchParams.get('confirmVerifiedPayment');
-    const rawBody = await req.json().catch(() => ({}));
+    const rawBody = await parseJsonRequestBody<Record<string, unknown>>(req, { allowEmpty: true });
     const mergedInput =
       rawBody && typeof rawBody === 'object' && 'confirmVerifiedPayment' in rawBody
         ? rawBody

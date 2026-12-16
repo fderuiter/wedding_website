@@ -34,7 +34,7 @@ describe('POST /api/guest/lookup', () => {
       expect(res.status).toBe(400);
       const json = await res.json();
       expect(json.success).toBe(false);
-      expect(json.error).toContain('Invalid JSON body');
+      expect(json.error).toBe('Invalid JSON payload');
     });
 
     it('returns 400 if no search term (name, email, or query) is provided', async () => {

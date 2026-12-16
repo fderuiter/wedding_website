@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { hasAddressCollectionTag } from '@/features/registry';
 import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { GuestLookupSchema } from '@/utils/validation';
 
@@ -50,14 +50,7 @@ function maskHouseholdInitials(guestName: string): string {
 }
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
-  assertJsonContentType(req);
-
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON body.');
-  }
+  const body = await parseJsonRequestBody(req);
 
   const parseResult = GuestLookupSchema.safeParse(body);
   if (!parseResult.success) {

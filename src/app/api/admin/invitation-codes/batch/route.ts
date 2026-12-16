@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   BatchImportInvitationCodesSchema,
   BatchDeleteInvitationCodesSchema,
@@ -28,14 +28,10 @@ function handleBatchUpdate(req: NextRequest) {
 }
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
-  assertJsonContentType(req);
-
-  let body: any;
-  try {
-    body = typeof req.clone === 'function' ? await req.clone().json() : await req.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON payload.');
-  }
+  const bodyReq = typeof req.clone === 'function' ? req.clone() : req;
+  const body = await parseJsonRequestBody<unknown>(
+    bodyReq.headers ? bodyReq : { headers: req.headers, json: () => bodyReq.json() }
+  );
 
   if (
     body &&
@@ -102,12 +98,7 @@ export const PUT = withApiMiddleware(handleBatchUpdate);
 export const PATCH = withApiMiddleware(handleBatchUpdate);
 
 export const DELETE = withApiMiddleware(async (req: NextRequest) => {
-  let body;
-  try {
-    body = await req.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON payload.');
-  }
+  const body = await parseJsonRequestBody(req);
 
   const parseResult = BatchDeleteInvitationCodesSchema.safeParse(body);
 

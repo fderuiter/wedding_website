@@ -52,7 +52,7 @@ describe('POST /api/admin/invitation-codes/merge', () => {
     const res = await POST(req);
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(body.error).toBe('Invalid JSON payload.');
+    expect(body.error).toBe('Invalid JSON payload');
   });
 
   test('returns 400 when secondaryIds is empty or only contains primaryId', async () => {

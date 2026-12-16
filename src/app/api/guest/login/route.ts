@@ -18,20 +18,13 @@ import { findVerifiedRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import { hasAddressCollectionTag } from '@/features/registry';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import { GuestLoginSchema } from '@/utils/validation';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import crypto from 'node:crypto';
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
-  assertJsonContentType(req);
-
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    return NextResponse.json({ success: false, error: 'Invalid JSON body.' }, { status: 400 });
-  }
+  const body = await parseJsonRequestBody(req);
 
   const parseResult = GuestLoginSchema.safeParse(body);
 
