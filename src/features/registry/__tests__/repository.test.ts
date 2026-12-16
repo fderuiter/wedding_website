@@ -90,6 +90,7 @@ describe('RegistryRepository', () => {
           { isMostWanted: 'desc' },
           { displayOrder: 'asc' },
           { createdAt: 'desc' },
+          { id: 'asc' },
         ],
         skip: 0,
         take: 20,
@@ -117,6 +118,7 @@ describe('RegistryRepository', () => {
           { isMostWanted: 'desc' },
           { displayOrder: 'asc' },
           { createdAt: 'desc' },
+          { id: 'asc' },
         ],
         skip: 0,
         take: 20,
@@ -135,6 +137,7 @@ describe('RegistryRepository', () => {
           { isMostWanted: 'desc' },
           { displayOrder: 'asc' },
           { createdAt: 'desc' },
+          { id: 'asc' },
         ],
         skip: 0,
         take: 500,
@@ -155,6 +158,7 @@ describe('RegistryRepository', () => {
           { isMostWanted: 'desc' },
           { displayOrder: 'asc' },
           { createdAt: 'desc' },
+          { id: 'asc' },
         ],
         skip: 0,
         take: 500,
@@ -175,6 +179,7 @@ describe('RegistryRepository', () => {
           { isMostWanted: 'desc' },
           { displayOrder: 'asc' },
           { createdAt: 'desc' },
+          { id: 'asc' },
         ],
         skip: 20,
         take: 10,
@@ -193,7 +198,7 @@ describe('RegistryRepository', () => {
 
       expect(prisma.registryItem.findMany).toHaveBeenCalledWith({
         where: {
-          category: 'Kitchen',
+          category: { equals: 'Kitchen', mode: 'insensitive' },
           price: {
             gte: 50,
             lte: 200,
@@ -204,6 +209,7 @@ describe('RegistryRepository', () => {
           { isMostWanted: 'desc' },
           { displayOrder: 'asc' },
           { createdAt: 'desc' },
+          { id: 'asc' },
         ],
         skip: 0,
         take: 20,
@@ -313,7 +319,7 @@ describe('RegistryRepository', () => {
       });
       expect(prisma.registryItem.findMany).toHaveBeenCalledWith({
         where: {
-          category: 'Kitchen',
+          category: { equals: 'Kitchen', mode: 'insensitive' },
           price: {
             gte: 50,
             lte: 500,
@@ -324,7 +330,7 @@ describe('RegistryRepository', () => {
           name: true,
           category: true,
         },
-        orderBy: [{ price: 'asc' }],
+        orderBy: [{ price: 'asc' }, { id: 'asc' }],
         skip: 0,
         take: 500,
       });
@@ -2859,9 +2865,10 @@ describe('RegistryRepository', () => {
             { displayOrder: 'asc' },
             { amountContributed: 'desc' },
             { createdAt: 'desc' },
+            { id: 'asc' },
           ],
           where: expect.objectContaining({
-            category: { in: ['Kitchen', 'Outdoor'] },
+            category: { in: ['Kitchen', 'Outdoor'], mode: 'insensitive' },
             purchased: false,
             AND: expect.arrayContaining([
               { itemType: { notIn: ['CASH_FUND', 'EXPERIENCE_FUND'] } },
@@ -2876,6 +2883,52 @@ describe('RegistryRepository', () => {
         })
       );
       expect(prisma.registryItem.count).toHaveBeenCalledTimes(1);
+    });
+
+    it('appends { id: "asc" } tie-breakers for price-desc and deduplicates case-variant categories', async () => {
+      (prisma.registryItem.findMany as jest.Mock).mockResolvedValue([]);
+      (prisma.registryItem.count as jest.Mock).mockResolvedValue(0);
+
+      await registryRepository.getAllItems({
+        categories: ['kitchen', 'Kitchen', '  KITCHEN  '],
+        sortBy: 'price-desc',
+      });
+
+      expect(prisma.registryItem.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          orderBy: [{ price: 'desc' }, { id: 'asc' }],
+          where: expect.objectContaining({
+            category: { equals: 'kitchen', mode: 'insensitive' },
+          }),
+        })
+      );
+    });
+
+    it('sorts seeded items deterministically by id on tied prices and matches categories case-insensitively', () => {
+      const repo = registryRepository as unknown as {
+        filterAndSortSeededItems: <T extends { id: string; category: string; price: number; displayOrder?: number; isMostWanted?: boolean }>(
+          items: T[],
+          options: { categories?: string[]; sortBy?: string }
+        ) => T[];
+      };
+
+      const tiedItems = [
+        { id: 'item-c', category: 'kitchen', price: 100, displayOrder: 1, isMostWanted: false },
+        { id: 'item-a', category: 'Kitchen', price: 100, displayOrder: 1, isMostWanted: false },
+        { id: 'item-b', category: 'KITCHEN', price: 100, displayOrder: 1, isMostWanted: false },
+        { id: 'item-d', category: 'Outdoor', price: 100, displayOrder: 1, isMostWanted: false },
+      ];
+
+      const priceSorted = repo.filterAndSortSeededItems(tiedItems, {
+        categories: ['Kitchen'],
+        sortBy: 'price-asc',
+      });
+      expect(priceSorted.map((i) => i.id)).toEqual(['item-a', 'item-b', 'item-c']);
+
+      const defaultSorted = repo.filterAndSortSeededItems(tiedItems, {
+        categories: ['kitchen'],
+      });
+      expect(defaultSorted.map((i) => i.id)).toEqual(['item-a', 'item-b', 'item-c']);
     });
 
     it('computes facets via groupBy and runs lightweight capability checks in getCatalogMetadata when requested', async () => {

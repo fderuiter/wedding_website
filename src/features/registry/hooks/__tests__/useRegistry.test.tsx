@@ -227,12 +227,19 @@ describe('useRegistry', () => {
       purchased: true,
       purchaserName: 'J*** D***',
     };
+    let hasContributed = false;
 
     server.use(
       http.get('/api/registry/items', () => {
-        return HttpResponse.json(paginatedPage1);
+        return HttpResponse.json({
+          ...paginatedPage1,
+          items: hasContributed
+            ? [serverUpdatedItem, ...paginatedPage1.items.slice(1)]
+            : paginatedPage1.items,
+        });
       }),
       http.post('/api/registry/contribute', () => {
+        hasContributed = true;
         return HttpResponse.json(serverUpdatedItem);
       })
     );
@@ -727,23 +734,35 @@ describe('useRegistry', () => {
 
     it('opens contribution dialog for ?item= deep link past position 20 and updates availability immediately on contribution', async () => {
       window.history.replaceState({}, '', '/registry?item=gift-34');
+      let gift34Purchased = false;
       server.use(
         http.get('/api/registry/items', () =>
           HttpResponse.json({
             success: true,
-            data: { items: largeCatalog, total: 35, page: 1, limit: 500, totalPages: 1 },
+            data: {
+              items: largeCatalog.map((item) =>
+                item.id === 'gift-34' && gift34Purchased
+                  ? { ...item, amountContributed: item.price, purchased: true }
+                  : item
+              ),
+              total: 35,
+              page: 1,
+              limit: 500,
+              totalPages: 1,
+            },
           })
         ),
-        http.post('/api/registry/contribute', () =>
-          HttpResponse.json({
+        http.post('/api/registry/contribute', () => {
+          gift34Purchased = true;
+          return HttpResponse.json({
             success: true,
             data: {
               ...largeCatalog[33],
               amountContributed: largeCatalog[33].price,
               purchased: true,
             },
-          })
-        )
+          });
+        })
       );
 
       const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
@@ -1267,13 +1286,14 @@ describe('useRegistry', () => {
         amountContributed: 150,
       };
 
+      let page2Contributed = false;
       server.use(
         http.get('/api/registry/items', ({ request }) => {
           const page = Number(new URL(request.url).searchParams.get('page') ?? '1');
           return HttpResponse.json({
             success: true,
             data: {
-              items: page === 2 ? [page2Item] : [page1Item],
+              items: page === 2 ? [page2Contributed ? updatedPage2Item : page2Item] : [page1Item],
               total: 2,
               page,
               limit: 1,
@@ -1281,7 +1301,10 @@ describe('useRegistry', () => {
             },
           });
         }),
-        http.post('/api/registry/contribute', () => HttpResponse.json(updatedPage2Item))
+        http.post('/api/registry/contribute', () => {
+          page2Contributed = true;
+          return HttpResponse.json(updatedPage2Item);
+        })
       );
 
       const { result } = renderHook(
@@ -1361,6 +1384,215 @@ describe('useRegistry', () => {
       await waitFor(() => expect(result.current.isModalOpen).toBe(true));
       expect(result.current.selectedItem?.id).toBe('beyond-page-1');
       expect(result.current.selectedItem?.name).toBe('Deep Linked Item');
+    });
+  });
+
+  describe('pagination hardening, search debouncing, tie-breakers, and case-insensitive categories', () => {
+    it('preserves page 1 items and sets isFetchNextPageError when page 2 fails, then recovers via fetchNextPage', async () => {
+      const page1Items = [
+        createMockRegistryItem({ id: 'p1-1', name: 'Gift 1', category: 'Kitchen', price: 50 }),
+        createMockRegistryItem({ id: 'p1-2', name: 'Gift 2', category: 'Kitchen', price: 60 }),
+      ];
+      const page2Items = [
+        createMockRegistryItem({ id: 'p2-1', name: 'Gift 3', category: 'Kitchen', price: 70 }),
+      ];
+
+      let page2Attempts = 0;
+      server.use(
+        http.get('/api/registry/items', ({ request }) => {
+          const page = Number(new URL(request.url).searchParams.get('page') ?? '1');
+          if (page === 2) {
+            page2Attempts += 1;
+            if (page2Attempts === 1) {
+              return HttpResponse.json({ error: 'Temporary server error' }, { status: 500 });
+            }
+            return HttpResponse.json({
+              success: true,
+              data: { items: page2Items, total: 3, page: 2, limit: 2, totalPages: 2 },
+            });
+          }
+          return HttpResponse.json({
+            success: true,
+            data: { items: page1Items, total: 3, page: 1, limit: 2, totalPages: 2 },
+          });
+        })
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(result.current.items.map((i) => i.id)).toEqual(['p1-1', 'p1-2']);
+      expect(result.current.isFetchNextPageError).toBe(false);
+
+      await act(async () => {
+        await result.current.fetchNextPage();
+      });
+
+      await waitFor(() => expect(result.current.isFetchNextPageError).toBe(true));
+      // Loaded page 1 items remain preserved
+      expect(result.current.items.map((i) => i.id)).toEqual(['p1-1', 'p1-2']);
+      expect(result.current.hasNextPage).toBe(true);
+
+      // Retrying via fetchNextPage recovers page 2 cleanly
+      await act(async () => {
+        await result.current.fetchNextPage();
+      });
+
+      await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['p1-1', 'p1-2', 'p2-1']));
+      expect(result.current.isFetchNextPageError).toBe(false);
+      expect(result.current.hasNextPage).toBe(false);
+    });
+
+    it('debounces searchQuery network requests by 250ms and tracks isSearchDebouncing', async () => {
+      jest.useFakeTimers();
+      const requestedSearches: Array<string | null> = [];
+
+      server.use(
+        http.get('/api/registry/items', ({ request }) => {
+          const url = new URL(request.url);
+          requestedSearches.push(url.searchParams.get('search'));
+          return HttpResponse.json({
+            success: true,
+            data: { items: mockItems, total: mockItems.length, page: 1, limit: 12, totalPages: 1 },
+          });
+        })
+      );
+
+      try {
+        const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+        await waitFor(() => expect(result.current.isLoading).toBe(false));
+        expect(requestedSearches).toEqual([null]);
+
+        act(() => {
+          result.current.setSearchQuery('cof');
+        });
+        expect(result.current.isSearchDebouncing).toBe(true);
+
+        act(() => {
+          jest.advanceTimersByTime(150);
+          result.current.setSearchQuery('coffee');
+        });
+        expect(result.current.isSearchDebouncing).toBe(true);
+        // No search request should have fired yet
+        expect(requestedSearches).toEqual([null]);
+
+        act(() => {
+          jest.advanceTimersByTime(250);
+        });
+
+        await waitFor(() => expect(requestedSearches).toEqual([null, 'coffee']));
+        expect(result.current.isSearchDebouncing).toBe(false);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('uses deterministic id tie-breakers for tied prices in client sorting', async () => {
+      const tiedItems = [
+        createMockRegistryItem({ id: 'gift-c', name: 'Gift C', category: 'Kitchen', price: 100 }),
+        createMockRegistryItem({ id: 'gift-a', name: 'Gift A', category: 'Kitchen', price: 100 }),
+        createMockRegistryItem({ id: 'gift-b', name: 'Gift B', category: 'Kitchen', price: 100 }),
+      ];
+      server.use(
+        http.get('/api/registry/items', () =>
+          HttpResponse.json({ success: true, data: tiedItems })
+        )
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      act(() => {
+        result.current.setSortOption('price-asc');
+      });
+      expect(result.current.filteredItems.map((i) => i.id)).toEqual(['gift-a', 'gift-b', 'gift-c']);
+
+      act(() => {
+        result.current.setSortOption('price-desc');
+      });
+      expect(result.current.filteredItems.map((i) => i.id)).toEqual(['gift-a', 'gift-b', 'gift-c']);
+    });
+
+    it('invalidates registry-items on contribute so availableOnly totalCount and page 2 boundary stay accurate', async () => {
+      const catalog = [
+        createMockRegistryItem({ id: 'avail-1', name: 'Gift 1', category: 'Kitchen', price: 50, purchased: false }),
+        createMockRegistryItem({ id: 'avail-2', name: 'Gift 2', category: 'Kitchen', price: 60, purchased: false }),
+        createMockRegistryItem({ id: 'avail-3', name: 'Gift 3', category: 'Kitchen', price: 70, purchased: false }),
+        createMockRegistryItem({ id: 'avail-4', name: 'Gift 4', category: 'Kitchen', price: 80, purchased: false }),
+      ];
+
+      server.use(
+        http.get('/api/registry/items', ({ request }) => {
+          const url = new URL(request.url);
+          const page = Number(url.searchParams.get('page') ?? '1');
+          const availableOnly = url.searchParams.get('availableOnly') === 'true';
+          const pool = availableOnly ? catalog.filter((i) => !i.purchased) : catalog;
+          const limit = 2;
+          const start = (page - 1) * limit;
+          return HttpResponse.json({
+            success: true,
+            data: {
+              items: pool.slice(start, start + limit),
+              total: pool.length,
+              page,
+              limit,
+              totalPages: Math.ceil(pool.length / limit),
+            },
+          });
+        }),
+        http.post('/api/registry/contribute', async ({ request }) => {
+          const body = (await request.json()) as { itemId: string };
+          const target = catalog.find((i) => i.id === body.itemId)!;
+          target.purchased = true;
+          target.amountContributed = target.price;
+          return HttpResponse.json({ success: true, data: { ...target } });
+        })
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      act(() => {
+        result.current.setShowAvailableOnly(true);
+      });
+      await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['avail-1', 'avail-2']));
+      expect(result.current.totalCount).toBe(4);
+
+      await act(async () => {
+        await result.current.handleContribute('avail-1', 'Guest', 50);
+      });
+
+      // Invalidated query resyncs page 1 with shifted boundary item avail-3 and accurate totalCount=3
+      await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['avail-2', 'avail-3']));
+      expect(result.current.totalCount).toBe(3);
+
+      // Loading page 2 fetches avail-4 without skipping avail-3
+      await act(async () => {
+        await result.current.fetchNextPage();
+      });
+      await waitFor(() => expect(result.current.items.map((i) => i.id)).toEqual(['avail-2', 'avail-3', 'avail-4']));
+      expect(result.current.totalCount).toBe(3);
+    });
+
+    it('matches categories case-insensitively so merged labels return all case variants', async () => {
+      const mixedCaseItems = [
+        createMockRegistryItem({ id: 'k-lower', name: 'Kettle', category: 'kitchen', price: 80 }),
+        createMockRegistryItem({ id: 'k-title', name: 'Mixer', category: 'Kitchen', price: 250 }),
+        createMockRegistryItem({ id: 'o-title', name: 'Tent', category: 'Outdoor', price: 300 }),
+      ];
+      server.use(
+        http.get('/api/registry/items', () =>
+          HttpResponse.json({ success: true, data: mixedCaseItems })
+        )
+      );
+
+      const { result } = renderHook(() => useRegistry(), { wrapper: wrapper(queryClient) });
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+      act(() => {
+        result.current.setCategoryFilter(['Kitchen']);
+      });
+
+      expect(result.current.filteredItems.map((i) => i.id)).toEqual(['k-lower', 'k-title']);
     });
   });
 });
