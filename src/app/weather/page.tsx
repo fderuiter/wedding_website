@@ -19,10 +19,12 @@ export const metadata: Metadata = {
  * @returns {JSX.Element} The rendered WeatherPage component.
  */
 export default async function WeatherPage() {
-  await enforceActiveGuestPageSession();
-  const config = await getAppConfig();
+  const [, config] = await Promise.all([
+    enforceActiveGuestPageSession(),
+    getAppConfig(),
+  ]);
   if (!isFeatureEnabled('weather', config.modules)) {
-    notFound();
+    return notFound();
   }
 
   const formattedDate =

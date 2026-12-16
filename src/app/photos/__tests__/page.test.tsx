@@ -6,7 +6,10 @@ import { getAppConfig } from '@/lib/config';
 import { contentService } from '@/features/content';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
+import { notFound } from 'next/navigation';
+import { isFeatureEnabled } from '@/lib/modules';
 import {
+  enforceActiveGuestPageSession,
   getActivePhotoUploadSession,
   getGuestInviteSession,
 } from '@/core/auth/guestInviteSession';
@@ -82,6 +85,8 @@ describe('PhotosPage', () => {
       photoAlbumUrl: '',
       guestPhotoQrTokenVersion: 1,
     });
+    (isFeatureEnabled as unknown as jest.Mock).mockReturnValue(true);
+    (enforceActiveGuestPageSession as jest.Mock).mockResolvedValue(undefined);
     (contentService.getPublicPhotos as jest.Mock).mockResolvedValue([]);
     (isAdminRequest as jest.Mock).mockResolvedValue(false);
     (isGuestRequest as jest.Mock).mockResolvedValue(false);
@@ -667,6 +672,91 @@ describe('PhotosPage', () => {
         }),
         undefined
       );
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('starts getAppConfig and enforceActiveGuestPageSession concurrently while chaining isAdminRequest and getGuestInviteSession after session enforcement', async () => {
+    let resolveConfig!: (value: Record<string, unknown>) => void;
+    let resolveSession!: () => void;
+    const stage1Started: string[] = [];
+
+    (getAppConfig as unknown as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stage1Started.push('getAppConfig');
+          resolveConfig = resolve;
+        })
+    );
+    (enforceActiveGuestPageSession as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          stage1Started.push('enforceActiveGuestPageSession');
+          resolveSession = resolve;
+        })
+    );
+
+    const pagePromise = PhotosPage({
+      searchParams: Promise.resolve({ tab: 'curated' }),
+    });
+
+    // Both getAppConfig and enforceActiveGuestPageSession start in the same tick
+    expect(stage1Started).toEqual(['getAppConfig', 'enforceActiveGuestPageSession']);
+    // Chained auth lookups must not run while enforceActiveGuestPageSession is still pending
+    expect(isAdminRequest).not.toHaveBeenCalled();
+    expect(getGuestInviteSession).not.toHaveBeenCalled();
+    expect(contentService.getPublicPhotos).not.toHaveBeenCalled();
+
+    resolveSession();
+    resolveConfig({
+      modules: { gallery: true },
+      photoAlbumUrl: '',
+      guestPhotoQrTokenVersion: 1,
+    });
+
+    const pageElement = await pagePromise;
+    render(pageElement);
+    expect(isAdminRequest).toHaveBeenCalledTimes(1);
+    expect(getGuestInviteSession).toHaveBeenCalledTimes(1);
+    expect(contentService.getPublicPhotos).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates HTTP 303 NEXT_REDIRECT from enforceActiveGuestPageSession without running auth lookups or photo queries', async () => {
+    const redirectError = Object.assign(new Error('NEXT_REDIRECT'), {
+      digest: 'NEXT_REDIRECT;replace;/guest/login?callbackUrl=%2Fphotos;303;',
+    });
+    (enforceActiveGuestPageSession as jest.Mock).mockRejectedValueOnce(redirectError);
+    const mockGetPublicPhotoCounts = jest.fn().mockResolvedValue({ curated: 5, guest: 2 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+
+    try {
+      await expect(PhotosPage()).rejects.toBe(redirectError);
+
+      expect(isAdminRequest).not.toHaveBeenCalled();
+      expect(getGuestInviteSession).not.toHaveBeenCalled();
+      expect(getSignedPhotoUploadSession).not.toHaveBeenCalled();
+      expect(mockGetPublicPhotoCounts).not.toHaveBeenCalled();
+      expect(contentService.getPublicPhotos).not.toHaveBeenCalled();
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('calls notFound without querying photos or counts when gallery feature module is disabled', async () => {
+    (isFeatureEnabled as unknown as jest.Mock).mockReturnValueOnce(false);
+    const mockGetPublicPhotoCounts = jest.fn().mockResolvedValue({ curated: 5, guest: 2 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+
+    try {
+      await PhotosPage();
+
+      expect(notFound).toHaveBeenCalledTimes(1);
+      expect(getSignedPhotoUploadSession).not.toHaveBeenCalled();
+      expect(mockGetPublicPhotoCounts).not.toHaveBeenCalled();
+      expect(contentService.getPublicPhotos).not.toHaveBeenCalled();
     } finally {
       delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
     }

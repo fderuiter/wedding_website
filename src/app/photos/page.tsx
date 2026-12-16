@@ -90,23 +90,28 @@ function redirectToGuestLogin(clearPhotoSession = false): never {
  * @returns {Promise<JSX.Element>} The rendered photos page.
  */
 export default async function PhotosPage(props?: PhotosPageProps) {
-  await enforceActiveGuestPageSession();
   const isStaticExport =
     process.env.STATIC_EXPORT === 'true' ||
     process.env.STATIC_EXPORT === '1' ||
     process.env.npm_lifecycle_event === 'build:export';
-  const [config, isAdmin, guestSession, resolvedSearchParams] = await Promise.all([
+  const [config, resolvedSearchParams, { isAdmin, guestSession }] = await Promise.all([
     getAppConfig(),
-    isStaticExport ? Promise.resolve(false) : isAdminRequest(),
-    isStaticExport
-      ? Promise.resolve(null)
-      : getGuestInviteSession().catch(() => null),
     isStaticExport || !props?.searchParams
       ? Promise.resolve(undefined)
       : props.searchParams,
+    enforceActiveGuestPageSession().then(async () => {
+      if (isStaticExport) {
+        return { isAdmin: false, guestSession: null };
+      }
+      const [resolvedIsAdmin, resolvedGuestSession] = await Promise.all([
+        isAdminRequest(),
+        getGuestInviteSession().catch(() => null),
+      ]);
+      return { isAdmin: resolvedIsAdmin, guestSession: resolvedGuestSession };
+    }),
   ]);
   if (!isFeatureEnabled('gallery', config.modules)) {
-    notFound();
+    return notFound();
   }
 
   let isPhotoScopedVisitor = false;

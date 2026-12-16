@@ -1064,4 +1064,112 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       }
     });
   });
+
+  describe('Stage 1 Concurrent Fetch and Redirect Propagation', () => {
+    it('starts getAppConfig and resolveEnforcedGuestPageSession concurrently in the same tick when not in static export', async () => {
+      let resolveConfig!: (value: Record<string, unknown>) => void;
+      let resolveSession!: (value: Record<string, unknown>) => void;
+      const stage1Started: string[] = [];
+
+      await jest.isolateModulesAsync(async () => {
+        const configMod = await import('@/lib/config');
+        (configMod.getAppConfig as jest.Mock).mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              stage1Started.push('getAppConfig');
+              resolveConfig = resolve;
+            })
+        );
+
+        const actualGuestInviteSession = jest.requireActual('@/core/auth/guestInviteSession');
+        jest.doMock('@/core/auth/guestInviteSession', () => ({
+          ...actualGuestInviteSession,
+          resolveEnforcedGuestPageSession: jest.fn(
+            () =>
+              new Promise((resolve) => {
+                stage1Started.push('resolveEnforcedGuestPageSession');
+                resolveSession = resolve;
+              })
+          ),
+        }));
+
+        const { cookies: isolatedCookies, headers: isolatedHeaders } = await import('next/headers');
+        (isolatedCookies as unknown as jest.Mock).mockResolvedValue({ get: () => undefined });
+        (isolatedHeaders as unknown as jest.Mock).mockResolvedValue({ get: () => null });
+
+        const { default: IsolatedRootLayout } = await import('../layout');
+        const renderPromise = IsolatedRootLayout({ children: <div>Child</div> });
+
+        expect(stage1Started).toEqual(['getAppConfig', 'resolveEnforcedGuestPageSession']);
+
+        resolveConfig({ partner1Name: 'Alice', partner2Name: 'Bob' });
+        resolveSession({
+          isAdmin: false,
+          isGuest: false,
+          inviteSession: null,
+          verifiedHeaders: { valid: false, gatedPage: null, callbackUrl: null },
+        });
+
+        const jsx = await renderPromise;
+        expect(jsx.type).toBe('html');
+      });
+    });
+
+    it('propagates HTTP 303 NEXT_REDIRECT from resolveEnforcedGuestPageSession without running hasVisibleFaqs', async () => {
+      const redirectError = Object.assign(new Error('NEXT_REDIRECT'), {
+        digest: 'NEXT_REDIRECT;replace;/guest/login?callbackUrl=%2Fphotos;303;',
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        const configMod = await import('@/lib/config');
+        (configMod.getAppConfig as jest.Mock).mockResolvedValueOnce({
+          partner1Name: 'Alice',
+          partner2Name: 'Bob',
+          features: [{ id: 'faq', type: 'faq', visible: true }],
+        });
+
+        const actualGuestInviteSession = jest.requireActual('@/core/auth/guestInviteSession');
+        jest.doMock('@/core/auth/guestInviteSession', () => ({
+          ...actualGuestInviteSession,
+          resolveEnforcedGuestPageSession: jest.fn().mockRejectedValue(redirectError),
+        }));
+
+        const { logisticsService: isolatedLogistics } = await import('@/features/logistics');
+        const { default: IsolatedRootLayout } = await import('../layout');
+
+        await expect(
+          IsolatedRootLayout({ children: <div>Protected</div> })
+        ).rejects.toBe(redirectError);
+        expect(isolatedLogistics.hasVisibleFaqs).not.toHaveBeenCalled();
+      });
+    });
+
+    it('skips resolveEnforcedGuestPageSession when STATIC_EXPORT=true', async () => {
+      const prevStaticExport = process.env.STATIC_EXPORT;
+      process.env.STATIC_EXPORT = 'true';
+
+      try {
+        await jest.isolateModulesAsync(async () => {
+          const mockResolveSession = jest.fn();
+          const actualGuestInviteSession = jest.requireActual('@/core/auth/guestInviteSession');
+          jest.doMock('@/core/auth/guestInviteSession', () => ({
+            ...actualGuestInviteSession,
+            resolveEnforcedGuestPageSession: mockResolveSession,
+          }));
+
+          const { default: IsolatedRootLayout } = await import('../layout');
+          const jsx = await IsolatedRootLayout({ children: <div>Static</div> });
+
+          expect(jsx.type).toBe('html');
+          expect(mockResolveSession).not.toHaveBeenCalled();
+        });
+      } finally {
+        if (prevStaticExport === undefined) {
+          delete process.env.STATIC_EXPORT;
+        } else {
+          process.env.STATIC_EXPORT = prevStaticExport;
+        }
+      }
+    });
+  });
 });

@@ -34,20 +34,85 @@ export const metadata: Metadata = {
  * @returns {Promise<JSX.Element>} The rendered standalone slideshow page.
  */
 export default async function PhotosSlideshowPage() {
-  await enforceActiveGuestPageSession();
   const isStaticExport =
     process.env.STATIC_EXPORT === 'true' ||
     process.env.STATIC_EXPORT === '1' ||
     process.env.npm_lifecycle_event === 'build:export';
-  const config = await getAppConfig();
+  const [, config] = await Promise.all([
+    enforceActiveGuestPageSession(),
+    getAppConfig(),
+  ]);
   if (!isFeatureEnabled('gallery', config.modules)) {
-    notFound();
+    return notFound();
   }
 
-  const photoNodes = await withPageQuery(
-    () => contentService.getPublicPhotos({ limit: SLIDESHOW_INITIAL_PHOTO_LIMIT }),
-    [] as ContentNodeDTO[]
-  );
+  const resolveUploadUrls = async (): Promise<{
+    uploadUrl: string | undefined;
+    activeUploadUrl: string | undefined;
+    configuredUploadUrl: string | null;
+  }> => {
+    if (isStaticExport) {
+      const configuredUploadUrl = config.baseUrl
+        ? `${config.baseUrl.replace(/\/$/, '')}/photos?tab=guest`
+        : null;
+      return {
+        uploadUrl: configuredUploadUrl ?? undefined,
+        activeUploadUrl: undefined,
+        configuredUploadUrl,
+      };
+    }
+
+    const headerStorePromise = headers().catch(() => undefined);
+    const fallbackProtocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
+    const cleanConfigured = config.baseUrl?.trim().replace(/\/+$/, '') || '';
+
+    let headerStore: Awaited<ReturnType<typeof headers>> | undefined;
+    try {
+      const [resolvedHeaderStore, tenantClaims] = await Promise.all([
+        headerStorePromise,
+        resolveTenantClaimsForSigning(undefined, config),
+      ]);
+      headerStore = resolvedHeaderStore;
+      const qrUrls = await buildDualOriginPhotoQrUrlsFromHeaders({
+        headers: headerStore,
+        fallbackProtocol,
+        configuredBaseUrl: config.baseUrl,
+        version: config.guestPhotoQrTokenVersion ?? 1,
+        tenantClaims,
+      });
+      return {
+        configuredUploadUrl: qrUrls.configuredUploadUrl,
+        activeUploadUrl: qrUrls.activeUploadUrl,
+        uploadUrl: qrUrls.uploadUrl,
+      };
+    } catch {
+      headerStore ??= await headerStorePromise;
+      const headerHost =
+        headerStore && typeof headerStore.get === 'function'
+          ? resolveRequestHost(headerStore) ?? undefined
+          : undefined;
+      const headerProto =
+        headerStore && typeof headerStore.get === 'function'
+          ? resolveRequestProtocol(headerStore, fallbackProtocol) ?? fallbackProtocol
+          : fallbackProtocol;
+      const activeOrigin =
+        headerHost && isHostAllowed(headerHost) ? `${headerProto}://${headerHost}` : '';
+      const fallbackOrigin = cleanConfigured || activeOrigin;
+      return {
+        configuredUploadUrl: cleanConfigured ? `${cleanConfigured}/photos?tab=guest` : null,
+        activeUploadUrl: activeOrigin ? `${activeOrigin}/photos?tab=guest` : '/photos?tab=guest',
+        uploadUrl: fallbackOrigin ? `${fallbackOrigin}/photos?tab=guest` : '/photos?tab=guest',
+      };
+    }
+  };
+
+  const [photoNodes, { uploadUrl, activeUploadUrl, configuredUploadUrl }] = await Promise.all([
+    withPageQuery(
+      () => contentService.getPublicPhotos({ limit: SLIDESHOW_INITIAL_PHOTO_LIMIT }),
+      [] as ContentNodeDTO[]
+    ),
+    resolveUploadUrls(),
+  ]);
 
   const initialPhotos: SlideshowPhoto[] = photoNodes
     .map((n): SlideshowPhoto | null => {
@@ -82,55 +147,6 @@ export default async function PhotosSlideshowPage() {
       };
     })
     .filter((item): item is SlideshowPhoto => item !== null);
-
-  let uploadUrl: string | undefined;
-  let activeUploadUrl: string | undefined;
-  let configuredUploadUrl: string | null = null;
-  if (isStaticExport) {
-    configuredUploadUrl = config.baseUrl
-      ? `${config.baseUrl.replace(/\/$/, '')}/photos?tab=guest`
-      : null;
-    uploadUrl = configuredUploadUrl ?? undefined;
-  } else {
-    let headerStore: Awaited<ReturnType<typeof headers>> | undefined;
-    try {
-      headerStore = await headers();
-    } catch {
-      // Request headers may be unavailable in isolated unit test renders
-    }
-
-    const fallbackProtocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
-    const cleanConfigured = config.baseUrl?.trim().replace(/\/+$/, '') || '';
-
-    try {
-      const tenantClaims = await resolveTenantClaimsForSigning(undefined, config);
-      const qrUrls = await buildDualOriginPhotoQrUrlsFromHeaders({
-        headers: headerStore,
-        fallbackProtocol,
-        configuredBaseUrl: config.baseUrl,
-        version: config.guestPhotoQrTokenVersion ?? 1,
-        tenantClaims,
-      });
-      configuredUploadUrl = qrUrls.configuredUploadUrl;
-      activeUploadUrl = qrUrls.activeUploadUrl;
-      uploadUrl = qrUrls.uploadUrl;
-    } catch {
-      const headerHost =
-        headerStore && typeof headerStore.get === 'function'
-          ? resolveRequestHost(headerStore) ?? undefined
-          : undefined;
-      const headerProto =
-        headerStore && typeof headerStore.get === 'function'
-          ? resolveRequestProtocol(headerStore, fallbackProtocol) ?? fallbackProtocol
-          : fallbackProtocol;
-      const activeOrigin =
-        headerHost && isHostAllowed(headerHost) ? `${headerProto}://${headerHost}` : '';
-      const fallbackOrigin = cleanConfigured || activeOrigin;
-      configuredUploadUrl = cleanConfigured ? `${cleanConfigured}/photos?tab=guest` : null;
-      activeUploadUrl = activeOrigin ? `${activeOrigin}/photos?tab=guest` : '/photos?tab=guest';
-      uploadUrl = fallbackOrigin ? `${fallbackOrigin}/photos?tab=guest` : '/photos?tab=guest';
-    }
-  }
 
   return (
     <ReceptionSlideshowClient
