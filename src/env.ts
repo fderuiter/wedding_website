@@ -82,7 +82,7 @@ const ALWAYS_BLOCKED_PROD_ADMIN_SETUP_TOKENS = new Set([
 const ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS = new Set([
   'default-admin-session-secret',
   'your-dedicated-admin-session-secret',
-  'replace-with-random-secret-at-least-32-characters',
+  ...ALWAYS_BLOCKED_PROD_SESSION_SECRETS,
 ]);
 
 const DEFAULT_ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost';
@@ -423,7 +423,6 @@ const envSchema = z.object({
     if (trimmedAdminSessionSecret) {
       if (
         ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS.has(trimmedAdminSessionSecret) ||
-        ALWAYS_BLOCKED_PROD_SESSION_SECRETS.has(trimmedAdminSessionSecret) ||
         (!isE2ETestMode && E2E_FALLBACK_SESSION_SECRETS.has(trimmedAdminSessionSecret))
       ) {
         ctx.addIssue({
@@ -630,7 +629,6 @@ if (process.env.NODE_ENV === 'production' && !isBuildTime && process.env.NEXT_RU
   if (trimmedAdminSessionSecret) {
     if (
       ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS.has(trimmedAdminSessionSecret) ||
-      ALWAYS_BLOCKED_PROD_SESSION_SECRETS.has(trimmedAdminSessionSecret) ||
       (!isE2ETestMode && E2E_FALLBACK_SESSION_SECRETS.has(trimmedAdminSessionSecret))
     ) {
       console.error('❌ Security Error: ADMIN_SESSION_SECRET must not use a placeholder or fallback secret in production.');

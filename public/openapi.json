@@ -12179,6 +12179,10 @@
                           "twilioAuthToken": {
                             "nullable": true,
                             "type": "string"
+                          },
+                          "adminPasswordHash": {
+                            "nullable": true,
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -14139,6 +14143,10 @@
                           "type": "string"
                         },
                         "twilioAuthToken": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "adminPasswordHash": {
                           "nullable": true,
                           "type": "string"
                         }
