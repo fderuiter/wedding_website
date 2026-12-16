@@ -86,6 +86,9 @@ describe('scripts/generate-docs AST analysis', () => {
     expect(liveEnforcement.registry.uiCoverage).toContain('(`/admin/dashboard/registry` skips `isFeatureEnabled`)');
     expect(liveEnforcement.registry.uiCoverage).not.toContain('(`/admin/dashboard` skips `isFeatureEnabled`)');
     expect(liveEnforcement.attractions.uiCoverage).toContain('Nav + `/` link hidden');
+    expect(liveEnforcement.addToCalendar.apiCoverage).toContain(
+      'HTTP 404 on `GET /api/schedule/[id]/ics` & `GET /api/schedule/ics`',
+    );
   });
 
   it('distinguishes Edge cookie-gated vs POST-excluded stripe-signature routes and Invite-only vs optional session handlers in isolated AST fixtures', () => {
@@ -430,5 +433,42 @@ export async function POST() {
     expect(persistedExtracted.weather.persistence).toBe('`Prisma` (`modules`)');
     expect(persistedExtracted.countdown.persistence).toBe('`Prisma` (`modules` + `showCountdown`)');
     expect(persistedExtracted.groupGifting.persistence).toBe('`Prisma` (`modules`)');
+  });
+
+  it('resolves imported feature-guard helpers when extracting API route feature checks', () => {
+    writeFile(
+      tempDir,
+      'src/utils/calendar.ts',
+      `import { isFeatureEnabled } from '@/lib/modulesRuntime';
+export function isCalendarExportEnabled(config?: { showAddToCalendar?: boolean; modules?: unknown }) {
+  return config?.showAddToCalendar !== false && isFeatureEnabled('addToCalendar', config?.modules);
+}
+`,
+    );
+    writeFile(
+      tempDir,
+      'src/app/api/schedule/ics/route.ts',
+      `import { isCalendarExportEnabled } from '@/utils/calendar';
+import { ApiError } from '@/utils/ApiError';
+export async function GET() {
+  const config = { showAddToCalendar: true, modules: {} };
+  if (!isCalendarExportEnabled(config)) {
+    throw new ApiError(404, 'Calendar exports are disabled.');
+  }
+  return new Response('ok');
+}
+`,
+    );
+
+    const extracted = extractFeatureRuntimeEnforcement(tempDir, {
+      addToCalendar: {
+        id: 'addToCalendar',
+        title: 'Add to Calendar Widget',
+        description: 'ICS calendar export',
+        category: 'engagement',
+      },
+    });
+
+    expect(extracted.addToCalendar.apiCoverage).toBe('HTTP 404 on `GET /api/schedule/ics`');
   });
 });

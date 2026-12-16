@@ -1398,21 +1398,96 @@ function nodesRequireInviteSession(nodes: ts.Node[]): boolean {
   return enforces401;
 }
 
-function extractNegatedIsFeatureEnabledCall(expr: ts.Expression): string | null {
+function extractIsFeatureEnabledLiteralFromNodes(nodes: ts.Node[]): string | null {
+  let found: string | null = null;
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'isFeatureEnabled' &&
+      node.arguments.length > 0 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    ) {
+      found = node.arguments[0].text;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const root of nodes) {
+    visit(root);
+    if (found) break;
+  }
+  return found;
+}
+
+function resolveFeatureIdFromHelperCall(
+  calleeName: string,
+  filePath: string,
+  sourceFile: ts.SourceFile,
+  rootDir: string,
+): string | null {
+  const localDecl = findLocalDeclarationNode(sourceFile, calleeName);
+  if (localDecl) {
+    return extractIsFeatureEnabledLiteralFromNodes(
+      collectReachableNodesInFile(sourceFile, localDecl),
+    );
+  }
+
+  const imports = collectNamedImportsMap(sourceFile);
+  const imported = imports.get(calleeName);
+  if (!imported) {
+    return null;
+  }
+
+  const targetFile = resolveLocalTsModule(filePath, imported.specifier, rootDir);
+  if (!targetFile) {
+    return null;
+  }
+
+  const origin = findExportOriginFile(targetFile, imported.importedName, rootDir) ?? {
+    filePath: targetFile,
+    originalName: imported.importedName,
+  };
+  const originSf = parseTsSourceFile(origin.filePath);
+  const originDecl = findLocalDeclarationNode(originSf, origin.originalName);
+  if (!originDecl) {
+    return null;
+  }
+
+  return extractIsFeatureEnabledLiteralFromNodes(
+    collectReachableNodesInFile(originSf, originDecl),
+  );
+}
+
+function extractNegatedIsFeatureEnabledCall(
+  expr: ts.Expression,
+  filePath?: string,
+  sourceFile?: ts.SourceFile,
+  rootDir?: string,
+): string | null {
   const unwrapped = unwrapAstExpression(expr);
   if (
     ts.isPrefixUnaryExpression(unwrapped) &&
     unwrapped.operator === ts.SyntaxKind.ExclamationToken
   ) {
     const inner = unwrapAstExpression(unwrapped.operand);
-    if (
-      ts.isCallExpression(inner) &&
-      ts.isIdentifier(inner.expression) &&
-      inner.expression.text === 'isFeatureEnabled' &&
-      inner.arguments.length > 0 &&
-      ts.isStringLiteralLike(inner.arguments[0])
-    ) {
-      return inner.arguments[0].text;
+    if (ts.isCallExpression(inner) && ts.isIdentifier(inner.expression)) {
+      if (
+        inner.expression.text === 'isFeatureEnabled' &&
+        inner.arguments.length > 0 &&
+        ts.isStringLiteralLike(inner.arguments[0])
+      ) {
+        return inner.arguments[0].text;
+      }
+      if (filePath && sourceFile && rootDir) {
+        return resolveFeatureIdFromHelperCall(
+          inner.expression.text,
+          filePath,
+          sourceFile,
+          rootDir,
+        );
+      }
     }
   }
   if (
@@ -1421,21 +1496,31 @@ function extractNegatedIsFeatureEnabledCall(expr: ts.Expression): string | null 
       unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken)
   ) {
     return (
-      extractNegatedIsFeatureEnabledCall(unwrapped.left) ??
-      extractNegatedIsFeatureEnabledCall(unwrapped.right)
+      extractNegatedIsFeatureEnabledCall(unwrapped.left, filePath, sourceFile, rootDir) ??
+      extractNegatedIsFeatureEnabledCall(unwrapped.right, filePath, sourceFile, rootDir)
     );
   }
   return null;
 }
 
-function extractFeatureChecksFromNodes(nodes: ts.Node[]): RouteFeatureCheck[] {
+function extractFeatureChecksFromNodes(
+  nodes: ts.Node[],
+  filePath?: string,
+  sourceFile?: ts.SourceFile,
+  rootDir?: string,
+): RouteFeatureCheck[] {
   const checks: RouteFeatureCheck[] = [];
   const seen = new Set<string>();
 
   for (const root of nodes) {
     const visit = (node: ts.Node) => {
       if (ts.isIfStatement(node)) {
-        const featureId = extractNegatedIsFeatureEnabledCall(node.expression);
+        const featureId = extractNegatedIsFeatureEnabledCall(
+          node.expression,
+          filePath,
+          sourceFile,
+          rootDir,
+        );
         if (featureId) {
           const status = extractHttpStatusFromStatement(node.thenStatement) ?? 404;
           const key = `${featureId}:${status}`;
@@ -1501,7 +1586,12 @@ function analyzeMethodHandler(
     usesApiMiddleware,
     checksStripeSignature: nodesCheckStripeSignature(reachableNodes),
     requiresInviteSession: nodesRequireInviteSession(reachableNodes),
-    featureChecks: extractFeatureChecksFromNodes(reachableNodes),
+    featureChecks: extractFeatureChecksFromNodes(
+      reachableNodes,
+      origin.filePath,
+      originSf,
+      rootDir,
+    ),
     importsCalendarHelper,
   };
 }
@@ -2063,7 +2153,7 @@ export function extractFeatureRuntimeEnforcement(
     allUiRoutePaths.push(uiRoute);
 
     const sf = parseTsSourceFile(pageFile);
-    const checks = extractFeatureChecksFromNodes([sf]);
+    const checks = extractFeatureChecksFromNodes([sf], pageFile, sf, rootDir);
     const usages = extractIsFeatureEnabledCallsInComponent(sf);
     const checkedSet = new Set<string>();
 
