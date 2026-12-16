@@ -32738,6 +32738,7 @@
                 "type": "object",
                 "properties": {
                   "partyMembers": {
+                    "nullable": true,
                     "maxItems": 25,
                     "type": "array",
                     "items": {
@@ -32772,6 +32773,7 @@
                     }
                   },
                   "events": {
+                    "nullable": true,
                     "type": "object",
                     "additionalProperties": {
                       "type": "object",

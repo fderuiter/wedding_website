@@ -1433,4 +1433,113 @@ describe('useGuestAddressPortal hook', () => {
     });
     expect(result.current.isLoading).toBe(false);
   });
+
+  it('sends { address: null } when reverted after a synced address draft and retries transient PATCH failures with bounded backoff', async () => {
+    jest.useFakeTimers();
+    try {
+      const draftPayloads: Array<Record<string, unknown>> = [];
+      let failNextDraftCount = 0;
+
+      globalFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/rsvp/draft') && init?.method === 'PATCH') {
+          const parsed = JSON.parse(String(init.body || '{}'));
+          draftPayloads.push(parsed);
+          if (failNextDraftCount > 0) {
+            failNextDraftCount -= 1;
+            return {
+              ok: false,
+              status: 500,
+              json: async () => ({ success: false, error: 'Temporary server error' }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { rsvpDraft: parsed.address ? { updatedAt: new Date().toISOString(), address: parsed.address } : null },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: {} }),
+        };
+      });
+
+      const preloadedSession = {
+        isGuest: true,
+        invitationCode: 'ADDRCLR26',
+        guestName: 'Alex Rivera',
+        householdName: 'Rivera Household',
+        address: {
+          addressLine1: '100 Main St',
+          addressLine2: '',
+          city: 'Chicago',
+          state: 'IL',
+          zipCode: '60601',
+          country: 'United States',
+        },
+        members: [],
+        rsvpDraft: null,
+        schedule: null,
+        hasPasscodeSession: false,
+      };
+
+      const { result } = renderHook(() =>
+        useGuestAddressPortal({
+          preloadedSession,
+        })
+      );
+
+      expect(result.current.isAddressDirty).toBe(false);
+
+      // 1. Edit address -> after 600ms sends { address: ... }
+      act(() => {
+        result.current.setField('addressLine1', '200 Oak Ave');
+      });
+      expect(result.current.isAddressDirty).toBe(true);
+
+      await act(async () => {
+        jest.advanceTimersByTime(650);
+        await Promise.resolve();
+      });
+      expect(draftPayloads).toHaveLength(1);
+      expect(draftPayloads[0]).toEqual({
+        address: expect.objectContaining({ addressLine1: '200 Oak Ave' }),
+      });
+
+      // 2. Revert address back to baseline -> fails once with 500, then retries with bounded backoff and clears server draft
+      failNextDraftCount = 1;
+      act(() => {
+        result.current.setField('addressLine1', '100 Main St');
+      });
+      expect(result.current.isAddressDirty).toBe(false);
+
+      await act(async () => {
+        jest.advanceTimersByTime(650);
+        await Promise.resolve();
+      });
+      expect(draftPayloads).toHaveLength(2);
+      expect(draftPayloads[1]).toEqual({ address: null });
+
+      await act(async () => {
+        jest.advanceTimersByTime(1300);
+        await Promise.resolve();
+      });
+      expect(draftPayloads).toHaveLength(3);
+      expect(draftPayloads[2]).toEqual({ address: null });
+
+      // 3. No further retries after success
+      await act(async () => {
+        jest.advanceTimersByTime(10000);
+        await Promise.resolve();
+      });
+      expect(draftPayloads).toHaveLength(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

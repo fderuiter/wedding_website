@@ -7,6 +7,9 @@ import {
   sanitizeInvitationCodeForBackup,
   sanitizeSnapshotForBackup,
 } from '@/lib/backupPersistence';
+import { handleRsvpPublicRoutes } from '@/lib/staticDemo/handlers/public/rsvpPublicHandlers';
+import { createDemoStore } from '@/lib/staticDemo/store';
+import { applyRsvpDraftPatch } from '@/utils/rsvpPrompts';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 
 jest.mock('@/core/auth/guestInviteSession');
@@ -179,6 +182,216 @@ describe('/api/rsvp/draft route, SubEventService draft sync, and backup draft st
         saveSpy.mockRestore();
         getSpy.mockRestore();
       }
+    });
+
+    it('accepts explicit null clears for partyMembers and events on PATCH /api/rsvp/draft', async () => {
+      mockGetGuestInviteSession.mockResolvedValue({
+        code: 'HOUSEHOLD1',
+        guestName: 'Alex Rivera',
+      });
+      const statusSpy = jest.spyOn(subEventService, 'getRsvpStatus').mockResolvedValue({
+        isOpen: true,
+        isManuallyLocked: false,
+        isPastDeadline: false,
+        isInGraceWindow: false,
+        deadlineDate: null,
+        formattedDeadline: null,
+        timezone: 'UTC',
+        closedMessage: '',
+      });
+      const saveSpy = jest.spyOn(subEventService, 'saveRsvpDraftForGuest').mockResolvedValue({
+        updatedAt: '2026-06-01T12:00:00.000Z',
+        events: { 'se-1': { status: 'attending' } },
+      });
+
+      try {
+        const patchReq = new NextRequest('http://localhost:3000/api/rsvp/draft', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'http://localhost:3000',
+          },
+          body: JSON.stringify({
+            partyMembers: null,
+            events: { 'se-1': { status: 'attending' } },
+          }),
+        });
+
+        const patchRes = await PATCH(patchReq, {});
+        expect(patchRes.status).toBe(200);
+        expect(saveSpy).toHaveBeenCalledWith('HOUSEHOLD1', {
+          partyMembers: null,
+          events: { 'se-1': { status: 'attending' } },
+        });
+
+        const clearEventsReq = new NextRequest('http://localhost:3000/api/rsvp/draft', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'http://localhost:3000',
+          },
+          body: JSON.stringify({
+            events: null,
+          }),
+        });
+        const clearEventsRes = await PATCH(clearEventsReq, {});
+        expect(clearEventsRes.status).toBe(200);
+        expect(saveSpy).toHaveBeenCalledWith('HOUSEHOLD1', { events: null });
+      } finally {
+        statusSpy.mockRestore();
+        saveSpy.mockRestore();
+      }
+    });
+  });
+
+  describe('applyRsvpDraftPatch null clearing and static demo selective post-submit pruning', () => {
+    it('deletes sections on explicit null while preserving omitted undefined sections in applyRsvpDraftPatch', () => {
+      const initialExtra = {
+        keepMe: true,
+        rsvpDraft: {
+          updatedAt: '2026-06-01T00:00:00.000Z',
+          partyMembers: [{ id: 'm-1', fullName: 'Alex Rivera', dietaryNotes: 'Vegan' }],
+          events: { 'se-1': { status: 'attending' as const } },
+          address: { addressLine1: '100 Main St', city: 'Chicago' },
+        },
+      };
+
+      // Clearing partyMembers preserves events and address
+      const afterPartyClear = applyRsvpDraftPatch(
+        initialExtra,
+        { partyMembers: null },
+        '2026-06-01T01:00:00.000Z'
+      );
+      expect(afterPartyClear.draft).toEqual({
+        updatedAt: '2026-06-01T01:00:00.000Z',
+        events: { 'se-1': { status: 'attending' } },
+        address: { addressLine1: '100 Main St', city: 'Chicago' },
+      });
+
+      // Clearing events preserves address
+      const afterEventsClear = applyRsvpDraftPatch(
+        afterPartyClear.nextExtraFields,
+        { events: null },
+        '2026-06-01T02:00:00.000Z'
+      );
+      expect(afterEventsClear.draft).toEqual({
+        updatedAt: '2026-06-01T02:00:00.000Z',
+        address: { addressLine1: '100 Main St', city: 'Chicago' },
+      });
+
+      // Clearing address removes rsvpDraft entirely while keeping non-draft extraFields
+      const afterAddressClear = applyRsvpDraftPatch(
+        afterEventsClear.nextExtraFields,
+        { address: null },
+        '2026-06-01T03:00:00.000Z'
+      );
+      expect(afterAddressClear.draft).toBeNull();
+      expect(afterAddressClear.nextExtraFields).toEqual({ keepMe: true });
+    });
+
+    it('selectively prunes only submitted subEventId and preserves unsaved events & partyMembers in static demo POST /api/rsvp', async () => {
+      const store = createDemoStore();
+      const snapshot = store.getSnapshot();
+      const invite = snapshot.invitationCode[0];
+      const subEvents = snapshot.subEvent;
+      expect(invite).toBeDefined();
+      expect(subEvents.length).toBeGreaterThanOrEqual(2);
+      const [firstEvent, secondEvent] = subEvents;
+
+      store.mutate((draft) => {
+        draft.guestSession = {
+          sessionType: 'invite',
+          code: invite.code,
+          guestName: invite.guestName ?? 'Demo Guest',
+        };
+        const target = draft.invitationCode.find((inv) => inv.id === invite.id);
+        if (target) {
+          target.extraFields = {
+            ...(target.extraFields ?? {}),
+            rsvpDraft: {
+              updatedAt: '2026-06-01T00:00:00.000Z',
+              partyMembers: [{ id: 'm-draft', fullName: 'Draft Member', dietaryNotes: 'Vegan' }],
+              events: {
+                [firstEvent.id]: { status: 'attending', dietaryNotes: 'No nuts' },
+                [secondEvent.id]: { status: 'declined', dietaryNotes: 'Traveling' },
+              },
+              address: { addressLine1: '500 Oak Ave', city: 'Chicago' },
+            },
+          };
+        }
+      });
+
+      // 1. Submit only the first event without partyMembers -> second event, partyMembers, and address stay
+      const req1 = new Request('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rsvps: [{ subEventId: firstEvent.id, status: 'attending', plusOneCount: 0 }],
+        }),
+      });
+      const res1 = await handleRsvpPublicRoutes(
+        {
+          method: 'POST',
+          pathname: '/api/rsvp',
+          origin: 'http://localhost:3000',
+          searchParams: new URLSearchParams(),
+          request: req1,
+        },
+        store
+      );
+      expect(res1?.status).toBe(200);
+
+      const afterFirst = store
+        .getSnapshot()
+        .invitationCode.find((inv) => inv.id === invite.id)?.extraFields?.rsvpDraft as Record<
+        string,
+        unknown
+      >;
+      expect(afterFirst).toBeDefined();
+      expect(afterFirst.events).toEqual({
+        [secondEvent.id]: { status: 'declined', dietaryNotes: 'Traveling' },
+      });
+      expect(afterFirst.partyMembers).toEqual([
+        { id: 'm-draft', fullName: 'Draft Member', dietaryNotes: 'Vegan' },
+      ]);
+      expect(afterFirst.address).toEqual({ addressLine1: '500 Oak Ave', city: 'Chicago' });
+
+      // 2. Submit second event with partyMembers -> events and partyMembers cleared, address preserved
+      const member = store
+        .getSnapshot()
+        .householdMember.find((m) => m.invitationCodeId === invite.id);
+      const req2 = new Request('http://localhost:3000/api/rsvp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partyMembers: member
+            ? [{ id: member.id, fullName: member.fullName, dietaryNotes: 'Vegan' }]
+            : [{ id: 'm-draft', fullName: 'Draft Member', dietaryNotes: 'Vegan' }],
+          rsvps: [{ subEventId: secondEvent.id, status: 'declined', plusOneCount: 0 }],
+        }),
+      });
+      const res2 = await handleRsvpPublicRoutes(
+        {
+          method: 'POST',
+          pathname: '/api/rsvp',
+          origin: 'http://localhost:3000',
+          searchParams: new URLSearchParams(),
+          request: req2,
+        },
+        store
+      );
+      expect(res2?.status).toBe(200);
+
+      const afterSecond = store
+        .getSnapshot()
+        .invitationCode.find((inv) => inv.id === invite.id)?.extraFields?.rsvpDraft as Record<
+        string,
+        unknown
+      >;
+      expect(afterSecond).toBeDefined();
+      expect(afterSecond.events).toBeUndefined();
+      expect(afterSecond.partyMembers).toBeUndefined();
+      expect(afterSecond.address).toEqual({ addressLine1: '500 Oak Ave', city: 'Chicago' });
     });
   });
 

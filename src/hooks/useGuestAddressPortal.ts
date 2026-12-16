@@ -1838,7 +1838,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   ]);
 
   useEffect(() => {
-    if (!enableAddressForm || !state.sessionActive || !state.code || !isAddressDirty) {
+    if (!enableAddressForm || !state.sessionActive || !state.code) {
       if (addressServerTimerRef.current !== null) {
         clearTimeout(addressServerTimerRef.current);
         addressServerTimerRef.current = null;
@@ -1846,29 +1846,121 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
       return;
     }
 
-    if (addressServerTimerRef.current !== null) {
-      clearTimeout(addressServerTimerRef.current);
-    }
-    addressServerTimerRef.current = setTimeout(async () => {
-      addressServerTimerRef.current = null;
-      const currentForm = stateRef.current.form;
-      const currentFormJson = JSON.stringify(currentForm);
-      if (currentFormJson === lastSyncedAddressJsonRef.current) return;
-      try {
-        const res = await fetch(withBasePath('/api/rsvp/draft'), {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ address: currentForm }),
-        });
-        if (res && res.ok) {
-          lastSyncedAddressJsonRef.current = currentFormJson;
-        }
-      } catch {
-        // Best-effort background server draft sync
+    if (!isAddressDirty && !lastSyncedAddressJsonRef.current) {
+      if (addressServerTimerRef.current !== null) {
+        clearTimeout(addressServerTimerRef.current);
+        addressServerTimerRef.current = null;
       }
-    }, 600);
+      return;
+    }
+
+    let cancelled = false;
+    const expectedCode = state.code;
+    const isClearMode = !isAddressDirty;
+    const MAX_SYNC_RETRIES = 3;
+    const BASE_RETRY_DELAY_MS = 1200;
+
+    const scheduleSync = (delayMs: number, retryAttempt: number) => {
+      if (addressServerTimerRef.current !== null) {
+        clearTimeout(addressServerTimerRef.current);
+      }
+      addressServerTimerRef.current = setTimeout(async () => {
+        addressServerTimerRef.current = null;
+        if (
+          cancelled ||
+          !stateRef.current.sessionActive ||
+          stateRef.current.code !== expectedCode
+        ) {
+          return;
+        }
+
+        if (isClearMode) {
+          if (!lastSyncedAddressJsonRef.current) return;
+          try {
+            const res = await fetch(withBasePath('/api/rsvp/draft'), {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ address: null }),
+            });
+            if (
+              cancelled ||
+              !stateRef.current.sessionActive ||
+              stateRef.current.code !== expectedCode
+            ) {
+              return;
+            }
+            if (res && res.ok) {
+              lastSyncedAddressJsonRef.current = '';
+              return;
+            }
+            const isNonRetryableStatus =
+              Boolean(res) &&
+              typeof res.status === 'number' &&
+              res.status >= 400 &&
+              res.status < 500 &&
+              res.status !== 429;
+            if (!isNonRetryableStatus && retryAttempt < MAX_SYNC_RETRIES) {
+              scheduleSync(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+            }
+          } catch {
+            if (
+              !cancelled &&
+              stateRef.current.sessionActive &&
+              stateRef.current.code === expectedCode &&
+              retryAttempt < MAX_SYNC_RETRIES
+            ) {
+              scheduleSync(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+            }
+          }
+          return;
+        }
+
+        const currentForm = stateRef.current.form;
+        const currentFormJson = JSON.stringify(currentForm);
+        if (currentFormJson === lastSyncedAddressJsonRef.current) return;
+        try {
+          const res = await fetch(withBasePath('/api/rsvp/draft'), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ address: currentForm }),
+          });
+          if (
+            cancelled ||
+            !stateRef.current.sessionActive ||
+            stateRef.current.code !== expectedCode
+          ) {
+            return;
+          }
+          if (res && res.ok) {
+            lastSyncedAddressJsonRef.current = currentFormJson;
+            return;
+          }
+          const isNonRetryableStatus =
+            Boolean(res) &&
+            typeof res.status === 'number' &&
+            res.status >= 400 &&
+            res.status < 500 &&
+            res.status !== 429;
+          if (!isNonRetryableStatus && retryAttempt < MAX_SYNC_RETRIES) {
+            scheduleSync(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+          }
+        } catch {
+          if (
+            !cancelled &&
+            stateRef.current.sessionActive &&
+            stateRef.current.code === expectedCode &&
+            retryAttempt < MAX_SYNC_RETRIES
+          ) {
+            scheduleSync(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+          }
+        }
+      }, delayMs);
+    };
+
+    scheduleSync(600, 0);
 
     return () => {
+      cancelled = true;
       if (addressServerTimerRef.current !== null) {
         clearTimeout(addressServerTimerRef.current);
         addressServerTimerRef.current = null;

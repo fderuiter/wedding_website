@@ -2888,6 +2888,194 @@ describe('SubEventService', () => {
       expect(lastUpdateArgs.data.extraFields.rsvpDraft).toBeUndefined();
     });
 
+    it('clears partyMembers or events on explicit null in saveRsvpDraftForGuest while preserving omitted sections', async () => {
+      let storedExtra: Record<string, unknown> = {
+        rsvpDraft: {
+          updatedAt: '2026-08-01T00:00:00.000Z',
+          partyMembers: [{ id: 'm-1', fullName: 'Alex Rivera', dietaryNotes: 'Nut-Free' }],
+          events: { 'se-1': { status: 'attending' } },
+          address: { addressLine1: '123 Maple St', city: 'Minneapolis' },
+        },
+      };
+      mockPrisma.invitationCode.findUnique.mockImplementation(async () => ({
+        id: 'inv-null-clear',
+        code: 'NULLCLR26',
+        isSample: false,
+        partyTags: [],
+        extraFields: storedExtra,
+      }));
+      mockPrisma.invitationCode.update.mockImplementation(async ({ data }: any) => {
+        storedExtra = data.extraFields;
+        return {};
+      });
+
+      // 1. partyMembers: null clears partyMembers while preserving events & address
+      const afterPartyNull = await service.saveRsvpDraftForGuest('NULLCLR26', {
+        partyMembers: null,
+      });
+      expect(afterPartyNull?.partyMembers).toBeUndefined();
+      expect(afterPartyNull?.events).toEqual({ 'se-1': { status: 'attending' } });
+      expect(afterPartyNull?.address).toEqual({
+        addressLine1: '123 Maple St',
+        city: 'Minneapolis',
+      });
+
+      // 2. events: null clears events while preserving address
+      const afterEventsNull = await service.saveRsvpDraftForGuest('NULLCLR26', {
+        events: null,
+      });
+      expect(afterEventsNull?.events).toBeUndefined();
+      expect(afterEventsNull?.address).toEqual({
+        addressLine1: '123 Maple St',
+        city: 'Minneapolis',
+      });
+
+      // 3. address: null deletes rsvpDraft completely when nothing remains
+      const afterAddressNull = await service.saveRsvpDraftForGuest('NULLCLR26', {
+        address: null,
+      });
+      expect(afterAddressNull).toBeNull();
+      expect(storedExtra.rsvpDraft).toBeUndefined();
+    });
+
+    it('selectively prunes only submitted subEventIds and conditionally clears partyMembers in submitSubEventRsvps', async () => {
+      let storedExtra: Record<string, unknown> = {
+        rsvpDraft: {
+          updatedAt: '2026-08-01T00:00:00.000Z',
+          partyMembers: [{ id: 'm-1', fullName: 'Alex Rivera', dietaryNotes: 'Vegan' }],
+          events: {
+            'se-welcome': { status: 'attending', dietaryNotes: 'No nuts' },
+            'se-ceremony': { status: 'attending', dietaryNotes: 'Gluten-Free' },
+          },
+          address: { addressLine1: '123 Maple St', city: 'Minneapolis' },
+        },
+      };
+
+      const members = [
+        {
+          id: 'm-1',
+          fullName: 'Alex Rivera',
+          firstName: 'Alex',
+          lastName: 'Rivera',
+          role: 'PRIMARY',
+          email: null,
+          phone: null,
+          dietaryNotes: null,
+        },
+      ];
+      const localPrisma: any = {
+        invitationCode: {
+          findUnique: jest.fn().mockImplementation(async () => ({
+            id: 'inv-prune',
+            code: 'PRUNE26',
+            guestName: 'Alex Rivera',
+            plusOneAllocations: 0,
+            used: false,
+            extraFields: storedExtra,
+            members,
+          })),
+          update: jest.fn().mockImplementation(async ({ data }: any) => {
+            storedExtra = data.extraFields;
+            return {};
+          }),
+        },
+        subEvent: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'se-welcome',
+              title: 'Welcome Drinks',
+              isPrivate: false,
+              mealOptions: [],
+              customQuestions: [],
+              accessList: [],
+            },
+            {
+              id: 'se-ceremony',
+              title: 'Ceremony',
+              isPrivate: false,
+              mealOptions: [],
+              customQuestions: [],
+              accessList: [],
+            },
+          ]),
+        },
+        householdMember: {
+          findMany: jest.fn().mockResolvedValue(members),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        subEventRsvp: {
+          findMany: jest.fn().mockResolvedValue([]),
+          upsert: jest.fn().mockImplementation(async ({ create }: any) => ({
+            id: `rsvp-${create.subEventId}`,
+            ...create,
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          })),
+        },
+        subEventMemberRsvp: {
+          findMany: jest.fn().mockResolvedValue([]),
+          upsert: jest.fn().mockResolvedValue({}),
+        },
+        $transaction: jest.fn(async (cb: (tx: any) => Promise<any>) => cb(localPrisma)),
+      };
+      const localService = new SubEventService(localPrisma);
+
+      // 1. Submit only se-welcome without options.partyMembers -> se-ceremony, partyMembers, and address survive
+      await localService.submitSubEventRsvps('PRUNE26', [
+        {
+          subEventId: 'se-welcome',
+          status: 'attending',
+          plusOneCount: 0,
+          dietaryNotes: 'No nuts',
+        },
+      ]);
+
+      const draftAfterFirst = storedExtra.rsvpDraft as Record<string, unknown>;
+      expect(draftAfterFirst).toBeDefined();
+      expect(draftAfterFirst.events).toEqual({
+        'se-ceremony': { status: 'attending', dietaryNotes: 'Gluten-Free' },
+      });
+      expect(draftAfterFirst.partyMembers).toEqual([
+        { id: 'm-1', fullName: 'Alex Rivera', dietaryNotes: 'Vegan' },
+      ]);
+      expect(draftAfterFirst.address).toEqual({
+        addressLine1: '123 Maple St',
+        city: 'Minneapolis',
+      });
+
+      // 2. Submit se-ceremony with options.partyMembers -> events and partyMembers cleared, address preserved
+      await localService.submitSubEventRsvps(
+        'PRUNE26',
+        [
+          {
+            subEventId: 'se-ceremony',
+            status: 'attending',
+            plusOneCount: 0,
+            dietaryNotes: 'Gluten-Free',
+          },
+        ],
+        undefined,
+        {
+          partyMembers: [
+            {
+              id: 'm-1',
+              fullName: 'Alex Rivera',
+              dietaryNotes: 'Vegan',
+            },
+          ],
+        }
+      );
+
+      const draftAfterSecond = storedExtra.rsvpDraft as Record<string, unknown>;
+      expect(draftAfterSecond).toBeDefined();
+      expect(draftAfterSecond.events).toBeUndefined();
+      expect(draftAfterSecond.partyMembers).toBeUndefined();
+      expect(draftAfterSecond.address).toEqual({
+        addressLine1: '123 Maple St',
+        city: 'Minneapolis',
+      });
+    });
+
     it('updates InvitationCode.guestName to primaryMember.fullName when options.partyMembers renames primary member', async () => {
       mockPrisma.invitationCode.findUnique.mockResolvedValue({
         id: 'inv-rename',

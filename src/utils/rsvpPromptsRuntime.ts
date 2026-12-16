@@ -67,8 +67,8 @@ type RsvpDraftAddress = {
 };
 
 export type RsvpDraftPatchInput = {
-  partyMembers?: RsvpDraftPartyMember[];
-  events?: Record<string, RsvpDraftEventItem>;
+  partyMembers?: RsvpDraftPartyMember[] | null;
+  events?: Record<string, RsvpDraftEventItem> | null;
   address?: RsvpDraftAddress | null;
   clear?: boolean;
   clearWorkspace?: boolean;
