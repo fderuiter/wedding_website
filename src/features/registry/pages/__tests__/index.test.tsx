@@ -759,4 +759,226 @@ describe('RegistryPage Dialog integration', () => {
       "export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';"
     );
   });
+
+  test('keeps loaded cards, external stores, and pagination footer mounted on next-page error, pauses VisibilitySentinel, and retries via fetchNextPage()', async () => {
+    const mockFetchNextPage = jest.fn().mockResolvedValue({
+      hasNextPage: true,
+      loadedCount: 2,
+      totalCount: 4,
+    });
+    const mockRefetch = jest.fn();
+
+    let intersectionCallback: IntersectionObserverCallback | null = null;
+    const originalIntersectionObserver = global.IntersectionObserver;
+    const observeSpy = jest.fn();
+    global.IntersectionObserver = jest.fn((cb: IntersectionObserverCallback) => {
+      intersectionCallback = cb;
+      return {
+        observe: observeSpy,
+        unobserve: jest.fn(),
+        disconnect: jest.fn(),
+        takeRecords: jest.fn(() => []),
+        root: null,
+        rootMargin: '0px',
+        thresholds: [0],
+      };
+    }) as unknown as typeof IntersectionObserver;
+
+    try {
+      (useRegistry as jest.Mock).mockReturnValue({
+        items: [mockItem],
+        externalStores: [
+          {
+            id: 'store-1',
+            name: 'Williams Sonoma',
+            provider: 'williams_sonoma',
+            url: 'https://www.williams-sonoma.com/registry/test',
+            isVisible: true,
+            isSample: false,
+            displayOrder: 0,
+          },
+        ],
+        isLoading: false,
+        error: new Error('Page 2 failed'),
+        isFetchNextPageError: true,
+        isFetching: false,
+        isPlaceholderData: false,
+        isSearchDebouncing: false,
+        refetch: mockRefetch,
+        hasNextPage: true,
+        isFetchingNextPage: false,
+        fetchNextPage: mockFetchNextPage,
+        totalCount: 4,
+        totalCatalogCount: 4,
+        hasShippingAddress: true,
+        shippingAddress: {
+          recipientName: 'Clara & Julian',
+          addressLine1: '123 Maple St',
+          city: 'Portland',
+          state: 'OR',
+          zip: '97205',
+          country: 'USA',
+        },
+        selectedItem: null,
+        isModalOpen: false,
+        setVisibleItemsCount: jest.fn(),
+        isAdmin: false,
+        filteredItems: [mockItem],
+        visibleItems: [mockItem],
+        categories: ['Kitchen'],
+        minPrice: 0,
+        maxPrice: 500,
+        categoryFilter: [],
+        setCategoryFilter: jest.fn(),
+        priceRange: [0, 500],
+        setPriceRange: jest.fn(),
+        showGroupGiftsOnly: false,
+        setShowGroupGiftsOnly: jest.fn(),
+        showAvailableOnly: false,
+        setShowAvailableOnly: jest.fn(),
+        searchQuery: '',
+        setSearchQuery: jest.fn(),
+        sortOption: 'default',
+        setSortOption: jest.fn(),
+        handleClearFilters: jest.fn(),
+        handleCardClick: jest.fn(),
+        handleCloseModal: mockHandleCloseModal,
+        handleEdit: jest.fn(),
+        handleDelete: jest.fn(),
+        handleContribute: mockHandleContribute,
+      });
+
+      render(<RegistryPage />);
+
+      // Full-page error must NOT wipe the grid
+      expect(screen.queryByText('Unable to Load Registry')).not.toBeInTheDocument();
+      // Loaded gift card and external store shipping card stay visible
+      expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
+      expect(screen.getByTestId('store-only-shipping-card')).toBeInTheDocument();
+      expect(screen.getAllByText('Showing 1 of 4 gifts').length).toBeGreaterThan(0);
+
+      // Inline error banner appears inside pagination footer
+      const inlineAlert = screen.getByTestId('registry-load-more-error');
+      expect(inlineAlert).toHaveAttribute('role', 'alert');
+      expect(inlineAlert).toHaveTextContent(/Could not load more gifts/i);
+
+      // VisibilitySentinel is paused/unmounted so scroll does not trigger automatic retries
+      expect(observeSpy).not.toHaveBeenCalled();
+      expect(intersectionCallback).toBeNull();
+
+      // Clicking Try Again calls fetchNextPage() and NOT refetch()
+      const tryAgainBtn = within(inlineAlert).getByRole('button', { name: /try again/i });
+      fireEvent.click(tryAgainBtn);
+      await waitFor(() => expect(mockFetchNextPage).toHaveBeenCalledTimes(1));
+      expect(mockRefetch).not.toHaveBeenCalled();
+    } finally {
+      global.IntersectionObserver = originalIntersectionObserver;
+    }
+  });
+
+  test('renders full-page Unable to Load Registry alert when initial load fails with zero items', () => {
+    const mockRefetch = jest.fn();
+    (useRegistry as jest.Mock).mockReturnValue({
+      items: [],
+      externalStores: [],
+      isLoading: false,
+      error: new Error('Network unreachable'),
+      isFetchNextPageError: false,
+      isFetching: false,
+      isPlaceholderData: false,
+      isSearchDebouncing: false,
+      refetch: mockRefetch,
+      selectedItem: null,
+      isModalOpen: false,
+      setVisibleItemsCount: jest.fn(),
+      isAdmin: false,
+      filteredItems: [],
+      visibleItems: [],
+      categories: [],
+      minPrice: 0,
+      maxPrice: 1000,
+      categoryFilter: [],
+      setCategoryFilter: jest.fn(),
+      priceRange: [0, 1000],
+      setPriceRange: jest.fn(),
+      showGroupGiftsOnly: false,
+      setShowGroupGiftsOnly: jest.fn(),
+      showAvailableOnly: false,
+      setShowAvailableOnly: jest.fn(),
+      searchQuery: '',
+      setSearchQuery: jest.fn(),
+      sortOption: 'default',
+      setSortOption: jest.fn(),
+      handleClearFilters: jest.fn(),
+      handleCardClick: jest.fn(),
+      handleCloseModal: mockHandleCloseModal,
+      handleEdit: jest.fn(),
+      handleDelete: jest.fn(),
+      handleContribute: mockHandleContribute,
+    });
+
+    render(<RegistryPage />);
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Unable to Load Registry');
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('dims previous grid, shows Updating gifts indicator, suppresses EmptyState, and avoids announcing 0 of 0 during active filter refresh', () => {
+    (useRegistry as jest.Mock).mockReturnValue({
+      items: [mockItem],
+      isLoading: false,
+      error: null,
+      isFetchNextPageError: false,
+      isFetching: true,
+      isPlaceholderData: true,
+      isSearchDebouncing: false,
+      refetch: jest.fn(),
+      selectedItem: null,
+      isModalOpen: false,
+      setVisibleItemsCount: jest.fn(),
+      isAdmin: false,
+      filteredItems: [],
+      visibleItems: [],
+      categories: ['Kitchen'],
+      minPrice: 0,
+      maxPrice: 500,
+      categoryFilter: [],
+      setCategoryFilter: jest.fn(),
+      priceRange: [0, 500],
+      setPriceRange: jest.fn(),
+      showGroupGiftsOnly: false,
+      setShowGroupGiftsOnly: jest.fn(),
+      showAvailableOnly: false,
+      setShowAvailableOnly: jest.fn(),
+      searchQuery: 'espresso',
+      setSearchQuery: jest.fn(),
+      sortOption: 'default',
+      setSortOption: jest.fn(),
+      handleClearFilters: jest.fn(),
+      handleCardClick: jest.fn(),
+      handleCloseModal: mockHandleCloseModal,
+      handleEdit: jest.fn(),
+      handleDelete: jest.fn(),
+      handleContribute: mockHandleContribute,
+    });
+
+    render(<RegistryPage />);
+
+    expect(screen.getByTestId('registry-filter-updating-status')).toHaveTextContent('Updating gifts...');
+    const grid = screen.getByTestId('registry-gifts-grid');
+    expect(grid).toHaveClass('opacity-60');
+    expect(grid).toHaveAttribute('aria-busy', 'true');
+    // Previous card remains visible while refreshing
+    expect(screen.getByText('KitchenAid Stand Mixer')).toBeInTheDocument();
+    // False EmptyState is suppressed
+    expect(screen.queryByText(/No gifts match the current filters/i)).not.toBeInTheDocument();
+    // LiveStatusRegion does NOT announce Showing 0 of 0 gifts
+    expect(screen.getByTestId('registry-pagination-live-status')).not.toHaveTextContent(
+      'Showing 0 of 0 gifts'
+    );
+    expect(screen.getByTestId('registry-pagination-live-status')).toHaveTextContent(
+      'Updating gifts...'
+    );
+  });
 });

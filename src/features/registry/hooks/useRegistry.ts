@@ -35,6 +35,7 @@ import {
   REGISTRY_INITIAL_VISIBLE_ITEMS,
   REGISTRY_LOAD_MORE_INCREMENT,
 } from '@/utils/registryPagination';
+import { normalizeCategoryKey } from '@/utils/category';
 import { useRegistryCapabilities } from './useRegistryCapabilities';
 import { getItemTotalTargetAmount } from '../lib/registryStatusUtils';
 import { projectGuestRegistryItems } from '../lib/groupGiftingProjection';
@@ -51,6 +52,15 @@ const REGISTRY_PAGE_SIZE = REGISTRY_INITIAL_VISIBLE_ITEMS;
 const EXTERNAL_STORES_QUERY_KEY = ['external-registries'] as const;
 const EXTERNAL_STORES_ENDPOINT = '/api/registry/stores';
 const SSR_INITIAL_DATA_STALE_TIME_MS = 60_000;
+const SEARCH_DEBOUNCE_MS = 250;
+
+function compareItemIds(a?: string, b?: string): number {
+  const idA = a ?? '';
+  const idB = b ?? '';
+  if (idA < idB) return -1;
+  if (idA > idB) return 1;
+  return 0;
+}
 
 interface RegistryFilterQueryKey {
   categories: string[];
@@ -322,6 +332,7 @@ export function useRegistry(options?: UseRegistryOptions) {
   const [showGroupGiftsOnly, setShowGroupGiftsOnlyState] = useState(false);
   const [showAvailableOnly, setShowAvailableOnlyState] = useState(false);
   const [searchQuery, setSearchQueryState] = useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   const [sortOption, setSortOptionState] = useState<SortOption>('default');
   const [priceRangeUserSet, setPriceRangeUserSet] = useState(false);
   const attemptedDeepLinkIds = useRef<Set<string>>(new Set());
@@ -379,18 +390,36 @@ export function useRegistry(options?: UseRegistryOptions) {
     return undefined;
   }, [options?.initialFacets, options?.initialItems]);
 
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const delay = trimmed === '' ? 0 : SEARCH_DEBOUNCE_MS;
+    const timer = setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, delay);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [searchQuery]);
+
+  const isSearchDebouncing = !isDemoMode && searchQuery.trim() !== debouncedSearchQuery;
+
   const normalizedFilterParams = useMemo<RegistryFilterQueryKey>(
     () => ({
-      categories: categoryFilter
-        .map((c) => c.trim())
-        .filter((c) => c.length > 0 && c !== 'All')
-        .sort(),
+      categories: Array.from(
+        new Map(
+          categoryFilter
+            .map((c) => [normalizeCategoryKey(c), c.trim().replace(/\s+/g, ' ')] as const)
+            .filter(([key]) => key.length > 0 && key !== 'all')
+        ).entries()
+      )
+        .sort(([keyA], [keyB]) => keyA.localeCompare(keyB))
+        .map(([, value]) => value),
       minPrice: priceRangeUserSet ? priceRange[0] : undefined,
       maxPrice: priceRangeUserSet ? priceRange[1] : undefined,
       giftType: effectiveGiftTypeFilter,
       groupGiftsOnly: groupGiftingEnabled && showGroupGiftsOnly,
       availableOnly: showAvailableOnly,
-      search: searchQuery.trim(),
+      search: debouncedSearchQuery,
       sortBy: sortOption,
     }),
     [
@@ -401,7 +430,7 @@ export function useRegistry(options?: UseRegistryOptions) {
       groupGiftingEnabled,
       showGroupGiftsOnly,
       showAvailableOnly,
-      searchQuery,
+      debouncedSearchQuery,
       sortOption,
     ]
   );
@@ -442,6 +471,9 @@ export function useRegistry(options?: UseRegistryOptions) {
     data: infiniteQueryResult,
     isLoading: isQueryLoading,
     error,
+    isFetchNextPageError: isServerFetchNextPageError,
+    isFetching: isServerFetching,
+    isPlaceholderData: isServerPlaceholderData,
     refetch,
     hasNextPage: hasServerNextPage,
     isFetchingNextPage: isServerFetchingNextPage,
@@ -509,6 +541,9 @@ export function useRegistry(options?: UseRegistryOptions) {
   });
 
   const isLoading = isDemoMode ? false : isQueryLoading;
+  const isFetchNextPageError = isDemoMode ? false : Boolean(isServerFetchNextPageError);
+  const isFetching = isDemoMode ? false : Boolean(isServerFetching);
+  const isPlaceholderData = isDemoMode ? false : Boolean(isServerPlaceholderData);
 
   const { remove: deleteItem } = useEntityOrchestration<RegistryItem>({
     queryKey: [REGISTRY_ITEMS_QUERY_PREFIX],
@@ -675,8 +710,15 @@ export function useRegistry(options?: UseRegistryOptions) {
     if (categoryFilter.length === 0) {
       return items;
     }
-    const selectedSet = new Set(categoryFilter);
-    return items.filter((item) => selectedSet.has(item.category));
+    const selectedSet = new Set(
+      categoryFilter
+        .map((category) => normalizeCategoryKey(category))
+        .filter((key) => key.length > 0 && key !== 'all')
+    );
+    if (selectedSet.size === 0) {
+      return items;
+    }
+    return items.filter((item) => selectedSet.has(normalizeCategoryKey(item.category)));
   }, [categoryFilter, items]);
 
   const handleSetCategoryFilter = useCallback((nextCategories: string[]) => {
@@ -842,6 +884,7 @@ export function useRegistry(options?: UseRegistryOptions) {
         );
         setSelectedItem((prev) => (prev && prev.id === nextItem.id ? nextItem : prev));
       }
+      queryClient.invalidateQueries({ queryKey: [REGISTRY_ITEMS_QUERY_PREFIX] });
       queryClient.invalidateQueries({ queryKey: ['admin-registry'] });
       queryClient.invalidateQueries({ queryKey: ['admin-registry-item', variables.itemId] });
     },
@@ -906,10 +949,10 @@ export function useRegistry(options?: UseRegistryOptions) {
     });
 
     if (sortOption === 'price-asc') {
-      return [...result].sort((a, b) => a.price - b.price);
+      return [...result].sort((a, b) => a.price - b.price || compareItemIds(a.id, b.id));
     }
     if (sortOption === 'price-desc') {
-      return [...result].sort((a, b) => b.price - a.price);
+      return [...result].sort((a, b) => b.price - a.price || compareItemIds(a.id, b.id));
     }
     if (sortOption === 'most-wanted') {
       return [...result].sort((a, b) => {
@@ -919,7 +962,9 @@ export function useRegistry(options?: UseRegistryOptions) {
         if (orderDiff !== 0) return orderDiff;
         const diff = (b.amountContributed || 0) - (a.amountContributed || 0);
         if (diff !== 0) return diff;
-        return (b.contributors?.length || 0) - (a.contributors?.length || 0);
+        const contributorsDiff = (b.contributors?.length || 0) - (a.contributors?.length || 0);
+        if (contributorsDiff !== 0) return contributorsDiff;
+        return compareItemIds(a.id, b.id);
       });
     }
     return result;
@@ -951,9 +996,8 @@ export function useRegistry(options?: UseRegistryOptions) {
     if (!latestPage) {
       return filteredItems.length;
     }
-    const clientFilteredOut = Math.max(0, items.length - filteredItems.length);
-    return Math.max(filteredItems.length, latestPage.total - clientFilteredOut);
-  }, [filteredItems.length, infiniteQueryResult, isDemoMode, items.length]);
+    return Math.max(filteredItems.length, latestPage.total);
+  }, [filteredItems.length, infiniteQueryResult, isDemoMode]);
 
   const totalCatalogCount = useMemo(() => {
     if (isDemoMode) {
@@ -1357,6 +1401,7 @@ export function useRegistry(options?: UseRegistryOptions) {
     setShowGroupGiftsOnlyState(false);
     setShowAvailableOnlyState(false);
     setSearchQueryState('');
+    setDebouncedSearchQuery('');
     setSortOptionState('default');
     setVisibleItemsCount(REGISTRY_INITIAL_VISIBLE_ITEMS);
   }, [minPrice, maxPrice]);
@@ -1367,6 +1412,10 @@ export function useRegistry(options?: UseRegistryOptions) {
     isLoadingStores,
     isLoading,
     error,
+    isFetchNextPageError,
+    isFetching,
+    isPlaceholderData,
+    isSearchDebouncing,
     refetch,
     hasNextPage,
     isFetchingNextPage,

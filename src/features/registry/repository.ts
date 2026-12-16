@@ -10,6 +10,7 @@ import {
 } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ApiError } from '@/utils/ApiError';
+import { normalizeCategoryKey } from '@/utils/category';
 import {
   REGISTRY_DEFAULT_PAGE_LIMIT,
   REGISTRY_MAX_CATALOG_LIMIT,
@@ -63,6 +64,14 @@ import { hasAddressCollectionTag, isAddressComplete } from './utils/invitation';
 
 const MAX_ACTIVE_HOUSEHOLD_RESERVATIONS = 5;
 
+function compareItemIds(a?: string, b?: string): number {
+  const idA = a ?? '';
+  const idB = b ?? '';
+  if (idA < idB) return -1;
+  if (idA > idB) return 1;
+  return 0;
+}
+
 /**
  * @class RegistryRepository
  * @description Provides data access methods for the `RegistryItem` model using Prisma.
@@ -79,14 +88,14 @@ class RegistryRepository implements IRegistryRepository {
     if (typeof category === 'string' && category.trim()) {
       raw.push(category);
     }
-    const deduped = new Set<string>();
+    const deduped = new Map<string, string>();
     for (const entry of raw) {
-      const trimmed = entry.trim();
-      if (trimmed && trimmed !== 'All') {
-        deduped.add(trimmed);
+      const key = normalizeCategoryKey(entry);
+      if (key && key !== 'all' && !deduped.has(key)) {
+        deduped.set(key, entry.trim().replace(/\s+/g, ' '));
       }
     }
-    return Array.from(deduped);
+    return Array.from(deduped.values());
   }
 
   private buildItemQueryParams(options: {
@@ -137,9 +146,9 @@ class RegistryRepository implements IRegistryRepository {
     const andClauses: Array<Record<string, unknown>> = [];
 
     if (normalizedCategories.length === 1) {
-      where.category = normalizedCategories[0];
+      where.category = { equals: normalizedCategories[0], mode: 'insensitive' };
     } else if (normalizedCategories.length > 1) {
-      where.category = { in: normalizedCategories };
+      where.category = { in: normalizedCategories, mode: 'insensitive' };
     }
 
     if (minPrice !== undefined || maxPrice !== undefined) {
@@ -190,21 +199,23 @@ class RegistryRepository implements IRegistryRepository {
 
     let orderBy: Array<Record<string, 'asc' | 'desc'>> = [];
     if (sortBy === 'price-asc') {
-      orderBy = [{ price: 'asc' }];
+      orderBy = [{ price: 'asc' }, { id: 'asc' }];
     } else if (sortBy === 'price-desc') {
-      orderBy = [{ price: 'desc' }];
+      orderBy = [{ price: 'desc' }, { id: 'asc' }];
     } else if (sortBy === 'most-wanted') {
       orderBy = [
         { isMostWanted: 'desc' },
         { displayOrder: 'asc' },
         { amountContributed: 'desc' },
         { createdAt: 'desc' },
+        { id: 'asc' },
       ];
     } else {
       orderBy = [
         { isMostWanted: 'desc' },
         { displayOrder: 'asc' },
         { createdAt: 'desc' },
+        { id: 'asc' },
       ];
     }
 
@@ -232,6 +243,7 @@ class RegistryRepository implements IRegistryRepository {
 
   private filterAndSortSeededItems<
     T extends {
+      id?: string;
       name?: string;
       description?: string;
       category: string;
@@ -266,8 +278,8 @@ class RegistryRepository implements IRegistryRepository {
 
     const targetCategories = this.normalizeCategories(options.category, options.categories);
     if (targetCategories.length > 0) {
-      const categorySet = new Set(targetCategories);
-      seeded = seeded.filter((item) => categorySet.has(item.category));
+      const categorySet = new Set(targetCategories.map((c) => normalizeCategoryKey(c)));
+      seeded = seeded.filter((item) => categorySet.has(normalizeCategoryKey(item.category)));
     }
     if (options.minPrice !== undefined) {
       seeded = seeded.filter((item) => item.price >= options.minPrice!);
@@ -297,9 +309,15 @@ class RegistryRepository implements IRegistryRepository {
     }
 
     if (options.sortBy === 'price-asc') {
-      seeded.sort((a, b) => a.price - b.price);
+      seeded.sort((a, b) => {
+        const priceDiff = a.price - b.price;
+        return priceDiff !== 0 ? priceDiff : compareItemIds(a.id, b.id);
+      });
     } else if (options.sortBy === 'price-desc') {
-      seeded.sort((a, b) => b.price - a.price);
+      seeded.sort((a, b) => {
+        const priceDiff = b.price - a.price;
+        return priceDiff !== 0 ? priceDiff : compareItemIds(a.id, b.id);
+      });
     } else if (options.sortBy === 'most-wanted') {
       seeded.sort((a, b) => {
         const priorityDiff = Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted));
@@ -308,13 +326,17 @@ class RegistryRepository implements IRegistryRepository {
         if (orderDiff !== 0) return orderDiff;
         const contributedDiff = (b.amountContributed ?? 0) - (a.amountContributed ?? 0);
         if (contributedDiff !== 0) return contributedDiff;
-        return (b.contributors?.length ?? 0) - (a.contributors?.length ?? 0);
+        const contributorsDiff = (b.contributors?.length ?? 0) - (a.contributors?.length ?? 0);
+        if (contributorsDiff !== 0) return contributorsDiff;
+        return compareItemIds(a.id, b.id);
       });
     } else {
       seeded.sort((a, b) => {
         const priorityDiff = Number(Boolean(b.isMostWanted)) - Number(Boolean(a.isMostWanted));
         if (priorityDiff !== 0) return priorityDiff;
-        return (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+        const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+        return compareItemIds(a.id, b.id);
       });
     }
 

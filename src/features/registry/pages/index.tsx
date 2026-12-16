@@ -227,6 +227,10 @@ function RegistryPageContent({
     externalStores = [],
     isLoading,
     error,
+    isFetchNextPageError = false,
+    isFetching = false,
+    isPlaceholderData = false,
+    isSearchDebouncing = false,
     refetch,
     hasNextPage: hasNextPageFromHook,
     isFetchingNextPage: isFetchingNextPageFromHook,
@@ -306,16 +310,19 @@ function RegistryPageContent({
     return subscribeClaimHubStorage(syncStoredCount);
   }, []);
 
+  const isNextPageError = Boolean(isFetchNextPageError && items.length > 0);
+  const isInitialLoadError = Boolean(error && !isNextPageError && items.length === 0);
+
   const hasVisibleExternalStores = useMemo(
     () =>
       !isLoading &&
-      !error &&
+      !isInitialLoadError &&
       externalStores.some(
         (store) =>
           store.isVisible !== false &&
           Boolean(sanitizeExternalRegistryHref(store.url))
       ),
-    [isLoading, error, externalStores]
+    [isLoading, isInitialLoadError, externalStores]
   );
 
   const effectiveTotalCount =
@@ -327,6 +334,20 @@ function RegistryPageContent({
       ? hasNextPageFromHook
       : visibleItems.length < effectiveTotalCount;
   const isFetchingNextPage = Boolean(isFetchingNextPageFromHook);
+  const isFilterRefreshing = Boolean(
+    !isLoading &&
+      !isInitialLoadError &&
+      (isPlaceholderData ||
+        isSearchDebouncing ||
+        (isFetching && !isFetchingNextPage))
+  );
+  const displayItems =
+    visibleItems.length > 0
+      ? visibleItems
+      : isFilterRefreshing
+        ? items
+        : visibleItems;
+  const showNextPageErrorBanner = Boolean(isNextPageError && visibleItems.length > 0);
 
   const isStoreOnlyRegistry = hasVisibleExternalStores && effectiveTotalCatalogCount === 0;
 
@@ -452,7 +473,7 @@ function RegistryPageContent({
   }, []);
 
   const handleLoadMore = useCallback(() => {
-    if (isLoadingMore.current || isFetchingNextPage || !effectiveHasNextPage) return;
+    if (isLoadingMore.current || isFetchingNextPage || (!effectiveHasNextPage && !isNextPageError)) return;
 
     const wasLoadMoreButtonFocused = document.activeElement === buttonRef.current;
 
@@ -499,6 +520,7 @@ function RegistryPageContent({
     effectiveTotalCount,
     fetchNextPage,
     isFetchingNextPage,
+    isNextPageError,
     requestFocusHandoff,
     setVisibleItemsCount,
     visibleItems.length,
@@ -532,13 +554,15 @@ function RegistryPageContent({
   const isCounterFocusHandedOff = suppressedCounterKey === counterAnnouncementKey;
   const liveAnnouncement = isFetchingNextPage
     ? 'Loading more gifts...'
-    : visibleItems.length > 0
-      ? isCounterFocusHandedOff
-        ? ''
-        : `Showing ${visibleItems.length} of ${effectiveTotalCount} gifts`
-      : !isLoading && !error && (effectiveTotalCatalogCount > 0 || hasActiveFilters)
-        ? 'Showing 0 of 0 gifts'
-        : '';
+    : isFilterRefreshing
+      ? 'Updating gifts...'
+      : visibleItems.length > 0
+        ? isCounterFocusHandedOff
+          ? ''
+          : `Showing ${visibleItems.length} of ${effectiveTotalCount} gifts`
+        : !isLoading && !isInitialLoadError && (effectiveTotalCatalogCount > 0 || hasActiveFilters)
+          ? 'Showing 0 of 0 gifts'
+          : '';
 
   const handleClearFilters = useCallback(() => {
     setCategoryFilter([]);
@@ -1131,7 +1155,17 @@ function RegistryPageContent({
           </div>
         )}
 
-        {error ? (
+        {isFilterRefreshing && (
+          <div
+            data-testid="registry-filter-updating-status"
+            className="max-w-4xl mx-auto -mt-4 mb-6 flex items-center justify-center gap-2 text-xs font-medium text-muted-text"
+          >
+            <Icon name="Loader2" className="w-3.5 h-3.5 animate-spin text-primary shrink-0" />
+            <span>Updating gifts...</span>
+          </div>
+        )}
+
+        {isInitialLoadError ? (
           <div
             role="alert"
             className="p-8 rounded-2xl bg-white/90 dark:bg-gray-800/90 border border-primary/30 text-center shadow-xl max-w-xl mx-auto my-8 flex flex-col items-center justify-center space-y-4"
@@ -1153,7 +1187,7 @@ function RegistryPageContent({
               <RegistryCardSkeleton key={index} />
             ))}
           </div>
-        ) : effectiveTotalCatalogCount === 0 && !hasActiveFilters ? (
+        ) : effectiveTotalCatalogCount === 0 && !hasActiveFilters && !isFilterRefreshing ? (
           isStoreOnlyRegistry ? null : (
             <EmptyState
               message="No gifts have been added to the registry yet. Please check back later!"
@@ -1161,14 +1195,18 @@ function RegistryPageContent({
               actionLabel="Refresh Registry"
             />
           )
-        ) : visibleItems.length > 0 ? (
+        ) : displayItems.length > 0 ? (
           <m.div
-            className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-10 max-w-7xl mx-auto"
+            data-testid="registry-gifts-grid"
+            aria-busy={isFilterRefreshing || undefined}
+            className={`grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-10 max-w-7xl mx-auto transition-opacity duration-150 ${
+              isFilterRefreshing ? 'opacity-60' : 'opacity-100'
+            }`}
             variants={gridVariants}
             initial="hidden"
             animate="visible"
           >
-            {visibleItems.map((item) => (
+            {displayItems.map((item) => (
               <m.div key={item.id} variants={cardVariants}>
                 <RegistryCard
                   item={item}
@@ -1185,6 +1223,12 @@ function RegistryPageContent({
               </m.div>
             ))}
           </m.div>
+        ) : isFilterRefreshing ? (
+          <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-10 max-w-7xl mx-auto opacity-60">
+            {Array.from({ length: REGISTRY_INITIAL_VISIBLE_ITEMS }).map((_, index) => (
+              <RegistryCardSkeleton key={index} />
+            ))}
+          </div>
         ) : (
           <EmptyState
             role="status"
@@ -1194,7 +1238,7 @@ function RegistryPageContent({
           />
         )}
 
-        {!isLoading && !error && visibleItems.length > 0 && (
+        {!isLoading && !isInitialLoadError && visibleItems.length > 0 && (
           <div className="flex flex-col items-center justify-center p-8 gap-4 max-w-7xl mx-auto">
             <p
               ref={counterRef}
@@ -1203,7 +1247,31 @@ function RegistryPageContent({
             >
               Showing {visibleItems.length} of {effectiveTotalCount} gifts
             </p>
-            {effectiveHasNextPage && (
+            {showNextPageErrorBanner ? (
+              <div
+                role="alert"
+                data-testid="registry-load-more-error"
+                className="w-full max-w-2xl rounded-xl bg-surface border border-primary/30 dark:border-stone-700 px-5 py-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+              >
+                <div className="flex items-center gap-3">
+                  <Icon name="AlertTriangle" className="w-5 h-5 text-primary shrink-0" />
+                  <p className="text-sm text-foreground">
+                    Could not load more gifts. Your loaded items are still here.
+                  </p>
+                </div>
+                <Button
+                  ref={buttonRef}
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  className="shrink-0"
+                  disabled={isFetchingNextPage}
+                  onClick={handleLoadMore}
+                >
+                  {isFetchingNextPage ? 'Loading...' : 'Try Again'}
+                </Button>
+              </div>
+            ) : effectiveHasNextPage ? (
               <>
                 <Button
                   ref={buttonRef}
@@ -1215,12 +1283,14 @@ function RegistryPageContent({
                 >
                   {isFetchingNextPage ? 'Loading...' : 'Load More'}
                 </Button>
-                <VisibilitySentinel
-                  onVisible={handleLoadMore}
-                  className="h-1 w-full"
-                />
+                {!isFilterRefreshing && (
+                  <VisibilitySentinel
+                    onVisible={handleLoadMore}
+                    className="h-1 w-full"
+                  />
+                )}
               </>
-            )}
+            ) : null}
           </div>
         )}
         <Dialog
