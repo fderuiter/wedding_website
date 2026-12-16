@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
+import { render, screen, fireEvent, createEvent, waitFor, act, within } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import { CsvImportWizardModal } from '../CsvImportWizardModal';
 import { ToastProvider } from '@/components/ui/ToastProvider';
@@ -8,8 +8,15 @@ expect.extend(toHaveNoViolations);
 
 class MockFileReader {
   onload: ((e: any) => void) | null = null;
+  onerror: ((e: any) => void) | null = null;
   readAsText(file: any) {
     setTimeout(() => {
+      if (file?._triggerError) {
+        if (this.onerror) {
+          this.onerror(new Event('error'));
+        }
+        return;
+      }
       if (this.onload) {
         this.onload({ target: { result: file._content || '' } });
       }
@@ -86,20 +93,22 @@ describe('CsvImportWizardModal Component', () => {
   test('supports full keyboard accessibility with focus navigation and Enter/Space activation', () => {
     renderModal(true);
 
-    const dropzone = screen.getByText(/click to select csv file/i).closest('label')!;
+    const dropzone = screen.getByRole('button', {
+      name: /Drop your CSV file here, or click to select/i,
+    });
     expect(dropzone).toBeInTheDocument();
-    expect(dropzone).not.toHaveAttribute('role');
     expect(dropzone).toHaveAttribute('tabIndex', '0');
-    expect(dropzone).toHaveClass('focus-visible:ring-2');
-    expect(dropzone).toHaveClass('focus-visible:ring-primary');
-    expect(dropzone).toHaveClass('focus-visible:outline-none');
+    expect(dropzone).toHaveClass('focus:ring-2');
+    expect(dropzone).toHaveClass('focus:outline-none');
 
     // Tab navigation focus
     dropzone.focus();
     expect(dropzone).toHaveFocus();
 
     const fileInput = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
-    const clickSpy = jest.spyOn(fileInput, 'click');
+    expect(fileInput).toHaveAttribute('tabIndex', '-1');
+    expect(fileInput).toHaveAttribute('aria-hidden', 'true');
+    const clickSpy = jest.spyOn(fileInput, 'click').mockImplementation(() => {});
 
     // Enter keypress activation
     const enterEvent = fireEvent.keyDown(dropzone, { key: 'Enter', code: 'Enter' });
@@ -385,14 +394,18 @@ describe('CsvImportWizardModal Component', () => {
 
   test('renders accessible step progress navigation and status live region', async () => {
     window.sessionStorage.clear();
-    renderModal(true);
+    const { container } = renderModal(true);
 
-    // Verify nav and ol structure
+    // Verify nav and ol structure (WCAG 2.2 SC 1.3.1: only <li> direct children inside <ol>)
     const nav = screen.getByRole('navigation', { name: /Import progress/i });
     expect(nav).toBeInTheDocument();
 
     const ol = nav.querySelector('ol');
     expect(ol).toBeInTheDocument();
+    const directChildren = Array.from(ol!.children);
+    expect(directChildren).toHaveLength(4);
+    expect(directChildren.every((el) => el.tagName === 'LI')).toBe(true);
+    expect(await axe(container)).toHaveNoViolations();
 
     // Verify header status live region
     const statusBadge = screen.getByRole('status');
@@ -2429,5 +2442,221 @@ describe('CsvImportWizardModal Component', () => {
 
     expect(screen.getByText(/1 rows found/i)).toBeInTheDocument();
     expect(screen.getByText('Legacy Guest')).toBeInTheDocument();
+  });
+
+  test('supports dragging and dropping a valid CSV onto Step 1 and rejects invalid files inline', async () => {
+    window.sessionStorage.clear();
+    renderModal(true);
+
+    const dropzone = screen.getByRole('button', {
+      name: /Drop your CSV file here, or click to select/i,
+    });
+    const promptEl = screen.getByText('Drop your CSV file here, or click to select');
+
+    // Drag enter highlights dropzone and moving over child element keeps active styling
+    fireEvent.dragEnter(dropzone);
+    expect(dropzone).toHaveClass('border-rose-500');
+    const leaveToChild = createEvent.dragLeave(dropzone);
+    Object.defineProperty(leaveToChild, 'relatedTarget', { value: promptEl });
+    fireEvent(dropzone, leaveToChild);
+    expect(dropzone).toHaveClass('border-rose-500');
+
+    // Dropping a non-CSV file shows inline alert and toast without advancing
+    const invalidFile = new File(['not csv'], 'notes.txt', { type: 'text/plain' });
+    fireEvent.drop(dropzone, { dataTransfer: { files: [invalidFile] } });
+
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Please upload a valid CSV (.csv) file.'
+      );
+      expect(screen.getAllByRole('alert')).toHaveLength(2);
+    });
+    expect(screen.getByText('Step 1 of 4')).toBeInTheDocument();
+
+    // Dropping a valid CSV prevents default navigation and advances to Step 2
+    const csvContent = 'Guest Name,Invitation Code\nDana Scully,SCULLY01';
+    const validFile = new File([csvContent], 'agents.csv', { type: 'text/csv' });
+    (validFile as any)._content = csvContent;
+
+    const dropEvent = createEvent.drop(dropzone);
+    Object.defineProperty(dropEvent, 'dataTransfer', {
+      value: { files: [validFile] },
+    });
+    const notPrevented = fireEvent(dropzone, dropEvent);
+    expect(notPrevented).toBe(false);
+
+    await waitFor(() => {
+      expect(screen.getByText('Step 2 of 4')).toBeInTheDocument();
+      expect(screen.getByText(/agents\.csv/i)).toBeInTheDocument();
+    });
+  });
+
+  test('allows re-selecting a fixed CSV with the same filename after an initial error', async () => {
+    window.sessionStorage.clear();
+    renderModal(true);
+
+    const input = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+
+    // First attempt: empty CSV with filename guests.csv
+    const emptyFile = new File([''], 'guests.csv', { type: 'text/csv' });
+    (emptyFile as any)._content = '';
+    fireEvent.change(input, { target: { files: [emptyFile] } });
+
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByRole('alert')).toHaveTextContent('Selected file is empty.');
+      expect(screen.getAllByRole('alert')).toHaveLength(2);
+    });
+    expect(input.value).toBe('');
+    expect(screen.getByText('Step 1 of 4')).toBeInTheDocument();
+
+    // Second attempt: fixed CSV with the exact same filename guests.csv
+    const fixedContent = 'Guest Name,Invitation Code\nFox Mulder,MULDER01';
+    const fixedFile = new File([fixedContent], 'guests.csv', { type: 'text/csv' });
+    (fixedFile as any)._content = fixedContent;
+    fireEvent.change(input, { target: { files: [fixedFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Step 2 of 4')).toBeInTheDocument();
+      expect(screen.getByText(/guests\.csv/i)).toBeInTheDocument();
+    });
+  });
+
+  test('handles FileReader.onerror by clearing busy state, showing inline and toast errors, and allowing retry', async () => {
+    window.sessionStorage.clear();
+    renderModal(true);
+
+    const input = screen.getByLabelText(/Click to select CSV file/i) as HTMLInputElement;
+    const unreadableFile = new File(['corrupt'], 'unreadable.csv', { type: 'text/csv' });
+    (unreadableFile as any)._triggerError = true;
+
+    fireEvent.change(input, { target: { files: [unreadableFile] } });
+
+    await waitFor(() => {
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Failed to read the selected CSV file. Please try again.'
+      );
+      expect(screen.getAllByRole('alert')).toHaveLength(2);
+    });
+
+    // Busy state is cleared so user can retry immediately
+    const dropzone = screen.getByRole('button', {
+      name: /Drop your CSV file here, or click to select/i,
+    });
+    expect(dropzone).toHaveAttribute('aria-disabled', 'false');
+
+    // Retrying with a valid file succeeds
+    const validContent = 'Guest Name,Invitation Code\nWalter Skinner,SKINNER1';
+    const retryFile = new File([validContent], 'unreadable.csv', { type: 'text/csv' });
+    (retryFile as any)._content = validContent;
+    fireEvent.change(input, { target: { files: [retryFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('Step 2 of 4')).toBeInTheDocument();
+    });
+  });
+
+  test('allows Step 4 to close cleanly without discard confirmation after Download Rows to Fix runs', async () => {
+    window.sessionStorage.clear();
+    const originalCreateObjectURL = window.URL.createObjectURL;
+    const originalRevokeObjectURL = window.URL.revokeObjectURL;
+    window.URL.createObjectURL = jest.fn(() => 'blob:http://localhost/failed-rows');
+    window.URL.revokeObjectURL = jest.fn();
+    const anchorClickSpy = jest
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    (global.fetch as jest.Mock).mockImplementation(async (url: string) => {
+      if (url.includes('/api/admin/invitation-codes/validate')) {
+        return {
+          ok: true,
+          json: async () => ({
+            success: true,
+            summary: {
+              total: 2,
+              validCount: 1,
+              invalidCount: 1,
+              duplicateCount: 0,
+              updatedCount: 0,
+              skippedCount: 0,
+              createdCount: 1,
+            },
+            rows: [
+              { rowIndex: 1, guestName: 'Valid Guest', code: 'VAL01', isValid: true, errors: [], warnings: [] },
+              { rowIndex: 2, guestName: '', code: 'BAD01', isValid: false, errors: ['Guest name is required.'], warnings: [] },
+            ],
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          success: true,
+          count: 1,
+          imported: 1,
+          skipped: 0,
+          updated: 0,
+        }),
+      };
+    });
+
+    try {
+      renderModal(true);
+
+      const csvData = 'Guest Name,Invitation Code\nValid Guest,VAL01\n,BAD01';
+      const file = new File([csvData], 'partial.csv', { type: 'text/csv' });
+      (file as any)._content = csvData;
+
+      fireEvent.change(screen.getByLabelText(/Click to select CSV file/i), {
+        target: { files: [file] },
+      });
+
+      await waitFor(() => {
+        expect(screen.getByText(/Continue to Review/i)).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByText(/Continue to Review/i));
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Import Valid Rows (1)' })).not.toBeDisabled();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Import Valid Rows (1)' }));
+      await waitFor(() => {
+        expect(screen.getByText('Import Execution Complete')).toBeInTheDocument();
+        expect(screen.getByText(/1 invalid row was skipped/i)).toBeInTheDocument();
+      });
+
+      // Before downloading failed rows, Close Wizard prompts discard confirmation
+      fireEvent.click(screen.getByRole('button', { name: 'Close Wizard' }));
+      await screen.findByRole('alertdialog');
+      expect(mockOnClose).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+
+      // Download failed rows on Step 4 -> marks failedRowsDownloaded = true and persists it
+      fireEvent.click(screen.getByRole('button', { name: 'Download Rows to Fix' }));
+
+      await waitFor(() => {
+        const persisted = JSON.parse(
+          window.sessionStorage.getItem('csv_import_wizard_draft') || '{}'
+        );
+        expect(persisted.failedRowsDownloaded).toBe(true);
+      });
+
+      // Now Close Wizard closes immediately without discard confirmation
+      fireEvent.click(screen.getByRole('button', { name: 'Close Wizard' }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      expect(mockOnClose).toHaveBeenCalledTimes(1);
+      expect(window.sessionStorage.getItem('csv_import_wizard_draft')).toBeNull();
+    } finally {
+      anchorClickSpy.mockRestore();
+      window.URL.createObjectURL = originalCreateObjectURL;
+      window.URL.revokeObjectURL = originalRevokeObjectURL;
+    }
   });
 });

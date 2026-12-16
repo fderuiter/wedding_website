@@ -49,6 +49,7 @@ interface CsvImportPersistedState {
   collisionStrategy: InvitationCollisionStrategy;
   editableRows: EditableRow[];
   failedRows: FailedCsvExportRow[];
+  failedRowsDownloaded: boolean;
   importSummary?: {
     total: number;
     imported: number;
@@ -95,6 +96,7 @@ const initialCsvImportState: CsvImportPersistedState = {
   collisionStrategy: 'skip',
   editableRows: [],
   failedRows: [],
+  failedRowsDownloaded: false,
   importSummary: null,
 };
 
@@ -446,6 +448,7 @@ export type WizardAction =
     failedRows: FailedCsvExportRow[];
   }
   | { type: 'COMMIT_FAILURE'; error?: string }
+  | { type: 'MARK_FAILED_ROWS_DOWNLOADED' }
   | { type: 'RESET_MODAL' };
 
 export const initialWizardState: WizardState = {
@@ -550,6 +553,7 @@ export function initWizardState(initial: WizardState, existingDbSet: Set<string>
           rawRows,
           groupByHousehold: Boolean(parsed.groupByHousehold),
           failedRows: Array.isArray(parsed.failedRows) ? parsed.failedRows : [],
+          failedRowsDownloaded: Boolean(parsed.failedRowsDownloaded),
           importSummary: parsed.importSummary ?? null,
           validatedRows,
           codeFrequencyMap: freqMap,
@@ -613,6 +617,7 @@ export function wizardReducer(
         partyTagsCol: action.suggestedPartyTagsCol,
         selectedExtraCols: action.selectedExtraCols,
         groupByHousehold: Boolean(action.suggestedHouseholdNameCol),
+        failedRowsDownloaded: false,
       };
     }
     case 'SET_COLUMN_MAPPING': {
@@ -653,6 +658,7 @@ export function wizardReducer(
         validatedRows: action.validatedRows,
         codeFrequencyMap: action.freqMap,
         failedRows: [],
+        failedRowsDownloaded: false,
         serverSummary: null,
         step: 3,
       };
@@ -886,6 +892,7 @@ export function wizardReducer(
         isSubmitting: false,
         importSummary: action.summary,
         failedRows: action.failedRows,
+        failedRowsDownloaded: false,
         step: 4,
       };
     }
@@ -893,6 +900,12 @@ export function wizardReducer(
       return {
         ...state,
         isSubmitting: false,
+      };
+    }
+    case 'MARK_FAILED_ROWS_DOWNLOADED': {
+      return {
+        ...state,
+        failedRowsDownloaded: true,
       };
     }
     case 'RESET_MODAL': {

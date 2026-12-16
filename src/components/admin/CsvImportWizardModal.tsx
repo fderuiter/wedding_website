@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import Dropzone from '@/components/Dropzone';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { Button } from '@/components/ui/Button';
 import { FormGroup, Label } from '@/components/ui/forms';
@@ -75,9 +76,10 @@ export function CsvImportWizardModal({
     initWizardState(initialWizardState, existingDbSet)
   );
   const [currentPage, setCurrentPage] = useState(1);
+  const [isParsingFile, setIsParsingFile] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const stateRef = useRef(state);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     existingDbSetRef.current = existingDbSet;
@@ -121,6 +123,7 @@ export function CsvImportWizardModal({
     collisionStrategy,
     editableRows,
     failedRows,
+    failedRowsDownloaded,
     isValidating,
     serverSummary,
     validatedRows,
@@ -168,6 +171,7 @@ export function CsvImportWizardModal({
         collisionStrategy: s.collisionStrategy,
         editableRows: s.editableRows,
         failedRows: s.failedRows,
+        failedRowsDownloaded: s.failedRowsDownloaded,
         importSummary: s.importSummary,
       };
       window.sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(persisted));
@@ -258,6 +262,7 @@ export function CsvImportWizardModal({
     collisionStrategy,
     editableRows,
     failedRows,
+    failedRowsDownloaded,
     importSummary,
     writeDraftToStorage,
   ]);
@@ -272,6 +277,9 @@ export function CsvImportWizardModal({
   const setStep = (s: 1 | 2 | 3 | 4) => {
     if (s !== stateRef.current.step) {
       flushPendingDraftSave();
+    }
+    if (s === 1) {
+      setUploadError(null);
     }
     dispatch({ type: 'SET_STEP', step: s });
   };
@@ -309,59 +317,93 @@ export function CsvImportWizardModal({
     }
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
+  const validateCsvFile = (file: File): string | null => {
     if (file.size > MAX_CSV_FILE_SIZE) {
-      addToast('File size exceeds 5 MB limit. Please select a smaller file.', 'error');
-      return;
+      return 'File size exceeds 5 MB limit. Please select a smaller file.';
     }
+
+    const isCsvExt = file.name.toLowerCase().endsWith('.csv');
+    const isCsvMime = file.type === 'text/csv';
+    if (!isCsvExt && !isCsvMime) {
+      return 'Please upload a valid CSV (.csv) file.';
+    }
+
+    return null;
+  };
+
+  const handleUploadError = (message: string) => {
+    setUploadError(message);
+    addToast(message, 'error');
+  };
+
+  const processCsvFile = (file: File) => {
+    setUploadError(null);
+    setIsParsingFile(true);
 
     const reader = new FileReader();
     reader.onload = (evt) => {
-      const text = evt.target?.result as string;
-      if (!text) {
-        addToast('Selected file is empty.', 'error');
-        return;
-      }
+      try {
+        const text = evt.target?.result as string;
+        if (!text) {
+          const message = 'Selected file is empty.';
+          setUploadError(message);
+          addToast(message, 'error');
+          return;
+        }
 
-      const parsed = parseCsvContent(text);
-      if (parsed.headers.length === 0 || parsed.rows.length === 0) {
-        addToast('No valid CSV rows or headers found in file.', 'error');
-        return;
-      }
+        const parsed = parseCsvContent(text);
+        if (parsed.headers.length === 0 || parsed.rows.length === 0) {
+          const message = 'No valid CSV rows or headers found in file.';
+          setUploadError(message);
+          addToast(message, 'error');
+          return;
+        }
 
-      setCurrentPage(1);
-      dispatch({
-        type: 'FILE_UPLOADED',
-        fileName: file.name,
-        headers: parsed.headers,
-        rawRows: parsed.rows,
-        suggestedGuestNameCol: parsed.suggestedGuestNameCol,
-        suggestedGuestFirstNameCol: parsed.suggestedGuestFirstNameCol || parsed.guestFirstNameCol || '',
-        suggestedGuestLastNameCol: parsed.suggestedGuestLastNameCol || parsed.guestLastNameCol || '',
-        guestFirstNameCol: parsed.suggestedGuestFirstNameCol || parsed.guestFirstNameCol || '',
-        guestLastNameCol: parsed.suggestedGuestLastNameCol || parsed.guestLastNameCol || '',
-        suggestedCodeCol: parsed.suggestedCodeCol,
-        suggestedEmailCol: parsed.suggestedEmailCol || '',
-        suggestedPhoneCol: parsed.suggestedPhoneCol || '',
-        suggestedAddressLine1Col: parsed.suggestedAddressLine1Col || '',
-        suggestedAddressLine2Col: parsed.suggestedAddressLine2Col || '',
-        suggestedCityCol: parsed.suggestedCityCol || '',
-        suggestedStateCol: parsed.suggestedStateCol || '',
-        suggestedZipCodeCol: parsed.suggestedZipCodeCol || '',
-        suggestedCountryCol: parsed.suggestedCountryCol || '',
-        suggestedDietaryNotesCol: parsed.suggestedDietaryNotesCol || '',
-        suggestedPlusOneCol: parsed.suggestedPlusOneCol || '',
-        suggestedPlusOneNameCol: parsed.suggestedPlusOneNameCol || '',
-        suggestedPlusOneFirstNameCol: parsed.suggestedPlusOneFirstNameCol || '',
-        suggestedPlusOneLastNameCol: parsed.suggestedPlusOneLastNameCol || '',
-        suggestedHouseholdNameCol: parsed.suggestedHouseholdNameCol || '',
-        suggestedPartyGroupCol: parsed.suggestedPartyGroupCol || '',
-        suggestedPartyTagsCol: parsed.suggestedPartyTagsCol || '',
-        selectedExtraCols: [],
-      });
+        setUploadError(null);
+        setCurrentPage(1);
+        dispatch({
+          type: 'FILE_UPLOADED',
+          fileName: file.name,
+          headers: parsed.headers,
+          rawRows: parsed.rows,
+          suggestedGuestNameCol: parsed.suggestedGuestNameCol,
+          suggestedGuestFirstNameCol: parsed.suggestedGuestFirstNameCol || parsed.guestFirstNameCol || '',
+          suggestedGuestLastNameCol: parsed.suggestedGuestLastNameCol || parsed.guestLastNameCol || '',
+          guestFirstNameCol: parsed.suggestedGuestFirstNameCol || parsed.guestFirstNameCol || '',
+          guestLastNameCol: parsed.suggestedGuestLastNameCol || parsed.guestLastNameCol || '',
+          suggestedCodeCol: parsed.suggestedCodeCol,
+          suggestedEmailCol: parsed.suggestedEmailCol || '',
+          suggestedPhoneCol: parsed.suggestedPhoneCol || '',
+          suggestedAddressLine1Col: parsed.suggestedAddressLine1Col || '',
+          suggestedAddressLine2Col: parsed.suggestedAddressLine2Col || '',
+          suggestedCityCol: parsed.suggestedCityCol || '',
+          suggestedStateCol: parsed.suggestedStateCol || '',
+          suggestedZipCodeCol: parsed.suggestedZipCodeCol || '',
+          suggestedCountryCol: parsed.suggestedCountryCol || '',
+          suggestedDietaryNotesCol: parsed.suggestedDietaryNotesCol || '',
+          suggestedPlusOneCol: parsed.suggestedPlusOneCol || '',
+          suggestedPlusOneNameCol: parsed.suggestedPlusOneNameCol || '',
+          suggestedPlusOneFirstNameCol: parsed.suggestedPlusOneFirstNameCol || '',
+          suggestedPlusOneLastNameCol: parsed.suggestedPlusOneLastNameCol || '',
+          suggestedHouseholdNameCol: parsed.suggestedHouseholdNameCol || '',
+          suggestedPartyGroupCol: parsed.suggestedPartyGroupCol || '',
+          suggestedPartyTagsCol: parsed.suggestedPartyTagsCol || '',
+          selectedExtraCols: [],
+        });
+      } catch {
+        const message = 'Failed to parse the selected CSV file. Please check its format and try again.';
+        setUploadError(message);
+        addToast(message, 'error');
+      } finally {
+        setIsParsingFile(false);
+      }
+    };
+
+    reader.onerror = () => {
+      const message = 'Failed to read the selected CSV file. Please try again.';
+      setIsParsingFile(false);
+      setUploadError(message);
+      addToast(message, 'error');
     };
 
     reader.readAsText(file, 'UTF-8');
@@ -679,8 +721,11 @@ export function CsvImportWizardModal({
           }
         }
       }
+      if (stateRef.current.step === 4) {
+        dispatch({ type: 'MARK_FAILED_ROWS_DOWNLOADED' });
+      }
     },
-    [selectedExtraCols]
+    [selectedExtraCols, dispatch]
   );
 
   const filteredRows = useMemo(() => {
@@ -855,6 +900,8 @@ export function CsvImportWizardModal({
       }
     }
     setCurrentPage(1);
+    setIsParsingFile(false);
+    setUploadError(null);
     dispatch({ type: 'RESET_MODAL' });
     onClose();
   }, [dispatch, onClose]);
@@ -862,7 +909,7 @@ export function CsvImportWizardModal({
   const isDirty =
     step === 2 ||
     step === 3 ||
-    (step === 4 && failedRows.length > 0);
+    (step === 4 && failedRows.length > 0 && !failedRowsDownloaded);
 
   const handleRequestClose = useDirtyConfirmClose(isDirty, handleResetModal);
 
@@ -943,34 +990,40 @@ export function CsvImportWizardModal({
         {/* Step Indicator */}
         <nav aria-label="Import progress">
           <ol className="flex justify-between items-center text-xs font-semibold border-b pb-3 text-gray-500 dark:text-zinc-400 border-gray-200 dark:border-zinc-800">
-            <li>
+            <li className="flex flex-1 items-center">
               <span
                 aria-current={step === 1 ? 'step' : undefined}
                 className={step >= 1 ? 'text-primary font-bold' : 'text-gray-500 dark:text-zinc-400'}
               >
                 1. Upload File
               </span>
+              <span aria-hidden="true" className="mx-auto">
+                &rarr;
+              </span>
             </li>
-            <span aria-hidden="true">&rarr;</span>
-            <li>
+            <li className="flex flex-1 items-center">
               <span
                 aria-current={step === 2 ? 'step' : undefined}
                 className={step >= 2 ? 'text-primary font-bold' : 'text-gray-500 dark:text-zinc-400'}
               >
                 2. Map Columns
               </span>
+              <span aria-hidden="true" className="mx-auto">
+                &rarr;
+              </span>
             </li>
-            <span aria-hidden="true">&rarr;</span>
-            <li>
+            <li className="flex flex-1 items-center">
               <span
                 aria-current={step === 3 ? 'step' : undefined}
                 className={step >= 3 ? 'text-primary font-bold' : 'text-gray-500 dark:text-zinc-400'}
               >
                 3. Review & Validate
               </span>
+              <span aria-hidden="true" className="mx-auto">
+                &rarr;
+              </span>
             </li>
-            <span aria-hidden="true">&rarr;</span>
-            <li>
+            <li className="flex items-center">
               <span
                 aria-current={step === 4 ? 'step' : undefined}
                 className={step === 4 ? 'text-primary font-bold' : 'text-gray-500 dark:text-zinc-400'}
@@ -987,33 +1040,21 @@ export function CsvImportWizardModal({
             <p className="text-sm text-gray-600 dark:text-zinc-300">
               Select a UTF-8 encoded <code>.csv</code> spreadsheet containing guest names and optional guest information (max 5 MB).
             </p>
-            <div className="border-2 border-dashed border-gray-300 dark:border-zinc-700 rounded-xl p-8 text-center bg-gray-50 dark:bg-zinc-800/50 hover:bg-gray-100 dark:hover:bg-zinc-800 transition">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".csv,text/csv"
-                id="csv-file-input"
-                onChange={handleFileUpload}
-                className="hidden"
-              />
-              <label
-                htmlFor="csv-file-input"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                className="cursor-pointer flex flex-col items-center justify-center space-y-2 rounded-lg focus-visible:ring-2 focus-visible:ring-primary focus-visible:outline-none"
-              >
-                <div className="w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center text-primary text-xl font-bold">
-                  📄
-                </div>
-                <span className="font-semibold text-primary">Click to select CSV file</span>
-                <span className="text-xs text-gray-500 dark:text-zinc-400">or drag and drop spreadsheet here</span>
-              </label>
-            </div>
+            <Dropzone
+              uploadUrl={null}
+              maxSize={MAX_CSV_FILE_SIZE}
+              acceptTypes={['text/csv']}
+              allowedExtensions={['.csv']}
+              validate={validateCsvFile}
+              onFileSelect={processCsvFile}
+              onUploadError={handleUploadError}
+              busy={isParsingFile}
+              busyLabel="Reading CSV file..."
+              error={uploadError}
+              inputAriaLabel="Click to select CSV file"
+              label="Drop your CSV file here, or click to select"
+              hint="Supports .csv files up to 5 MB"
+            />
             <div className="flex items-center justify-between pt-1">
               <span className="text-xs text-gray-500 dark:text-zinc-400">
                 Need a starting point?
