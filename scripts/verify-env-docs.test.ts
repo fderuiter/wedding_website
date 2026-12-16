@@ -291,6 +291,7 @@ describe('verify-env-docs section-aware validation', () => {
       const filesToCopy = [
         'src/env.ts',
         'src/lib/config.ts',
+        'src/lib/basePath.ts',
         'next.config.ts',
         'scripts/build-export.mjs',
         'docs-portal/.vitepress/config.mts',
