@@ -41,6 +41,7 @@ jobs:
 
       - name: Export Verified PostgreSQL Service Image Digest
         id: resolve-db-image
+        timeout-minutes: 2
         run: |
           DB_IMAGE=$(node -e '
             const fs = require("fs");
@@ -72,7 +73,15 @@ jobs:
             }
             process.stdout.write(image);
           ')
-          echo "db_image=${DB_IMAGE}" >> "$GITHUB_OUTPUT"
+          DB_DIGEST="${DB_IMAGE#*@}"
+          if curl -fsSI --connect-timeout 5 --max-time 10 --retry 2 --retry-delay 2 \
+            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+            "https://mirror.gcr.io/v2/library/postgres/manifests/${DB_DIGEST}" >/dev/null 2>&1; then
+            RESOLVED_DB_IMAGE="mirror.gcr.io/library/${DB_IMAGE}"
+          else
+            RESOLVED_DB_IMAGE="${DB_IMAGE}"
+          fi
+          echo "db_image=${RESOLVED_DB_IMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve GitHub Pages Base Paths
         id: resolve-pages-base-paths
@@ -612,6 +621,10 @@ jobs:
       - name: Set up Docker Buildx
         timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Expose GitHub Runtime for BuildKit Cache
         if: github.event_name != 'pull_request'
@@ -756,6 +769,10 @@ jobs:
       - name: Set up Docker Buildx
         timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Expose GitHub Runtime for BuildKit Cache
         if: github.event_name != 'pull_request'

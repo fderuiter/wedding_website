@@ -50,6 +50,25 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
     expect(runTestsStep?.env?.CI_REQUIRE_DB).toBe('true');
   });
 
+  it('routes digest-pinned PostgreSQL service pulls and Buildx docker.io pulls through mirror.gcr.io with bounded timeouts', () => {
+    const changesSteps = jobs.changes?.steps ?? [];
+    const resolveDbStep = changesSteps.find((step) => step.id === 'resolve-db-image');
+    expect(resolveDbStep).toBeDefined();
+    expect(resolveDbStep?.['timeout-minutes']).toBe(2);
+    expect(resolveDbStep?.run).toContain('https://mirror.gcr.io/v2/library/postgres/manifests/${DB_DIGEST}');
+    expect(resolveDbStep?.run).toContain('RESOLVED_DB_IMAGE="mirror.gcr.io/library/${DB_IMAGE}"');
+    expect(resolveDbStep?.run).toContain('RESOLVED_DB_IMAGE="${DB_IMAGE}"');
+
+    for (const jobId of ['build', 'container-arm64'] as const) {
+      const steps = jobs[jobId]?.steps ?? [];
+      const buildxStep = steps.find(
+        (step) => typeof step.uses === 'string' && step.uses.startsWith('docker/setup-buildx-action@')
+      );
+      expect(buildxStep).toBeDefined();
+      expect(String(buildxStep?.with?.['buildkitd-config-inline'] ?? '')).toContain('mirrors = ["mirror.gcr.io"]');
+    }
+  });
+
   it('scopes Playwright browser cache keys, OS deps, and timeout bounds strictly to Chromium across all Playwright CI jobs', () => {
     const cacheStep = setupPlaywrightSteps.find((step) => step.id === 'playwright-chromium-cache');
     expect(cacheStep).toBeDefined();
