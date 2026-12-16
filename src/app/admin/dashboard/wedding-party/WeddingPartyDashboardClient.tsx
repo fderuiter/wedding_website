@@ -1,8 +1,9 @@
 'use client';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
 import { useAdminWeddingParty } from '@/hooks/admin/useAdminWeddingParty';
+import { useStudioDraftLifecycle } from '@/hooks/admin/useStudioDraftLifecycle';
 
 import AdminPreviewLayout from '@/components/admin/AdminPreviewLayout';
 import { AdminEditorContainer } from '@/components/admin/AdminEditorContainer';
@@ -12,6 +13,35 @@ import { Button } from '@/components/ui/Button';
 import { useFocusSuccessor } from '@/hooks/useFocusSuccessor';
 import { useToast } from '@/components/ui/ToastProvider';
 import { withBasePath } from '@/lib/basePath';
+
+const EMPTY_MEMBER_DRAFT: Partial<WeddingPartyMemberDTO> = {};
+
+const NEW_MEMBER_DRAFT: Partial<WeddingPartyMemberDTO> = {
+  name: '',
+  role: '',
+  bio: '',
+  side: undefined,
+  photoUrl: '',
+  link: '',
+  order: 0,
+};
+
+function toPreviewMember(draft: Partial<WeddingPartyMemberDTO>) {
+  return {
+    id: draft.id || 'draft',
+    name: draft.name ?? '',
+    role: draft.role ?? '',
+    bio: draft.bio ?? '',
+    side: draft.side ?? null,
+    photo: {
+      url: draft.photoUrl ?? draft.photo?.url ?? '',
+      altText: draft.photoAlt ?? draft.photo?.altText ?? '',
+      isDecorative: draft.photoDecorative ?? draft.photo?.isDecorative ?? false,
+    },
+    link: draft.link ?? '',
+    order: draft.order ?? 0,
+  };
+}
 
 interface WeddingPartyDashboardContentProps {
   members: WeddingPartyMemberDTO[];
@@ -33,8 +63,19 @@ function WeddingPartyDashboardContent({
   const { containerRef, captureFocusTarget } = useFocusSuccessor<HTMLDivElement>();
   const { confirm } = useToast();
 
-  const [isEditing, setIsEditing] = useState(false);
-  const [currentMember, setCurrentMember] = useState<Partial<WeddingPartyMemberDTO>>({});
+  const {
+    isEditing,
+    draft: currentMember,
+    entityId: memberEntityId,
+    startEditing: startEditingMember,
+    patchDraft: patchMemberDraft,
+    resetDraft: resetMemberDraft,
+    mergePreview: mergeMemberPreview,
+    confirmDiscardAndRun: confirmDiscardMember,
+  } = useStudioDraftLifecycle<Partial<WeddingPartyMemberDTO>, ReturnType<typeof toPreviewMember>>({
+    initialDraft: EMPTY_MEMBER_DRAFT,
+    normalizeDraft: toPreviewMember,
+  });
   const [announcement, setAnnouncement] = useState<string>('');
   const [partnerNames, setPartnerNames] = useState<{ partner1Name: string; partner2Name: string }>({
     partner1Name: '',
@@ -103,7 +144,7 @@ function WeddingPartyDashboardContent({
       } else {
         await create(currentMember);
       }
-      setIsEditing(false);
+      resetMemberDraft();
     } catch {
       // Error handled globally
     }
@@ -122,37 +163,37 @@ function WeddingPartyDashboardContent({
     }
   };
 
-  const draftMember = {
-    id: currentMember.id || 'draft',
-    name: currentMember.name ?? '',
-    role: currentMember.role ?? '',
-    bio: currentMember.bio ?? '',
-    side: currentMember.side ?? null,
-    photo: {
-      url: currentMember.photoUrl ?? currentMember.photo?.url ?? '',
-      altText: currentMember.photoAlt ?? currentMember.photo?.altText ?? '',
-      isDecorative: currentMember.photoDecorative ?? currentMember.photo?.isDecorative ?? false,
-    },
-    link: currentMember.link ?? '',
-    order: currentMember.order ?? 0,
+  const handleOpenCreateMember = () => {
+    void confirmDiscardMember(() => {
+      startEditingMember(NEW_MEMBER_DRAFT);
+    });
   };
 
-  const currentMembersWithDraft = members.map(m => m.id === currentMember.id ? draftMember : m);
-  if (!currentMember.id && isEditing) {
-    currentMembersWithDraft.push(draftMember as WeddingPartyMemberDTO);
-  }
-  
-  // Sort by order so preview looks right
-  currentMembersWithDraft.sort((a, b) => a.order - b.order);
+  const handleOpenEditMember = (item: WeddingPartyMemberDTO) => {
+    void confirmDiscardMember(() => {
+      startEditingMember(item);
+    });
+  };
+
+  const handleCancelMember = () => {
+    void confirmDiscardMember(() => {
+      resetMemberDraft();
+    });
+  };
+
+  const currentMembersWithDraft = useMemo(
+    () => mergeMemberPreview(members, toPreviewMember, (a, b) => a.order - b.order),
+    [mergeMemberPreview, members]
+  );
 
   return (
     <AdminPreviewLayout
       previewUrl="/wedding-party"
       draftType="wedding-party"
       draftData={currentMembersWithDraft}
-      entityId={currentMember.id}
+      entityId={memberEntityId}
       onRestore={() => {
-        setIsEditing(false);
+        resetMemberDraft();
         fetchAll();
       }}
     >
@@ -160,10 +201,7 @@ function WeddingPartyDashboardContent({
         <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
           <h1 className="text-3xl font-extrabold text-primary">Wedding Party Studio</h1>
           <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={() => { 
-              setCurrentMember({ name: '', role: '', bio: '', side: undefined, photoUrl: '', link: '', order: 0 }); 
-              setIsEditing(true); 
-            }}>Add New Member</Button>
+            <Button onClick={handleOpenCreateMember}>Add New Member</Button>
           </div>
         </div>
 
@@ -171,9 +209,9 @@ function WeddingPartyDashboardContent({
           <AdminEditorContainer title={`${currentMember.id ? 'Edit' : 'Create'} Member`}>
             <WeddingPartyEditorForm
               values={currentMember}
-              onChange={(updated) => setCurrentMember((prev) => ({ ...prev, ...updated }))}
+              onChange={patchMemberDraft}
               onSubmit={handleSave}
-              onCancel={() => setIsEditing(false)}
+              onCancel={handleCancelMember}
               partner1Name={partnerNames.partner1Name}
               partner2Name={partnerNames.partner2Name}
               submitLabel="Save"
@@ -196,10 +234,7 @@ function WeddingPartyDashboardContent({
               disableMoveUp={index === 0}
               disableMoveDown={index === members.length - 1}
               className="dark:bg-gray-800 rounded-xl shadow border-primary dark:border-primary"
-              onEdit={(item) => {
-                setCurrentMember(item);
-                setIsEditing(true);
-              }}
+              onEdit={handleOpenEditMember}
               onDelete={handleDelete}
             />
           ))}
