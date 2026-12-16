@@ -888,7 +888,10 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
       let repackedInvitationCodes: any[] | undefined = (updatedRecord as any)?.invitationCodes;
 
-      if (
+      if (isLandmarkTableShape(processedData.shape)) {
+        await this.clearTableOccupants(client, id, author, 'convertToLandmark');
+        repackedInvitationCodes = [];
+      } else if (
         processedData.capacity !== undefined &&
         !isLandmarkTableShape(processedData.shape) &&
         Number(processedData.capacity) > 0
@@ -1174,108 +1177,153 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     });
   }
 
-  async delete(id: string, author: string = 'Admin'): Promise<SeatingTableDTO> {
-    return this.repo.transaction(async (txRepo) => {
-      const client = txRepo.client;
-      const hasRelationalMembers =
-        typeof client?.householdMember?.findMany === 'function' &&
-        typeof client?.householdMember?.updateMany === 'function';
+  private async clearTableOccupants(
+    client: any,
+    tableId: string,
+    author: string = 'Admin',
+    actionLabel?: string
+  ): Promise<void> {
+    const hasRelationalMembers =
+      typeof client?.householdMember?.findMany === 'function' &&
+      typeof client?.householdMember?.updateMany === 'function';
 
-      const existingAtTable = await client.invitationCode.findMany?.({
-        where: { tableId: id },
+    const existingAtTable = await client.invitationCode.findMany?.({
+      where: { tableId },
+    });
+
+    const membersAtTable = hasRelationalMembers
+      ? await client.householdMember.findMany({
+        where: { tableId },
+      })
+      : null;
+
+    if (hasRelationalMembers && Array.isArray(membersAtTable) && membersAtTable.length > 0) {
+      // Clear ONLY members seated at this table, preserving split household members at other tables
+      await client.householdMember.updateMany({
+        where: { tableId },
+        data: { tableId: null, seatNumber: null },
       });
 
-      const membersAtTable = hasRelationalMembers
-        ? await client.householdMember.findMany({
-          where: { tableId: id },
-        })
-        : null;
+      const affectedInviteIds = Array.from(
+        new Set<string>([
+          ...((existingAtTable || []).map((g: any) => g?.id).filter(Boolean) as string[]),
+          ...(membersAtTable.map((m: any) => m?.invitationCodeId).filter(Boolean) as string[]),
+        ])
+      );
 
-      if (hasRelationalMembers && Array.isArray(membersAtTable) && membersAtTable.length > 0) {
-        // Clear ONLY members seated at the deleted table, preserving split household members at other tables
-        await client.householdMember.updateMany({
-          where: { tableId: id },
-          data: { tableId: null, seatNumber: null },
-        });
-
-        const affectedInviteIds = Array.from(
-          new Set<string>([
-            ...((existingAtTable || []).map((g: any) => g?.id).filter(Boolean) as string[]),
-            ...(membersAtTable.map((m: any) => m?.invitationCodeId).filter(Boolean) as string[]),
-          ])
-        );
-
-        const deleteSyncInclude = {
-          members: { orderBy: { displayOrder: 'asc' as const } },
-          subEventRsvps: {
-            select: {
-              memberRsvps: {
-                select: {
-                  householdMemberId: true,
-                  status: true,
-                },
+      const syncInclude = {
+        members: { orderBy: { displayOrder: 'asc' as const } },
+        subEventRsvps: {
+          select: {
+            memberRsvps: {
+              select: {
+                householdMemberId: true,
+                status: true,
               },
             },
           },
+        },
+      };
+      const affectedGuests =
+        affectedInviteIds.length > 0
+          ? await client.invitationCode.findMany({
+            where: { id: { in: affectedInviteIds } },
+            include: syncInclude,
+          })
+          : [];
+
+      const affectedUpdates: PlannedSeatUpdate[] = (affectedGuests || []).map((guest: any) => {
+        const nextMembers = Array.isArray(guest.members)
+          ? guest.members.map((m: any) =>
+            m.tableId === tableId ? { ...m, tableId: null, seatNumber: null } : m
+          )
+          : [];
+        const synced = this.computeSyncedInvitationLegacyFields(guest, nextMembers);
+        return {
+          guestId: guest.id,
+          tableId: synced.tableId,
+          seatNumber: synced.seatNumber,
+          plusOneSeatNumbers: synced.plusOneSeatNumbers,
         };
-        const affectedGuests =
-          affectedInviteIds.length > 0
-            ? await client.invitationCode.findMany({
-              where: { id: { in: affectedInviteIds } },
-              include: deleteSyncInclude,
-            })
-            : [];
+      });
 
-        const affectedUpdates: PlannedSeatUpdate[] = (affectedGuests || []).map((guest: any) => {
-          const nextMembers = Array.isArray(guest.members)
-            ? guest.members.map((m: any) =>
-              m.tableId === id ? { ...m, tableId: null, seatNumber: null } : m
-            )
-            : [];
-          const synced = this.computeSyncedInvitationLegacyFields(guest, nextMembers);
-          return {
-            guestId: guest.id,
-            tableId: synced.tableId,
-            seatNumber: synced.seatNumber,
-            plusOneSeatNumbers: synced.plusOneSeatNumbers,
-          };
-        });
+      await this.bulkUpdateInvitationCodeSeats(client, affectedUpdates);
 
-        await this.bulkUpdateInvitationCodeSeats(client, affectedUpdates);
-      } else {
-        const hasPlusOneSeats =
-          Array.isArray(existingAtTable) &&
-          existingAtTable.some(
-            (g: any) =>
-              g?.tableId === id &&
-              Array.isArray(g?.plusOneSeatNumbers) &&
-              g.plusOneSeatNumbers.length > 0
-          );
-
-        await client.invitationCode.updateMany({
-          where: { tableId: id },
-          data: hasPlusOneSeats
-            ? { tableId: null, seatNumber: null, plusOneSeatNumbers: [] }
-            : { tableId: null, seatNumber: null },
-        });
-
-        if (
-          Array.isArray(existingAtTable) &&
-          existingAtTable.length > 0 &&
-          typeof client?.householdMember?.updateMany === 'function'
-        ) {
-          const clearedIds = existingAtTable
-            .map((g: any) => g?.id)
-            .filter((gid: unknown): gid is string => typeof gid === 'string' && gid.length > 0);
-          if (clearedIds.length > 0) {
-            await client.householdMember.updateMany({
-              where: { invitationCodeId: { in: clearedIds } },
-              data: { tableId: null, seatNumber: null },
-            });
-          }
-        }
+      if (actionLabel && affectedUpdates.length > 0) {
+        const auditRecords = affectedUpdates.map((item) => ({
+          entityId: item.guestId,
+          data: {
+            tableId: item.tableId,
+            seatNumber: item.seatNumber,
+            ...(item.plusOneSeatNumbers.length > 0
+              ? { plusOneSeatNumbers: item.plusOneSeatNumbers }
+              : {}),
+            action: actionLabel,
+          },
+        }));
+        await createBatchAuditSnapshots('InvitationCode', auditRecords, author, client);
       }
+      return;
+    }
 
+    const hasPlusOneSeats =
+      Array.isArray(existingAtTable) &&
+      existingAtTable.some(
+        (g: any) =>
+          (g?.tableId === undefined || g?.tableId === tableId) &&
+          Array.isArray(g?.plusOneSeatNumbers) &&
+          g.plusOneSeatNumbers.length > 0
+      );
+
+    if (typeof client?.invitationCode?.updateMany === 'function') {
+      await client.invitationCode.updateMany({
+        where: { tableId },
+        data: hasPlusOneSeats
+          ? { tableId: null, seatNumber: null, plusOneSeatNumbers: [] }
+          : { tableId: null, seatNumber: null },
+      });
+    }
+
+    if (
+      Array.isArray(existingAtTable) &&
+      existingAtTable.length > 0 &&
+      typeof client?.householdMember?.updateMany === 'function'
+    ) {
+      const clearedIds = existingAtTable
+        .map((g: any) => g?.id)
+        .filter((gid: unknown): gid is string => typeof gid === 'string' && gid.length > 0);
+      if (clearedIds.length > 0) {
+        await client.householdMember.updateMany({
+          where: { invitationCodeId: { in: clearedIds } },
+          data: { tableId: null, seatNumber: null },
+        });
+      }
+    }
+
+    if (actionLabel && Array.isArray(existingAtTable) && existingAtTable.length > 0) {
+      const auditRecords = existingAtTable
+        .filter((g: any) => typeof g?.id === 'string' && g.id.length > 0)
+        .map((g: any) => ({
+          entityId: g.id as string,
+          data: {
+            tableId: null,
+            seatNumber: null,
+            ...(Array.isArray(g.plusOneSeatNumbers) && g.plusOneSeatNumbers.length > 0
+              ? { plusOneSeatNumbers: [] }
+              : {}),
+            action: actionLabel,
+          },
+        }));
+      if (auditRecords.length > 0) {
+        await createBatchAuditSnapshots('InvitationCode', auditRecords, author, client);
+      }
+    }
+  }
+
+  async delete(id: string, author: string = 'Admin'): Promise<SeatingTableDTO> {
+    return this.repo.transaction(async (txRepo) => {
+      const client = txRepo.client;
+      await this.clearTableOccupants(client, id, author);
       const deletedRecord = await txRepo.delete(id, author);
       return deletedRecord;
     });

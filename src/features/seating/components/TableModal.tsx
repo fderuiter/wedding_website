@@ -14,6 +14,7 @@ import {
 import {
   getDefaultShapeDimensions,
   getGuestsHeadcount,
+  getSeatingShapeLabel,
   isLandmarkTableShape,
 } from '../utils/seatingHelpers';
 
@@ -146,6 +147,11 @@ function TableModalForm({
     () => getGuestsHeadcount(table?.invitationCodes || [], table?.id),
     [table?.invitationCodes, table?.id]
   );
+  const isConvertingOccupiedTableToLandmark = Boolean(
+    table && isLandmark && currentSeatedCount > 0
+  );
+  const landmarkShapeLabel = getSeatingShapeLabel(shape);
+  const displayTableName = name.trim() || table?.name || 'this table';
 
   const seatsAboveNewCapacity = useMemo(() => {
     if (isLandmark || !table?.invitationCodes || table.invitationCodes.length === 0) {
@@ -229,7 +235,14 @@ function TableModalForm({
     e.preventDefault();
     if (!name.trim()) return;
 
-    if (!isLandmark && table && capacity < currentSeatedCount) {
+    if (isConvertingOccupiedTableToLandmark) {
+      const confirmed = await confirm(
+        `Convert "${displayTableName}" to a ${landmarkShapeLabel} landmark? Saving will unassign ${currentSeatedCount} seated guest${currentSeatedCount === 1 ? '' : 's'} and move ${currentSeatedCount === 1 ? 'that guest' : 'them'} back to Unassigned Guests.`
+      );
+      if (!confirmed) {
+        return;
+      }
+    } else if (!isLandmark && table && capacity < currentSeatedCount) {
       const confirmed = await confirm(
         `Warning: This table currently has ${currentSeatedCount} seated guest${currentSeatedCount === 1 ? '' : 's'}, which exceeds the new capacity of ${capacity}. Are you sure you want to save?`
       );
@@ -346,6 +359,39 @@ function TableModalForm({
           ) : null}
         </div>
       </div>
+
+      {isConvertingOccupiedTableToLandmark && (
+        <div
+          role="alert"
+          data-testid="landmark-conversion-warning"
+          className="w-full bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 rounded-lg p-3 flex items-start gap-2.5"
+        >
+          <svg
+            aria-hidden="true"
+            className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"
+            fill="currentColor"
+            viewBox="0 0 20 20"
+          >
+            <path
+              fillRule="evenodd"
+              clipRule="evenodd"
+              d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z"
+            />
+          </svg>
+          <div>
+            <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
+              {currentSeatedCount} seated guest{currentSeatedCount === 1 ? '' : 's'} will be unassigned
+            </p>
+            <p className="text-[11px] leading-relaxed text-amber-800 dark:text-amber-200 mt-0.5">
+              Saving {displayTableName} as a {landmarkShapeLabel} landmark moves{' '}
+              {currentSeatedCount === 1
+                ? 'this seated guest'
+                : `all ${currentSeatedCount} seated guests`}{' '}
+              back to Unassigned Guests. You will be asked to confirm before saving.
+            </p>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-3 gap-3">
         <div>

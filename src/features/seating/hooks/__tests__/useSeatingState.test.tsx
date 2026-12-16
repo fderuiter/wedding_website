@@ -2161,5 +2161,152 @@ describe('useSeatingState & seatingReducer', () => {
         expect.objectContaining({ tableId: null, seatNumber: null })
       );
     });
+
+    it('UPDATE_TABLE unseats guests at a converted landmark table, preserves split-household members on other tables, and prunes stale undo entries', () => {
+      const legacyGuest = {
+        id: 'g-legacy',
+        code: 'LEG1',
+        guestName: 'Solo Legacy Guest',
+        used: true,
+        isSample: false,
+        tableId: 'tbl-kids',
+        seatNumber: 2,
+        plusOneSeatNumbers: [3],
+        plusOneAllocations: 1,
+      } as InvitationCodeDTO;
+
+      const startState: SeatingState = {
+        ...initialSeatingState,
+        tables: [mainTable, kidsTable],
+        guests: [splitChenGuest, legacyGuest],
+        undoStack: [
+          {
+            label: 'Seat Leo at Kids Table',
+            assignments: [
+              {
+                invitationCodeId: 'g-chen',
+                tableId: 'tbl-main',
+                seatNumber: 1,
+                plusOneSeatNumbers: [2],
+                memberAssignments: [
+                  { memberId: 'm-elena', tableId: 'tbl-main', seatNumber: 1 },
+                  { memberId: 'm-david', tableId: 'tbl-main', seatNumber: 2 },
+                  { memberId: 'm-leo', tableId: 'tbl-kids', seatNumber: 5 },
+                ],
+              },
+            ],
+          },
+          {
+            label: 'Unrelated Main Table Assignment',
+            assignments: [
+              {
+                invitationCodeId: 'g-other',
+                tableId: 'tbl-main',
+                seatNumber: 4,
+              },
+            ],
+          },
+        ],
+      };
+
+      const nextState = seatingReducer(startState, {
+        type: 'UPDATE_TABLE',
+        payload: {
+          ...kidsTable,
+          shape: 'dance-floor',
+          capacity: 0,
+          invitationCodes: [],
+        },
+      });
+
+      // Legacy guest at tbl-kids is fully unassigned
+      const updatedLegacy = nextState.guests.find((g) => g.id === 'g-legacy')!;
+      expect(updatedLegacy.tableId).toBeNull();
+      expect(updatedLegacy.seatNumber).toBeNull();
+      expect(updatedLegacy.plusOneSeatNumbers).toEqual([]);
+
+      // Split household: Leo at tbl-kids is unassigned, Elena & David at tbl-main keep their seats
+      const updatedChen = nextState.guests.find((g) => g.id === 'g-chen')!;
+      expect(updatedChen.tableId).toBe('tbl-main');
+      expect(updatedChen.seatNumber).toBe(1);
+      expect(updatedChen.plusOneSeatNumbers).toEqual([2]);
+      expect(updatedChen.members?.find((m) => m.id === 'm-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+      expect(updatedChen.members?.find((m) => m.id === 'm-david')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 2 })
+      );
+      expect(updatedChen.members?.find((m) => m.id === 'm-leo')).toEqual(
+        expect.objectContaining({ tableId: null, seatNumber: null })
+      );
+
+      // Converted landmark table has empty invitationCodes
+      const updatedLandmark = nextState.tables.find((t) => t.id === 'tbl-kids')!;
+      expect(updatedLandmark.shape).toBe('dance-floor');
+      expect(updatedLandmark.capacity).toBe(0);
+      expect(updatedLandmark.invitationCodes).toEqual([]);
+
+      // Stale undo entry referencing tbl-kids was pruned; unrelated entry remains
+      expect(nextState.undoStack).toHaveLength(1);
+      expect(nextState.undoStack?.[0].label).toBe('Unrelated Main Table Assignment');
+    });
+
+    it('saveTable immediately surfaces unassigned guests in unassignedGuests when converting an occupied table to a landmark', async () => {
+      const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/admin/seating-tables/tbl-kids') && init?.method === 'PUT') {
+          return {
+            ok: true,
+            json: async () => ({
+              data: {
+                ...kidsTable,
+                shape: 'dance-floor',
+                capacity: 0,
+                invitationCodes: [],
+              },
+            }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/seating-tables')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [mainTable, kidsTable] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [splitChenGuest] }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result } = renderHook(() => useSeatingState({ autoFetch: true }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Initially all 3 members of Chen household are seated (2 at main, 1 at kids)
+      expect(result.current.unassignedGuests).toHaveLength(0);
+
+      let saved = false;
+      await act(async () => {
+        saved = await result.current.saveTable({
+          id: 'tbl-kids',
+          name: 'Kids Table',
+          shape: 'dance-floor',
+          capacity: 0,
+        });
+      });
+
+      expect(saved).toBe(true);
+      // Leo is now unseated so the Chen household immediately appears in unassignedGuests
+      expect(result.current.unassignedGuests.map((g) => g.id)).toEqual(['g-chen']);
+      const chen = result.current.allGuests.find((g) => g.id === 'g-chen')!;
+      expect(chen.members?.find((m) => m.id === 'm-leo')?.tableId).toBeNull();
+      expect(chen.members?.find((m) => m.id === 'm-elena')?.tableId).toBe('tbl-main');
+    });
   });
 });
