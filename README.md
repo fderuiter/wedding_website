@@ -165,7 +165,7 @@ Launch a preconfigured Node 22 and PostgreSQL 15 workspace directly in your brow
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/fderuiter/wedding_website?quickstart=1)
 
-The post-create bootstrap script ([`.devcontainer/post-create.sh`](./.devcontainer/post-create.sh)) installs dependencies, copies `.env.example` when `.env` is absent, points `DATABASE_URL` to the bundled `db` service, adds `*.app.github.dev` to `ALLOWED_HOSTS`, generates a valid `scrypt` `ADMIN_PASSWORD` hash via `scripts/generate-password-hash.mjs`, applies Prisma migrations, and forwards port `3000`. Run `npm run dev` to open the First-Run Setup Wizard.
+The post-create bootstrap script ([`.devcontainer/post-create.sh`](./.devcontainer/post-create.sh)) installs dependencies, configures local `.githooks`, copies `.env.example` when `.env` is absent, points `DATABASE_URL` to the bundled `db` service, adds `*.app.github.dev` to `ALLOWED_HOSTS`, generates a valid `scrypt` `ADMIN_PASSWORD` hash via `scripts/generate-password-hash.mjs` (saving the generated plaintext password to the gitignored `.devcontainer/.admin-password` file), applies Prisma migrations, and forwards port `3000`. Run `npm run dev` and read `.devcontainer/.admin-password` for Step 1 of the First-Run Setup Wizard.
 
 ### Instant Database-Free Showcase
 
