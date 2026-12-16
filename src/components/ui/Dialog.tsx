@@ -7,7 +7,7 @@ import { Heading, type HeadingLevel } from './Layout';
 import { EnsureToastProvider, ToastContext, type ToastContextValue } from './ToastProvider';
 import { cn } from '@/utils/cn';
 
-const DEFAULT_CONFIRM_DISCARD_MESSAGE =
+export const DEFAULT_CONFIRM_DISCARD_MESSAGE =
   'You have unsaved changes. Are you sure you want to discard them?';
 
 const FallbackToastContext = createContext<ToastContextValue | null>(null);

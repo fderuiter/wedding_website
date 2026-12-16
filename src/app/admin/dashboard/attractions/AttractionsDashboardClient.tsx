@@ -7,6 +7,7 @@ import type { ContentNodeDTO } from '@/features/content';
 import { useAdminAttractions } from '@/hooks/admin/useAdminAttractions';
 import { useAdminContent } from '@/hooks/admin/useAdminContent';
 import { useAdminSettings } from '@/hooks/admin/useAdminSettings';
+import { useStudioDraftLifecycle } from '@/hooks/admin/useStudioDraftLifecycle';
 
 import AdminPreviewLayout from '@/components/admin/AdminPreviewLayout';
 import { AdminEditorContainer } from '@/components/admin/AdminEditorContainer';
@@ -30,6 +31,25 @@ interface LogisticsDraft {
   extraData: Record<string, unknown>;
 }
 
+const EMPTY_ATTRACTION_DRAFT: Partial<AttractionDTO> = {};
+
+const NEW_ATTRACTION_DRAFT: Partial<AttractionDTO> = {
+  name: '',
+  description: '',
+  imageUrl: '',
+  category: 'food',
+  website: '',
+  directions: '',
+  latitude: 0,
+  longitude: 0,
+  isVisible: true,
+  promoCode: '',
+  bookingUrl: '',
+  roomRate: '',
+  cutoffDate: '',
+  shuttleInfo: '',
+};
+
 const EMPTY_LOGISTICS_DRAFT: LogisticsDraft = {
   title: '',
   description: '',
@@ -38,6 +58,44 @@ const EMPTY_LOGISTICS_DRAFT: LogisticsDraft = {
   tags: ['Homepage', 'Logistics'],
   extraData: {},
 };
+
+function toPreviewAttraction(draft: Partial<AttractionDTO>) {
+  return {
+    id: draft.id || 'draft',
+    name: draft.name ?? '',
+    description: draft.description ?? '',
+    image: {
+      url: draft.imageUrl ?? draft.image?.url ?? '',
+      altText: draft.imageAlt ?? draft.image?.altText ?? '',
+      isDecorative: draft.imageDecorative ?? draft.image?.isDecorative ?? false,
+    },
+    category: draft.category || 'food',
+    website: draft.website ?? '',
+    directions: draft.directions ?? '',
+    latitude: draft.latitude ?? 0,
+    longitude: draft.longitude ?? 0,
+    isVisible: draft.isVisible !== false,
+    promoCode: draft.promoCode || null,
+    bookingUrl: draft.bookingUrl || null,
+    roomRate: draft.roomRate || null,
+    cutoffDate: draft.cutoffDate || null,
+    shuttleInfo: draft.shuttleInfo || null,
+  };
+}
+
+function buildLogisticsDraft(node: ContentNodeDTO): LogisticsDraft {
+  const data = (node.data as Record<string, unknown>) || {};
+  const { title, description, category, locationName, ...rest } = data;
+  return {
+    id: node.id,
+    title: typeof title === 'string' ? title : '',
+    description: typeof description === 'string' ? description : '',
+    category: typeof category === 'string' ? category : '',
+    locationName: typeof locationName === 'string' ? locationName : '',
+    tags: Array.isArray(node.tags) && node.tags.length > 0 ? node.tags : ['Homepage', 'Logistics'],
+    extraData: rest,
+  };
+}
 
 interface AttractionsDashboardContentProps {
   attractions: AttractionDTO[];
@@ -63,8 +121,6 @@ function AttractionsDashboardContent({
     const params = new URLSearchParams(window.location.search);
     return params.get('tab') === 'travel' ? 'travel' : 'places';
   });
-  const [isEditing, setIsEditing] = useState(false);
-  const [currentAttraction, setCurrentAttraction] = useState<Partial<AttractionDTO>>({});
 
   // Travel Advice & Logistics state backed by existing config & content-nodes endpoints
   const {
@@ -84,11 +140,43 @@ function AttractionsDashboardContent({
   } = useAdminContent();
 
   const [travelAdviceOverride, setTravelAdviceOverride] = useState<string | null>(null);
-  const travelAdviceDraft =
-    travelAdviceOverride ?? (typeof config?.travelAdvice === 'string' ? config.travelAdvice : '');
-  const [isEditingLogistics, setIsEditingLogistics] = useState(false);
-  const [logisticsDraft, setLogisticsDraft] = useState<LogisticsDraft>(EMPTY_LOGISTICS_DRAFT);
+  const savedTravelAdvice = typeof config?.travelAdvice === 'string' ? config.travelAdvice : '';
+  const travelAdviceDraft = travelAdviceOverride ?? savedTravelAdvice;
+  const isTravelAdviceDirty =
+    travelAdviceOverride !== null && travelAdviceOverride !== savedTravelAdvice;
+
+  const {
+    isEditing: isEditingLogistics,
+    draft: logisticsDraft,
+    isDirty: isLogisticsDirty,
+    startEditing: startEditingLogistics,
+    setDraft: setLogisticsDraft,
+    resetDraft: resetLogisticsDraft,
+    confirmDiscardAndRun: confirmDiscardLogistics,
+  } = useStudioDraftLifecycle<LogisticsDraft>({
+    initialDraft: EMPTY_LOGISTICS_DRAFT,
+    protectBeforeUnload: false,
+  });
   const [logisticsFormError, setLogisticsFormError] = useState('');
+
+  const {
+    isEditing,
+    draft: currentAttraction,
+    isDirty: isAttractionDirty,
+    entityId: attractionEntityId,
+    startEditing: startEditingAttraction,
+    patchDraft: patchAttractionDraft,
+    resetDraft: resetAttractionDraft,
+    mergePreview: mergeAttractionPreview,
+    confirmDiscardAndRun: confirmDiscardAttraction,
+  } = useStudioDraftLifecycle<Partial<AttractionDTO>, ReturnType<typeof toPreviewAttraction>>({
+    initialDraft: EMPTY_ATTRACTION_DRAFT,
+    normalizeDraft: toPreviewAttraction,
+    externalDirty: isLogisticsDirty || isTravelAdviceDirty,
+    protectBeforeUnload: true,
+  });
+
+  const hasAnyUnsavedChanges = isAttractionDirty || isLogisticsDirty || isTravelAdviceDirty;
 
   const logisticsNodes = useMemo(
     () =>
@@ -107,7 +195,7 @@ function AttractionsDashboardContent({
       } else {
         await create(currentAttraction);
       }
-      setIsEditing(false);
+      resetAttractionDraft();
     } catch {
       // Error is handled by global MutationCache
     }
@@ -142,25 +230,65 @@ function AttractionsDashboardContent({
   };
 
   const handleOpenCreateLogistics = () => {
-    setLogisticsDraft(EMPTY_LOGISTICS_DRAFT);
-    setLogisticsFormError('');
-    setIsEditingLogistics(true);
+    void confirmDiscardLogistics(() => {
+      setLogisticsFormError('');
+      startEditingLogistics(EMPTY_LOGISTICS_DRAFT);
+    });
   };
 
   const handleOpenEditLogistics = (node: ContentNodeDTO) => {
-    const data = (node.data as Record<string, unknown>) || {};
-    const { title, description, category, locationName, ...rest } = data;
-    setLogisticsDraft({
-      id: node.id,
-      title: typeof title === 'string' ? title : '',
-      description: typeof description === 'string' ? description : '',
-      category: typeof category === 'string' ? category : '',
-      locationName: typeof locationName === 'string' ? locationName : '',
-      tags: Array.isArray(node.tags) && node.tags.length > 0 ? node.tags : ['Homepage', 'Logistics'],
-      extraData: rest,
+    void confirmDiscardLogistics(() => {
+      setLogisticsFormError('');
+      startEditingLogistics(buildLogisticsDraft(node));
     });
-    setLogisticsFormError('');
-    setIsEditingLogistics(true);
+  };
+
+  const handleCancelLogistics = () => {
+    void confirmDiscardLogistics(() => {
+      resetLogisticsDraft();
+      setLogisticsFormError('');
+    });
+  };
+
+  const handleOpenCreateAttraction = () => {
+    void confirmDiscardAttraction(() => {
+      startEditingAttraction(NEW_ATTRACTION_DRAFT);
+    });
+  };
+
+  const handleOpenEditAttraction = (item: AttractionDTO) => {
+    void confirmDiscardAttraction(() => {
+      startEditingAttraction(item);
+    });
+  };
+
+  const handleCancelAttraction = () => {
+    void confirmDiscardAttraction(() => {
+      resetAttractionDraft();
+    });
+  };
+
+  const handleTabChange = (nextTab: StudioTab) => {
+    if (nextTab === activeTab) return;
+    void confirmDiscardAttraction(
+      () => {
+        resetAttractionDraft();
+        resetLogisticsDraft();
+        setLogisticsFormError('');
+        setTravelAdviceOverride(null);
+        setActiveTab(nextTab);
+      },
+      { isDirty: hasAnyUnsavedChanges }
+    );
+  };
+
+  const handleBackToDashboard = () => {
+    void confirmDiscardAttraction(
+      () => {
+        router.push('/admin/dashboard');
+      },
+      { isDirty: hasAnyUnsavedChanges }
+    );
   };
 
   const handleSaveLogisticsCard = async (e: React.FormEvent) => {
@@ -192,7 +320,7 @@ function AttractionsDashboardContent({
       } else {
         await createContentNode(payload);
       }
-      setIsEditingLogistics(false);
+      resetLogisticsDraft();
       setLogisticsFormError('');
     } catch {
       // Error is handled by global MutationCache
@@ -209,42 +337,22 @@ function AttractionsDashboardContent({
     }
   };
 
-  const draftAttraction = {
-    id: currentAttraction.id || 'draft',
-    name: currentAttraction.name ?? '',
-    description: currentAttraction.description ?? '',
-    image: {
-      url: currentAttraction.imageUrl ?? currentAttraction.image?.url ?? '',
-      altText: currentAttraction.imageAlt ?? currentAttraction.image?.altText ?? '',
-      isDecorative: currentAttraction.imageDecorative ?? currentAttraction.image?.isDecorative ?? false,
-    },
-    category: currentAttraction.category || 'food',
-    website: currentAttraction.website ?? '',
-    directions: currentAttraction.directions ?? '',
-    latitude: currentAttraction.latitude ?? 0,
-    longitude: currentAttraction.longitude ?? 0,
-    isVisible: currentAttraction.isVisible !== false,
-    promoCode: currentAttraction.promoCode || null,
-    bookingUrl: currentAttraction.bookingUrl || null,
-    roomRate: currentAttraction.roomRate || null,
-    cutoffDate: currentAttraction.cutoffDate || null,
-    shuttleInfo: currentAttraction.shuttleInfo || null,
-  };
-
-  const currentAttractionsWithDraft = attractions.map(a => a.id === currentAttraction.id ? draftAttraction : a);
-  if (!currentAttraction.id && isEditing) {
-    currentAttractionsWithDraft.push(draftAttraction as AttractionDTO);
-  }
+  const currentAttractionsWithDraft = useMemo(
+    () => mergeAttractionPreview(attractions, toPreviewAttraction),
+    [mergeAttractionPreview, attractions]
+  );
 
   return (
     <AdminPreviewLayout
       previewUrl="/things-to-do"
       draftType="attractions"
       draftData={currentAttractionsWithDraft}
-      entityId={currentAttraction.id}
+      entityId={attractionEntityId}
       onRestore={() => {
-        setIsEditing(false);
-        setIsEditingLogistics(false);
+        resetAttractionDraft();
+        resetLogisticsDraft();
+        setLogisticsFormError('');
+        setTravelAdviceOverride(null);
         fetchAll();
         refetchSettings();
         refetchContent();
@@ -254,12 +362,9 @@ function AttractionsDashboardContent({
         <div className="flex flex-wrap justify-between items-center gap-4 mb-6">
           <h1 className="text-3xl font-extrabold text-primary">Attractions Studio</h1>
           <div className="flex flex-wrap items-center gap-3">
-            <Button variant="ghost" onClick={() => router.push('/admin/dashboard')}>Back to Dashboard</Button>
+            <Button variant="ghost" onClick={handleBackToDashboard}>Back to Dashboard</Button>
             {activeTab === 'places' ? (
-              <Button onClick={() => {
-                setCurrentAttraction({ name: '', description: '', imageUrl: '', category: 'food', website: '', directions: '', latitude: 0, longitude: 0, isVisible: true, promoCode: '', bookingUrl: '', roomRate: '', cutoffDate: '', shuttleInfo: '' });
-                setIsEditing(true);
-              }}>Add New Attraction</Button>
+              <Button onClick={handleOpenCreateAttraction}>Add New Attraction</Button>
             ) : (
               <Button onClick={handleOpenCreateLogistics}>Add Logistics Card</Button>
             )}
@@ -270,7 +375,7 @@ function AttractionsDashboardContent({
           aria-label="Attractions Studio sections"
           variant="outline"
           value={activeTab}
-          onChange={setActiveTab}
+          onChange={handleTabChange}
           className="mb-8"
           tabs={[
             {
@@ -297,9 +402,9 @@ function AttractionsDashboardContent({
               <AdminEditorContainer title={`${currentAttraction.id ? 'Edit' : 'Create'} Attraction`}>
                 <AttractionEditorForm
                   values={currentAttraction}
-                  onChange={(updated) => setCurrentAttraction((prev) => ({ ...prev, ...updated }))}
+                  onChange={patchAttractionDraft}
                   onSubmit={handleSave}
-                  onCancel={() => setIsEditing(false)}
+                  onCancel={handleCancelAttraction}
                   submitLabel="Save"
                   cancelVariant="secondary"
                 />
@@ -314,10 +419,7 @@ function AttractionsDashboardContent({
                   showSampleBadge
                   unnamedAriaFallback
                   className="dark:bg-gray-800 rounded-xl shadow border-primary dark:border-primary"
-                  onEdit={(item) => {
-                    setCurrentAttraction(item);
-                    setIsEditing(true);
-                  }}
+                  onEdit={handleOpenEditAttraction}
                   onDelete={handleDelete}
                 />
               ))}
@@ -459,10 +561,7 @@ function AttractionsDashboardContent({
                       <Button
                         type="button"
                         variant="secondary"
-                        onClick={() => {
-                          setIsEditingLogistics(false);
-                          setLogisticsFormError('');
-                        }}
+                        onClick={handleCancelLogistics}
                       >
                         Cancel
                       </Button>

@@ -1,7 +1,8 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
+import { DEFAULT_CONFIRM_DISCARD_MESSAGE } from '@/components/ui/Dialog';
 import AttractionsDashboardPage from '../AttractionsDashboardClient';
 
 expect.extend(toHaveNoViolations);
@@ -16,14 +17,31 @@ jest.mock('@/components/ui/ToastProvider', () => ({
   useToast: () => ({ confirm: mockConfirm, addToast: jest.fn() }),
 }));
 
+interface MockPreviewLayoutProps {
+  children: React.ReactNode;
+  draftData: unknown;
+  entityId?: string;
+  onRestore?: () => void;
+}
+
+let latestPreviewProps: Omit<MockPreviewLayoutProps, 'children'> = {
+  draftData: [],
+  entityId: undefined,
+  onRestore: undefined,
+};
+
 jest.mock('@/components/admin/AdminPreviewLayout', () => ({
   __esModule: true,
-  default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  default: ({ children, draftData, entityId, onRestore }: MockPreviewLayoutProps) => {
+    latestPreviewProps = { draftData, entityId, onRestore };
+    return <div>{children}</div>;
+  },
 }));
 
-const mockCreateAttraction = jest.fn();
-const mockUpdateAttraction = jest.fn();
-const mockRemoveAttraction = jest.fn();
+const mockFetchAttractions = jest.fn();
+const mockCreateAttraction = jest.fn().mockResolvedValue({});
+const mockUpdateAttraction = jest.fn().mockResolvedValue({});
+const mockRemoveAttraction = jest.fn().mockResolvedValue({});
 jest.mock('@/hooks/admin/useAdminAttractions', () => ({
   useAdminAttractions: () => ({
     data: [
@@ -39,16 +57,29 @@ jest.mock('@/hooks/admin/useAdminAttractions', () => ({
         createdAt: new Date(),
         updatedAt: new Date(),
       },
+      {
+        id: 'attr-2',
+        name: 'Oxbow Market',
+        description: 'Local food hall',
+        category: 'food',
+        latitude: 38.3,
+        longitude: -122.28,
+        isVisible: true,
+        image: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
     ],
     isLoading: false,
     error: null,
-    fetchAll: jest.fn(),
+    fetchAll: mockFetchAttractions,
     create: mockCreateAttraction,
     update: mockUpdateAttraction,
     remove: mockRemoveAttraction,
   }),
 }));
 
+const mockFetchSettings = jest.fn();
 const mockSaveSettings = jest.fn().mockResolvedValue({});
 jest.mock('@/hooks/admin/useAdminSettings', () => ({
   useAdminSettings: () => ({
@@ -59,10 +90,11 @@ jest.mock('@/hooks/admin/useAdminSettings', () => ({
     loading: false,
     saving: false,
     saveSettings: mockSaveSettings,
-    fetchAll: jest.fn(),
+    fetchAll: mockFetchSettings,
   }),
 }));
 
+const mockFetchContent = jest.fn();
 const mockCreateContent = jest.fn().mockResolvedValue({});
 const mockUpdateContent = jest.fn().mockResolvedValue({});
 const mockRemoveContent = jest.fn().mockResolvedValue({});
@@ -81,10 +113,22 @@ jest.mock('@/hooks/admin/useAdminContent', () => ({
         createdAt: new Date(),
         updatedAt: new Date(),
       },
+      {
+        id: 'log-2',
+        type: 'Logistics',
+        tags: ['Homepage', 'Logistics'],
+        data: {
+          title: 'Hotel Parking',
+          description: 'Valet available',
+          category: 'Parking',
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      },
     ],
     isLoading: false,
     error: null,
-    fetchAll: jest.fn(),
+    fetchAll: mockFetchContent,
     create: mockCreateContent,
     update: mockUpdateContent,
     remove: mockRemoveContent,
@@ -198,5 +242,202 @@ describe('AttractionsDashboardClient unified travel authoring', () => {
     expect(placesTab).toHaveAttribute('aria-selected', 'true');
 
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('syncs live preview while editing and clears draft and entityId on confirmed cancel, save, and restore', async () => {
+    render(<AttractionsDashboardPage />);
+
+    const getPreviewNames = () =>
+      (latestPreviewProps.draftData as Array<{ name: string }>).map((item) => item.name);
+
+    expect(latestPreviewProps.entityId).toBeUndefined();
+    expect(getPreviewNames()).toEqual(['Bouchon Bakery', 'Oxbow Market']);
+
+    // Open edit form for Bouchon Bakery and make it dirty
+    fireEvent.click(screen.getByRole('button', { name: 'Edit attraction: Bouchon Bakery' }));
+    expect(latestPreviewProps.entityId).toBe('attr-1');
+
+    fireEvent.change(screen.getByDisplayValue('Bouchon Bakery'), {
+      target: { value: 'Cancelled Draft Name' },
+    });
+    expect(getPreviewNames()).toEqual(['Cancelled Draft Name', 'Oxbow Market']);
+
+    // Declining cancel keeps draft and form open
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledWith(DEFAULT_CONFIRM_DISCARD_MESSAGE);
+    });
+    expect(screen.getByDisplayValue('Cancelled Draft Name')).toBeInTheDocument();
+    expect(getPreviewNames()).toEqual(['Cancelled Draft Name', 'Oxbow Market']);
+
+    // Confirming cancel closes form, clears entityId, and removes cancelled text from draftData
+    mockConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByDisplayValue('Cancelled Draft Name')).not.toBeInTheDocument();
+    });
+    expect(latestPreviewProps.entityId).toBeUndefined();
+    expect(getPreviewNames()).toEqual(['Bouchon Bakery', 'Oxbow Market']);
+
+    // Saving clears draft and entityId
+    fireEvent.click(screen.getByRole('button', { name: 'Edit attraction: Bouchon Bakery' }));
+    fireEvent.change(screen.getByDisplayValue('Bouchon Bakery'), {
+      target: { value: 'Bouchon Saved' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(mockUpdateAttraction).toHaveBeenCalledWith(
+        'attr-1',
+        expect.objectContaining({ id: 'attr-1', name: 'Bouchon Saved' })
+      );
+    });
+    expect(latestPreviewProps.entityId).toBeUndefined();
+    expect(getPreviewNames()).toEqual(['Bouchon Bakery', 'Oxbow Market']);
+
+    // Restoring a version closes form, clears draft and entityId, and refetches all studio data
+    fireEvent.click(screen.getByRole('button', { name: 'Edit attraction: Bouchon Bakery' }));
+    fireEvent.change(screen.getByDisplayValue('Bouchon Bakery'), {
+      target: { value: 'Before Restore' },
+    });
+    expect(latestPreviewProps.entityId).toBe('attr-1');
+
+    act(() => {
+      latestPreviewProps.onRestore?.();
+    });
+
+    expect(screen.queryByDisplayValue('Before Restore')).not.toBeInTheDocument();
+    expect(latestPreviewProps.entityId).toBeUndefined();
+    expect(getPreviewNames()).toEqual(['Bouchon Bakery', 'Oxbow Market']);
+    expect(mockFetchAttractions).toHaveBeenCalledTimes(1);
+    expect(mockFetchSettings).toHaveBeenCalledTimes(1);
+    expect(mockFetchContent).toHaveBeenCalledTimes(1);
+  });
+
+  it('prompts before discarding unsaved attraction edits on card switch, Add New, tab switch, and Back to Dashboard', async () => {
+    render(<AttractionsDashboardPage />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit attraction: Bouchon Bakery' }));
+    fireEvent.change(screen.getByDisplayValue('Bouchon Bakery'), {
+      target: { value: 'Unsaved Bakery' },
+    });
+
+    // beforeunload is prevented while dirty
+    const dirtyUnload = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    // Declining Edit on another card keeps active draft
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit attraction: Oxbow Market' }));
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledWith(DEFAULT_CONFIRM_DISCARD_MESSAGE);
+    });
+    expect(screen.getByDisplayValue('Unsaved Bakery')).toBeInTheDocument();
+
+    // Declining Add New Attraction keeps active draft
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Add New Attraction' }));
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByDisplayValue('Unsaved Bakery')).toBeInTheDocument();
+
+    // Declining Back to Dashboard prevents navigation
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Dashboard' }));
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledTimes(3);
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Confirming Back to Dashboard navigates away
+    mockConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Dashboard' }));
+    await waitFor(() => {
+      expect(mockPush).toHaveBeenCalledWith('/admin/dashboard');
+    });
+
+    // Declining tab switch keeps active tab and draft
+    mockConfirm.mockResolvedValueOnce(false);
+    const travelTab = screen.getByRole('tab', { name: /Travel Advice & Logistics/i });
+    fireEvent.click(travelTab);
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledTimes(5);
+    });
+    expect(travelTab).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByDisplayValue('Unsaved Bakery')).toBeInTheDocument();
+
+    // Confirming tab switch discards draft and switches tabs
+    mockConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(travelTab);
+    await waitFor(() => {
+      expect(travelTab).toHaveAttribute('aria-selected', 'true');
+    });
+    expect(latestPreviewProps.entityId).toBeUndefined();
+  });
+
+  it('prompts before discarding dirty travel advice or logistics card edits', async () => {
+    render(<AttractionsDashboardPage />);
+
+    const placesTab = screen.getByRole('tab', { name: /Hotels & Attractions/i });
+    const travelTab = screen.getByRole('tab', { name: /Travel Advice & Logistics/i });
+    fireEvent.click(travelTab);
+
+    // Dirty travel advice prompts on tab switch and Back to Dashboard
+    const adviceTextarea = screen.getByLabelText('Travel Advice');
+    fireEvent.change(adviceTextarea, { target: { value: 'Unsaved travel notes' } });
+
+    const dirtyAdviceUnload = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    window.dispatchEvent(dirtyAdviceUnload);
+    expect(dirtyAdviceUnload.defaultPrevented).toBe(true);
+
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(placesTab);
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledWith(DEFAULT_CONFIRM_DISCARD_MESSAGE);
+    });
+    expect(travelTab).toHaveAttribute('aria-selected', 'true');
+
+    // Confirming tab switch resets travel advice override
+    mockConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(placesTab);
+    await waitFor(() => {
+      expect(placesTab).toHaveAttribute('aria-selected', 'true');
+    });
+
+    // Switch back to Travel tab and test dirty logistics card transitions
+    fireEvent.click(travelTab);
+    expect(screen.getByLabelText('Travel Advice')).toHaveValue('Existing travel advice');
+
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' });
+    fireEvent.click(editButtons[0]);
+    fireEvent.change(screen.getByLabelText('Card Title'), {
+      target: { value: 'Modified Shuttle Card' },
+    });
+
+    // Declining Edit on second logistics card keeps first card draft
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(editButtons[1]);
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledTimes(3);
+    });
+    expect(screen.getByLabelText('Card Title')).toHaveValue('Modified Shuttle Card');
+
+    // Declining Add Logistics Card keeps draft
+    mockConfirm.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Add Logistics Card' })[0]);
+    await waitFor(() => {
+      expect(mockConfirm).toHaveBeenCalledTimes(4);
+    });
+    expect(screen.getByLabelText('Card Title')).toHaveValue('Modified Shuttle Card');
+
+    // Confirming Cancel closes logistics editor
+    mockConfirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Card Title')).not.toBeInTheDocument();
+    });
   });
 });
