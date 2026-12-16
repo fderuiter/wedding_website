@@ -26,6 +26,7 @@ import {
   encodePhotoCursor,
   type PhotoCategoryCounts,
 } from '@/utils/photoPagination';
+import { getOrLoadPublicPhotoCounts } from '@/lib/photoPollSnapshotCache';
 import {
   PhotoCategory,
   PhotoGalleryClient,
@@ -146,26 +147,44 @@ export default async function PhotosPage(props?: PhotosPageProps) {
   let rawPhotoNodes: ContentNodeDTO[];
 
   if (hasCountQuery) {
-    initialCounts = await withPageQuery(
-      () => serviceWithCounts.getPublicPhotoCounts!(),
-      { curated: 0, guest: 0 }
-    );
+    const knownTab: PhotoCategory | undefined =
+      requestedTab ?? (isPhotoScopedVisitor ? 'guest' : undefined);
+    const optimisticTab: PhotoCategory = knownTab ?? 'curated';
+
+    const [resolvedCounts, optimisticPhotoNodes] = await Promise.all([
+      withPageQuery(
+        () => getOrLoadPublicPhotoCounts(() => serviceWithCounts.getPublicPhotoCounts!()),
+        { curated: 0, guest: 0 }
+      ),
+      withPageQuery(
+        () =>
+          contentService.getPublicPhotos({
+            category: optimisticTab,
+            limit: PHOTOS_INITIAL_PAGE_LIMIT,
+            peekNext: true,
+          }),
+        [] as ContentNodeDTO[]
+      ),
+    ]);
+
+    initialCounts = resolvedCounts;
     defaultTab =
-      requestedTab ??
-      (isPhotoScopedVisitor
-        ? 'guest'
-        : initialCounts.curated > 0 || initialCounts.guest === 0
-          ? 'curated'
-          : 'guest');
-    rawPhotoNodes = await withPageQuery(
-      () =>
-        contentService.getPublicPhotos({
-          category: defaultTab,
-          limit: PHOTOS_INITIAL_PAGE_LIMIT,
-          peekNext: true,
-        }),
-      [] as ContentNodeDTO[]
-    );
+      knownTab ??
+      (initialCounts.curated > 0 || initialCounts.guest === 0 ? 'curated' : 'guest');
+
+    if (defaultTab !== optimisticTab) {
+      rawPhotoNodes = await withPageQuery(
+        () =>
+          contentService.getPublicPhotos({
+            category: defaultTab,
+            limit: PHOTOS_INITIAL_PAGE_LIMIT,
+            peekNext: true,
+          }),
+        [] as ContentNodeDTO[]
+      );
+    } else {
+      rawPhotoNodes = optimisticPhotoNodes;
+    }
   } else {
     rawPhotoNodes = await withPageQuery(
       () =>
