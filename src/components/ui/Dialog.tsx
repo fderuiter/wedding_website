@@ -69,6 +69,7 @@ export interface DialogProps {
   style?: React.CSSProperties;
   isDirty?: boolean;
   confirmDiscardMessage?: string;
+  triggerRef?: React.RefObject<HTMLElement | null>;
   ref?: React.Ref<HTMLDivElement>;
 }
 
@@ -90,6 +91,7 @@ function DialogInner({
   style,
   isDirty = false,
   confirmDiscardMessage = DEFAULT_CONFIRM_DISCARD_MESSAGE,
+  triggerRef,
   ref,
 }: DialogProps) {
   const defaultId = useId();
@@ -105,6 +107,7 @@ function DialogInner({
       onClose={handleRequestClose}
       modal
       allowToastInteraction={role !== 'alertdialog'}
+      triggerRef={triggerRef}
       layoutClassName={layoutClassName}
       className={cn(
         'bg-white dark:bg-zinc-900 rounded-lg shadow-[var(--shadow-overlay)] w-full',

@@ -22,11 +22,15 @@ import { ADMIN_RSVP_SUMMARY_QUERY_KEY } from '@/lib/adminCacheSync';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
 import { Button } from '@/components/ui/Button';
-import { Dialog } from '@/components/ui/Dialog';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { Table } from '@/components/ui/Table';
 import { useAdminSubEvents } from '@/hooks/admin/useAdminSubEvents';
+import {
+  useBulkSubEventRevokeConfirm,
+  formatEventListLabel,
+} from '@/hooks/admin/useBulkSubEventRevokeConfirm';
+import { BulkRevokeConfirmDialog } from '@/components/admin/BulkRevokeConfirmDialog';
 import {
   SubEventEditorModal,
   SubEventDeleteConfirmModal,
@@ -98,22 +102,6 @@ interface BatchSubEventAccessRequest {
   partyGroups?: string[];
   householdName?: string[];
   dryRun?: boolean;
-}
-
-interface PendingBulkRevoke {
-  title: string;
-  description: string;
-  guestCount: number;
-  eventCount: number;
-  submittedRsvpCount: number | null;
-  execute: () => Promise<void>;
-}
-
-function formatEventListLabel(titles: string[]): string {
-  if (titles.length === 0) return 'selected events';
-  if (titles.length === 1) return titles[0];
-  if (titles.length === 2) return `${titles[0]} and ${titles[1]}`;
-  return `${titles.slice(0, 2).join(', ')} and ${titles.length - 2} more`;
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -760,9 +748,15 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
   const targetPickerTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Bulk revocation confirmation dialog state (WCAG 3.3.4)
-  const [pendingRevoke, setPendingRevoke] = useState<PendingBulkRevoke | null>(null);
-  const [isConfirmingRevoke, setIsConfirmingRevoke] = useState<boolean>(false);
-  const [isPreviewingRevoke, setIsPreviewingRevoke] = useState<boolean>(false);
+  const {
+    pendingRevoke,
+    isPreviewingRevoke,
+    isConfirmingRevoke,
+    openRevokeConfirmation,
+    requestDryRunRevokeConfirmation,
+    confirmRevoke,
+    cancelRevoke,
+  } = useBulkSubEventRevokeConfirm();
 
   // Mobile quick-jump event pill state & column header refs
   const [activeJumpEventId, setActiveJumpEventId] = useState<string | null>(null);
@@ -1142,24 +1136,19 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         submittedRsvpCount = null;
       }
 
-      const rsvpSuffix =
-        submittedRsvpCount === null
-          ? ' Submitted RSVP count across all matching guests is currently unavailable.'
-          : submittedRsvpCount > 0
-            ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for this event.`
-            : '';
-
-      setPendingRevoke({
+      openRevokeConfirmation({
         title: 'Confirm Bulk Revocation',
-        description: `Revoke ${eventTitle} access (1 event) for ${guestCount} matching ${guestCount === 1 ? 'guest' : 'guests'}?${rsvpSuffix}`,
+        summary: `Revoke ${eventTitle} access (1 event) for ${guestCount} matching ${guestCount === 1 ? 'guest' : 'guests'}?`,
         guestCount,
         eventCount: 1,
         submittedRsvpCount,
+        unavailableScope: 'matching',
         execute: () => executeColumnToggle(subEventId, 'revoke'),
       });
     },
     [
       executeColumnToggle,
+      openRevokeConfirmation,
       subEvents,
       totalRecords,
       debouncedSearchQuery,
@@ -1228,21 +1217,17 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         const st = code?.eventRsvps?.[evtId]?.status;
         return st === 'attending' || st === 'declined';
       }).length;
-      const rsvpSuffix =
-        submittedRsvpCount > 0
-          ? ` This guest has submitted RSVPs for ${submittedRsvpCount} of these events.`
-          : '';
-
-      setPendingRevoke({
+      openRevokeConfirmation({
         title: 'Confirm Bulk Revocation',
-        description: `Revoke access to ${privateIds.length} private ${privateIds.length === 1 ? 'event' : 'events'} for 1 guest (${guestLabel})?${rsvpSuffix}`,
+        summary: `Revoke access to ${privateIds.length} private ${privateIds.length === 1 ? 'event' : 'events'} for 1 guest (${guestLabel})?`,
         guestCount: 1,
         eventCount: privateIds.length,
         submittedRsvpCount,
+        singleGuest: true,
         execute: () => executeRowToggle(invitationCodeId, 'revoke'),
       });
     },
-    [privateSubEvents, executeRowToggle, invitationCodes]
+    [privateSubEvents, executeRowToggle, openRevokeConfirmation, invitationCodes]
   );
 
   // Batch action for multi-selected rows
@@ -1308,72 +1293,44 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
     const eventSummaryLabel = formatEventListLabel(eventTitles);
     const currentPageIds = new Set(invitationCodes.map((c) => c.id));
     const hasCrossPageSelection = targetRowIdsSnapshot.some((id) => !currentPageIds.has(id));
+    const summary = `Revoke ${eventSummaryLabel} access (${targetEventIdsSnapshot.length} ${targetEventIdsSnapshot.length === 1 ? 'event' : 'events'}) for ${targetRowIdsSnapshot.length} selected ${targetRowIdsSnapshot.length === 1 ? 'guest' : 'guests'}?`;
 
-    let submittedRsvpCount: number | null;
     if (!hasCrossPageSelection) {
       const selectedSet = new Set(targetRowIdsSnapshot);
-      submittedRsvpCount = invitationCodes.filter((c) => {
+      const submittedRsvpCount = invitationCodes.filter((c) => {
         if (!selectedSet.has(c.id)) return false;
         return targetEventIdsSnapshot.some((evtId) => {
           const st = c.eventRsvps?.[evtId]?.status;
           return st === 'attending' || st === 'declined';
         });
       }).length;
-    } else {
-      setIsPreviewingRevoke(true);
-      try {
-        const res = await fetch(withBasePath('/api/admin/sub-events/access/batch'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            invitationCodeIds: targetRowIdsSnapshot,
-            subEventIds: targetEventIdsSnapshot,
-            action: 'revoke',
-            dryRun: true,
-          }),
-        });
-        if (!res.ok) {
-          submittedRsvpCount = null;
-        } else {
-          const json = await res.json().catch(() => null);
-          const rawCount = (json?.data ?? json)?.submittedRsvpCount;
-          submittedRsvpCount =
-            typeof rawCount === 'number' && Number.isFinite(rawCount) ? rawCount : null;
-        }
-      } catch {
-        submittedRsvpCount = null;
-      } finally {
-        setIsPreviewingRevoke(false);
-      }
+
+      openRevokeConfirmation({
+        title: 'Confirm Bulk Revocation',
+        summary,
+        guestCount: targetRowIdsSnapshot.length,
+        eventCount: targetEventIdsSnapshot.length,
+        submittedRsvpCount,
+        unavailableScope: 'selected',
+        onBeforeOpen: () => setIsTargetPickerOpen(false),
+        execute: () =>
+          executeBatchSelectedRows('revoke', targetEventIdsSnapshot, targetRowIdsSnapshot),
+      });
+      return;
     }
 
-    const rsvpSuffix =
-      submittedRsvpCount === null
-        ? ' Submitted RSVP count across selected guests is currently unavailable.'
-        : submittedRsvpCount > 0
-          ? ` ${submittedRsvpCount} ${submittedRsvpCount === 1 ? 'guest has' : 'guests have'} submitted RSVPs for ${targetEventIdsSnapshot.length === 1 ? 'this event' : 'these events'}.`
-          : '';
-
-    setIsTargetPickerOpen(false);
-    setPendingRevoke({
+    await requestDryRunRevokeConfirmation({
       title: 'Confirm Bulk Revocation',
-      description: `Revoke ${eventSummaryLabel} access (${targetEventIdsSnapshot.length} ${targetEventIdsSnapshot.length === 1 ? 'event' : 'events'}) for ${targetRowIdsSnapshot.length} selected ${targetRowIdsSnapshot.length === 1 ? 'guest' : 'guests'}?${rsvpSuffix}`,
+      summary,
       guestCount: targetRowIdsSnapshot.length,
       eventCount: targetEventIdsSnapshot.length,
-      submittedRsvpCount,
-      execute: () => executeBatchSelectedRows('revoke', targetEventIdsSnapshot, targetRowIdsSnapshot),
+      invitationCodeIds: targetRowIdsSnapshot,
+      subEventIds: targetEventIdsSnapshot,
+      unavailableScope: 'selected',
+      onBeforeOpen: () => setIsTargetPickerOpen(false),
+      execute: () =>
+        executeBatchSelectedRows('revoke', targetEventIdsSnapshot, targetRowIdsSnapshot),
     });
-  };
-
-  const handleConfirmBulkRevoke = async () => {
-    if (!pendingRevoke || isConfirmingRevoke) return;
-    setIsConfirmingRevoke(true);
-    try {
-      await pendingRevoke.execute();
-    } finally {
-      setIsConfirmingRevoke(false);
-      setPendingRevoke(null);
-    }
   };
 
   // Create or Update Sub-Event
@@ -1939,6 +1896,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
             <Button
               size="sm"
               variant="danger"
+              busy={isPreviewingRevoke}
               disabled={selectedTargetSubEventIds.length === 0 || isPreviewingRevoke}
               onClick={() => handleBatchSelectedRows('revoke', selectedTargetSubEventIds)}
             >
@@ -1959,36 +1917,12 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         </StickyBar>
       )}
 
-      <Dialog
-        isOpen={Boolean(pendingRevoke)}
-        onClose={() => {
-          if (!isConfirmingRevoke) {
-            setPendingRevoke(null);
-          }
-        }}
-        role="alertdialog"
-        title={pendingRevoke?.title ?? 'Confirm Bulk Revocation'}
-        description={pendingRevoke?.description}
-      >
-        <div className="flex items-center justify-end gap-3 pt-2">
-          <Button
-            type="button"
-            variant="secondary"
-            disabled={isConfirmingRevoke}
-            onClick={() => setPendingRevoke(null)}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            variant="danger"
-            disabled={isConfirmingRevoke}
-            onClick={handleConfirmBulkRevoke}
-          >
-            {isConfirmingRevoke ? 'Revoking...' : 'Confirm Revoke'}
-          </Button>
-        </div>
-      </Dialog>
+      <BulkRevokeConfirmDialog
+        pendingRevoke={pendingRevoke}
+        isConfirming={isConfirmingRevoke}
+        onCancel={cancelRevoke}
+        onConfirm={confirmRevoke}
+      />
 
       <SubEventEditorModal
         isOpen={isModalOpen}
