@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, createEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import Dropzone from '../Dropzone';
@@ -220,5 +220,59 @@ describe('Dropzone Component', () => {
       expect(screen.getByRole('alert')).toHaveClass('text-[var(--color-error-text,#dc2626)]');
     });
     expect(await axe(container, axeRules)).toHaveNoViolations();
+  });
+
+  it('activates drag styling on dragEnter and preserves it when dragLeave moves onto a child element', () => {
+    render(<Dropzone />);
+    const dropzone = screen.getByRole('button', { name: defaultPrompt });
+    const promptText = screen.getByText('Drag and drop an image file here, or click to browse');
+
+    fireEvent.dragEnter(dropzone);
+    expect(dropzone).toHaveClass('border-rose-500');
+
+    // Moving over a child element inside the dropzone should not flicker/clear active state
+    const leaveToChild = createEvent.dragLeave(dropzone);
+    Object.defineProperty(leaveToChild, 'relatedTarget', { value: promptText });
+    fireEvent(dropzone, leaveToChild);
+    expect(dropzone).toHaveClass('border-rose-500');
+
+    // Leaving to an outside element clears active state
+    const leaveToOutside = createEvent.dragLeave(dropzone);
+    Object.defineProperty(leaveToOutside, 'relatedTarget', { value: document.body });
+    fireEvent(dropzone, leaveToOutside);
+    expect(dropzone).not.toHaveClass('border-rose-500');
+  });
+
+  it('resets input value after file selection so re-selecting the same file works and supports optional inputAriaLabel without extra tab stops', async () => {
+    const onFileSelect = jest.fn();
+    const { container } = render(
+      <Dropzone
+        uploadUrl={null}
+        acceptTypes={['text/csv']}
+        allowedExtensions={['.csv']}
+        onFileSelect={onFileSelect}
+        inputAriaLabel="Select CSV spreadsheet"
+        label="Drop your CSV file here, or click to select"
+        hint="Supports .csv files up to 5 MB"
+      />
+    );
+
+    const input = screen.getByLabelText('Select CSV spreadsheet') as HTMLInputElement;
+    expect(input).toHaveAttribute('tabIndex', '-1');
+    expect(input).toHaveAttribute('aria-hidden', 'true');
+
+    const file = new File(['Guest Name\nAlice'], 'guests.csv', { type: 'text/csv' });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(onFileSelect).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe('');
+
+    const fixedFile = new File(['Guest Name\nAlice Smith'], 'guests.csv', { type: 'text/csv' });
+    fireEvent.change(input, { target: { files: [fixedFile] } });
+    expect(onFileSelect).toHaveBeenCalledTimes(2);
+    expect(onFileSelect).toHaveBeenLastCalledWith(fixedFile);
+
+    expect(
+      await axe(container, { rules: { 'label-content-name-mismatch': { enabled: true } } })
+    ).toHaveNoViolations();
   });
 });

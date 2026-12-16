@@ -27,6 +27,7 @@ interface DropzoneProps extends Omit<React.ComponentPropsWithRef<'div'>, 'onErro
   busyLabel?: string;
   error?: string | null;
   disabled?: boolean;
+  inputAriaLabel?: string;
   className?: string;
 }
 
@@ -45,6 +46,7 @@ function Dropzone({
   busyLabel = 'Uploading image...',
   error: externalError,
   disabled = false,
+  inputAriaLabel,
   className,
   ref,
   ...props
@@ -124,6 +126,14 @@ function Dropzone({
     }
   };
 
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!disabled && !isBusy) {
+      setIsDragActive(true);
+    }
+  };
+
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -135,6 +145,10 @@ function Dropzone({
   const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
+    const relatedTarget = e.relatedTarget as Node | null;
+    if (relatedTarget && e.currentTarget.contains(relatedTarget)) {
+      return;
+    }
     setIsDragActive(false);
   };
 
@@ -183,6 +197,7 @@ function Dropzone({
         disabled={disabled || isBusy}
         tabIndex={-1}
         aria-hidden="true"
+        aria-label={inputAriaLabel}
         style={{ display: 'none' }}
         className="hidden"
         data-testid="dropzone-file-input"
@@ -198,6 +213,7 @@ function Dropzone({
           aria-describedby={describedBy}
           onClick={handleClick}
           onKeyDown={handleKeyDown}
+          onDragEnter={handleDragEnter}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
