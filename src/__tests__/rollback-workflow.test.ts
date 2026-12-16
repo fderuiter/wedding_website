@@ -268,7 +268,6 @@ describe('Rollback & Provider Deployment Workflows', () => {
       expect(rollbackYml.match(/^\s+commit_sha:\s*$/gm) ?? []).toHaveLength(2);
       expect(deployProviderYml.match(/^\s+commit_sha:\s*$/gm) ?? []).toHaveLength(2);
       for (const secretName of [
-        'GCP_SA_KEY',
         'GCP_PROJECT_ID',
         'DEPLOY_WEBHOOK_URL',
         'DEPLOY_WEBHOOK_SECRET',
@@ -276,6 +275,7 @@ describe('Rollback & Provider Deployment Workflows', () => {
       ]) {
         expect(rollbackYml).toMatch(new RegExp(`^\\s+${secretName}:\\s*$`, 'm'));
       }
+      expect(rollbackYml).not.toContain('GCP_SA_KEY');
       expect(rollbackYml).toContain('uses: ./.github/workflows/deploy-provider.yml');
       expect(rollbackYml).toMatch(
         /Checkout Repository[\s\S]*?fetch-depth:\s*0[\s\S]*?INPUT_COMMIT_SHA:\s*\$\{\{\s*inputs\.commit_sha\s*\}\}[\s\S]*?git checkout "\$INPUT_COMMIT_SHA" -- prisma\/migrations[\s\S]*?npm run lint:migrations/
@@ -380,7 +380,7 @@ describe('Rollback & Provider Deployment Workflows', () => {
   });
 
   describe('deploy-provider.yml executable step behavior', () => {
-    it('captures the currently serving Cloud Run image tag and digest under both GCP_SA_KEY and OIDC Workload Identity while honoring environment-isolated service names and regions', () => {
+    it('captures the currently serving Cloud Run image tag and digest under OIDC Workload Identity while honoring environment-isolated service names and regions', () => {
       const script = extractStepRunScript(deployProviderYml, 'Capture Active Image Tag Before Rollout');
       const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mock-gcloud-'));
       const gcloudLog = path.join(binDir, 'gcloud-calls.log');
@@ -411,7 +411,9 @@ fi
           INCOMING_DIGEST: 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
           CURRENT_SHA: 'cccccccccccccccccccccccccccccccccccccccc',
           DRY_RUN: 'false',
-          GCP_SA_KEY: '{"project_id":"demo-project"}',
+          GCP_WORKLOAD_IDENTITY_PROVIDER:
+            'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
+          GCP_SERVICE_ACCOUNT: 'deployer@demo-project.iam.gserviceaccount.com',
           GCP_PROJECT_ID: 'demo-project',
           GITHUB_TOKEN: '',
           GITHUB_REPOSITORY: '',
@@ -426,7 +428,7 @@ fi
         expect(res.outputs.cloud_run_service).toBe('wedding-website');
         expect(res.outputs.cloud_run_region).toBe('us-central1');
 
-        // OIDC Workload Identity Federation (no GCP_SA_KEY) on staging with digest-only @sha256: revision populates both previous_image_digest and attested previous_image_tag
+        // OIDC Workload Identity Federation on staging with digest-only @sha256: revision populates both previous_image_digest and attested previous_image_tag
         const attestedStagingSha = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
         const mockGh = path.join(binDir, 'gh');
         fs.writeFileSync(
@@ -458,7 +460,6 @@ exit 1
           GCP_WORKLOAD_IDENTITY_PROVIDER:
             'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
           GCP_SERVICE_ACCOUNT: 'deployer@oidc-project.iam.gserviceaccount.com',
-          GCP_SA_KEY: '',
           GCP_PROJECT_ID: '',
           GITHUB_TOKEN: 'ghs_mock_token',
           GH_TOKEN: 'ghs_mock_token',
@@ -507,7 +508,9 @@ fi
           INCOMING_DIGEST: 'sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
           CURRENT_SHA: 'cccccccccccccccccccccccccccccccccccccccc',
           DRY_RUN: 'false',
-          GCP_SA_KEY: '{"project_id":"demo-project"}',
+          GCP_WORKLOAD_IDENTITY_PROVIDER:
+            'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
+          GCP_SERVICE_ACCOUNT: 'deployer@demo-project.iam.gserviceaccount.com',
           GCP_PROJECT_ID: 'demo-project',
           GITHUB_TOKEN: '',
           GITHUB_REPOSITORY: '',
@@ -544,7 +547,6 @@ fi
             INCOMING_TAG: headSha,
             CURRENT_SHA: headSha,
             DRY_RUN: 'false',
-            GCP_SA_KEY: '',
             GCP_PROJECT_ID: '',
             GITHUB_TOKEN: '',
             GITHUB_REPOSITORY: '',
@@ -1035,7 +1037,9 @@ fi
           INPUT_COMMIT_SHA: targetSha,
           CURRENT_SHA: newerStagingSha,
           DRY_RUN: 'false',
-          GCP_SA_KEY: '{"project_id":"demo-project"}',
+          GCP_WORKLOAD_IDENTITY_PROVIDER:
+            'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
+          GCP_SERVICE_ACCOUNT: 'deployer@demo-project.iam.gserviceaccount.com',
           GCP_PROJECT_ID: 'demo-project',
           GITHUB_TOKEN: 'ghs_test_token',
           GITHUB_REPOSITORY: 'fderuiter/wedding_website',

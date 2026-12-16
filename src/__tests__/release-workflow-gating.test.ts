@@ -701,8 +701,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(publishConcurrency).not.toContain('queue:');
     expect(publishConcurrency).not.toContain('github.ref');
 
-    // deploy.yml omits workflow-root concurrency while deploy-stage.yml scopes concurrency per environment
-    expect(extractTopLevelSection(deployWorkflow, 'concurrency')).toBe('');
+    // deploy.yml defines top-level non-canceling release concurrency while deploy-stage.yml scopes concurrency per environment
+    const deployConcurrency = extractTopLevelSection(deployWorkflow, 'concurrency');
+    expect(deployConcurrency).toContain('group: release-pipeline');
+    expect(deployConcurrency).toContain('cancel-in-progress: false');
+    expect(deployConcurrency).not.toContain('queue:');
     const deployStageConcurrency = extractTopLevelSection(deployStageWorkflow, 'concurrency');
     expect(deployStageConcurrency).toContain('group: deploy-env-${{ inputs.environment }}');
     expect(deployStageConcurrency).toContain('cancel-in-progress: false');
