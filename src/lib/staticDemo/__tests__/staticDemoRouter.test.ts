@@ -2081,6 +2081,81 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(authPrivateIcsRes?.status).toBe(200);
     expect(authPrivateIcsRes?.headers.get('Content-Type')).toContain('text/calendar');
     expect(await authPrivateIcsRes!.text()).toContain(privateEventTitle);
+
+    // Sanitized filename and 422 validation reasons for single-event ICS
+    store.mutate((draft) => {
+      draft.subEvent.push(
+        {
+          id: 'se-quoted-title',
+          title: 'The "Grand"\r\n\tGala',
+          description: 'Formal celebration',
+          startTime: '2026-09-19T18:00:00.000Z',
+          endTime: '2026-09-19T21:00:00.000Z',
+          locationName: 'Grand Hall',
+          location: '100 Main St',
+          category: 'Reception',
+          isPrivate: false,
+          mealOptions: [],
+          customQuestions: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: 'se-missing-start',
+          title: 'Unscheduled Brunch',
+          description: 'TBD',
+          startTime: null,
+          endTime: null,
+          locationName: 'Cafe',
+          location: '100 Main St',
+          category: 'Brunch',
+          isPrivate: false,
+          mealOptions: [],
+          customQuestions: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: 'se-invalid-end',
+          title: 'Inverted Timing Event',
+          description: 'Invalid range',
+          startTime: '2026-09-19T20:00:00.000Z',
+          endTime: '2026-09-19T18:00:00.000Z',
+          locationName: 'Hall',
+          location: '100 Main St',
+          category: 'Reception',
+          isPrivate: false,
+          mealOptions: [],
+          customQuestions: [],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      );
+    });
+
+    const sanitizedRes = await router('http://localhost:3000/api/schedule/se-quoted-title/ics', {
+      method: 'GET',
+    });
+    expect(sanitizedRes?.status).toBe(200);
+    expect(sanitizedRes?.headers.get('Content-Disposition')).toBe(
+      'attachment; filename="The GrandGala.ics"',
+    );
+
+    const missingStartRes = await router('http://localhost:3000/api/schedule/se-missing-start/ics', {
+      method: 'GET',
+    });
+    expect(missingStartRes?.status).toBe(422);
+    expect((await missingStartRes!.json()).error).toBe(
+      'Calendar export is unavailable until a start time is scheduled.',
+    );
+
+    const invalidEndRes = await router('http://localhost:3000/api/schedule/se-invalid-end/ics', {
+      method: 'GET',
+    });
+    expect(invalidEndRes?.status).toBe(422);
+    expect((await invalidEndRes!.json()).error).toBe(
+      'Calendar export has an invalid end time.',
+    );
   });
 
   it('validates and persists canonical scene3dConfig on PUT /api/admin/settings and strips legacy --3d-* tokens', async () => {

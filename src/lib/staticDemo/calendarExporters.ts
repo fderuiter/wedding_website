@@ -1,10 +1,11 @@
 import {
-  formatScheduleEventToCalendarEvent,
-  isValidScheduleEventWindow,
+  isCalendarExportEnabled,
+  mapScheduleEventToCalendarEvent,
+  sanitizeIcsFilename,
+  validateScheduleEventWindow,
   type CalendarEvent,
 } from '@/utils/calendar';
 import { createIcsFile, createMultiEventIcsFile } from '@/utils/calendarIcs';
-import { isFeatureEnabled } from '@/lib/modules';
 import type {
   DemoAppConfigRecord,
   DemoSubEventRecord,
@@ -14,39 +15,16 @@ export function buildSubEventIcs(
   event: DemoSubEventRecord,
   config?: DemoAppConfigRecord,
 ): { filename: string; content: string } | null {
-  if (
-    config &&
-    (config.showAddToCalendar === false || !isFeatureEnabled('addToCalendar', config.modules))
-  ) {
+  if (!isCalendarExportEnabled(config)) {
     return null;
   }
 
-  const rawStart = typeof event.startTime === 'string' ? event.startTime.trim() : '';
-  const parsedStart = rawStart ? new Date(rawStart) : null;
-  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+  if (!validateScheduleEventWindow(event.startTime, event.endTime).valid) {
     return null;
   }
 
-  const rawEnd = typeof event.endTime === 'string' ? event.endTime.trim() : '';
-  if (rawEnd) {
-    const parsedEnd = new Date(rawEnd);
-    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
-      return null;
-    }
-  }
-
-  const calendarEvent = formatScheduleEventToCalendarEvent(
-    {
-      id: event.id,
-      title: event.title,
-      startTime: rawStart,
-      endTime: rawEnd || undefined,
-      locationName: event.locationName || undefined,
-      location: event.location || undefined,
-      attireRules: event.attireRules || undefined,
-      description: event.description || undefined,
-    },
-    undefined,
+  const calendarEvent = mapScheduleEventToCalendarEvent(
+    event,
     config?.timezone || 'UTC',
   );
   if (!calendarEvent) {
@@ -65,7 +43,7 @@ export function buildSubEventIcs(
       'END:VEVENT',
       'END:VCALENDAR',
     ].join('\r\n');
-  const cleanTitle = (event.title || 'event').replace(/["\r\n\t]/g, '').trim() || 'event';
+  const cleanTitle = sanitizeIcsFilename(event.title);
   return {
     filename: `${cleanTitle}.ics`,
     content: icsContent,
@@ -77,10 +55,7 @@ export function buildMultiSubEventIcs(
   config?: DemoAppConfigRecord,
   filename = 'wedding-schedule.ics',
 ): { filename: string; content: string } | null {
-  if (
-    config &&
-    (config.showAddToCalendar === false || !isFeatureEnabled('addToCalendar', config.modules))
-  ) {
+  if (!isCalendarExportEnabled(config)) {
     return null;
   }
 
@@ -88,25 +63,10 @@ export function buildMultiSubEventIcs(
   const calendarEvents: CalendarEvent[] = [];
 
   for (const event of events) {
-    if (!isValidScheduleEventWindow(event.startTime, event.endTime)) {
+    if (!validateScheduleEventWindow(event.startTime, event.endTime).valid) {
       continue;
     }
-    const rawStart = typeof event.startTime === 'string' ? event.startTime.trim() : '';
-    const rawEnd = typeof event.endTime === 'string' ? event.endTime.trim() : '';
-    const calendarEvent = formatScheduleEventToCalendarEvent(
-      {
-        id: event.id,
-        title: event.title,
-        startTime: rawStart,
-        endTime: rawEnd || undefined,
-        locationName: event.locationName || undefined,
-        location: event.location || undefined,
-        attireRules: event.attireRules || undefined,
-        description: event.description || undefined,
-      },
-      undefined,
-      timezone,
-    );
+    const calendarEvent = mapScheduleEventToCalendarEvent(event, timezone);
     if (calendarEvent) {
       calendarEvents.push(calendarEvent);
     }

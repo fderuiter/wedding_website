@@ -1,3 +1,4 @@
+import { isFeatureEnabled } from '@/lib/modulesRuntime';
 import { joinEventLocations } from './maps';
 import {
   getOffsetMinutesAtInstant,
@@ -512,6 +513,133 @@ export function buildVTimezoneBlock(
   ].join('\r\n');
 }
 
+type ScheduleEventWindowValidationResult =
+  | {
+    valid: true;
+    startTime: string;
+    endTime?: string;
+  }
+  | {
+    valid: false;
+    reason: 'missing_start' | 'invalid_end';
+  };
+
+function normalizeScheduleTimestamp(value?: string | Date | null): string {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '' : value.toISOString();
+  }
+  if (typeof value === 'string') {
+    return value.trim();
+  }
+  return '';
+}
+
+/**
+ * Checks whether calendar exports are enabled in application and module configuration.
+ */
+export function isCalendarExportEnabled(
+  config?: {
+    showAddToCalendar?: boolean | null;
+    modules?: unknown;
+  } | null
+): boolean {
+  return (
+    config?.showAddToCalendar !== false &&
+    isFeatureEnabled('addToCalendar', config?.modules)
+  );
+}
+
+/**
+ * Validates a schedule event's startTime and optional endTime, returning normalized
+ * timestamp strings or a typed failure reason.
+ */
+export function validateScheduleEventWindow(
+  startTime?: string | Date | null,
+  endTime?: string | Date | null
+): ScheduleEventWindowValidationResult {
+  const rawStart = normalizeScheduleTimestamp(startTime);
+  const parsedStart = rawStart ? new Date(rawStart) : null;
+  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
+    return { valid: false, reason: 'missing_start' };
+  }
+
+  if (endTime instanceof Date) {
+    if (Number.isNaN(endTime.getTime()) || endTime.getTime() < parsedStart.getTime()) {
+      return { valid: false, reason: 'invalid_end' };
+    }
+    return {
+      valid: true,
+      startTime: rawStart,
+      endTime: endTime.toISOString(),
+    };
+  }
+
+  const rawEnd = typeof endTime === 'string' ? endTime.trim() : '';
+  if (rawEnd) {
+    const parsedEnd = new Date(rawEnd);
+    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
+      return { valid: false, reason: 'invalid_end' };
+    }
+    return {
+      valid: true,
+      startTime: rawStart,
+      endTime: rawEnd,
+    };
+  }
+
+  return {
+    valid: true,
+    startTime: rawStart,
+  };
+}
+
+/**
+ * Sanitizes an event title for use as an ICS attachment filename stem,
+ * stripping quotes, carriage returns, newlines, and tabs, and falling back to 'event'.
+ */
+export function sanitizeIcsFilename(title?: string | null): string {
+  const cleanTitle = (typeof title === 'string' ? title : '')
+    .replace(/["\r\n\t]/g, '')
+    .trim();
+  return cleanTitle || 'event';
+}
+
+/**
+ * Normalizes a schedule event record (accepting string or Date timestamps) and maps it
+ * to a CalendarEvent via formatScheduleEventToCalendarEvent without duplicating location joining.
+ */
+export function mapScheduleEventToCalendarEvent(
+  event: {
+    id?: string;
+    title?: string | null;
+    startTime?: string | Date | null;
+    endTime?: string | Date | null;
+    locationName?: string | null;
+    location?: string | null;
+    attireRules?: string | null;
+    description?: string | null;
+  },
+  timeZone: string = 'UTC'
+): CalendarEvent | null {
+  const startTime = normalizeScheduleTimestamp(event.startTime);
+  const endTime = normalizeScheduleTimestamp(event.endTime);
+
+  return formatScheduleEventToCalendarEvent(
+    {
+      id: event.id,
+      title: event.title || undefined,
+      startTime: startTime || undefined,
+      endTime: endTime || undefined,
+      locationName: event.locationName || undefined,
+      location: event.location || undefined,
+      attireRules: event.attireRules || undefined,
+      description: event.description || undefined,
+    },
+    undefined,
+    timeZone
+  );
+}
+
 /**
  * Validates whether a schedule event has a parseable startTime and, if present,
  * a parseable endTime that is not before startTime.
@@ -520,31 +648,7 @@ export function isValidScheduleEventWindow(
   startTime?: string | Date | null,
   endTime?: string | Date | null
 ): boolean {
-  const rawStart =
-    startTime instanceof Date
-      ? startTime.toISOString()
-      : typeof startTime === 'string'
-        ? startTime.trim()
-        : '';
-  const parsedStart = rawStart ? new Date(rawStart) : null;
-  if (!parsedStart || Number.isNaN(parsedStart.getTime())) {
-    return false;
-  }
-
-  const rawEnd =
-    endTime instanceof Date
-      ? endTime.toISOString()
-      : typeof endTime === 'string'
-        ? endTime.trim()
-        : '';
-  if (rawEnd) {
-    const parsedEnd = new Date(rawEnd);
-    if (Number.isNaN(parsedEnd.getTime()) || parsedEnd.getTime() < parsedStart.getTime()) {
-      return false;
-    }
-  }
-
-  return true;
+  return validateScheduleEventWindow(startTime, endTime).valid;
 }
 
 /**
