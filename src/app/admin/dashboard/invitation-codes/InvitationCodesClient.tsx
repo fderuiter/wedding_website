@@ -7,6 +7,12 @@ import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAdminInvitationCodes } from '@/hooks/admin/useAdminInvitationCodes';
 import { useAdminSubEvents } from '@/hooks/admin/useAdminSubEvents';
+import {
+  useBulkSubEventRevokeConfirm,
+  formatEventListLabel,
+} from '@/hooks/admin/useBulkSubEventRevokeConfirm';
+import { BulkRevokeConfirmDialog } from '@/components/admin/BulkRevokeConfirmDialog';
+import { ADMIN_RSVP_SUMMARY_QUERY_KEY } from '@/lib/adminCacheSync';
 import { FormGroup, Label, Input, Select } from '@/components/ui/forms';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
@@ -50,7 +56,6 @@ import { withBasePath } from '@/lib/basePath';
 import { downloadExportBlob } from '@/utils/exportDownload';
 
 const EMPTY_SUB_EVENT_IDS: string[] = [];
-const RSVP_SUMMARY_QUERY_KEY = ['admin-rsvp-summary'] as const;
 
 const CsvImportWizardModal = dynamic(
   () =>
@@ -689,7 +694,7 @@ export default function InvitationCodesDashboardPage() {
   } = useAdminInvitationCodes();
 
   const { data: rsvpSummary } = useQuery<RsvpSummaryResponse | null>({
-    queryKey: RSVP_SUMMARY_QUERY_KEY,
+    queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY,
     queryFn: async () => {
       if (typeof fetch !== 'function') return null;
       try {
@@ -789,25 +794,41 @@ export default function InvitationCodesDashboardPage() {
   const [printLabelsList, setPrintLabelsList] = useState<PrintableInvitationCode[]>([]);
   const [bulkSubEventAction, setBulkSubEventAction] = useState<'grant' | 'revoke' | 'set'>('grant');
   const [bulkSelectedSubEventIds, setBulkSelectedSubEventIds] = useState<string[]>([]);
+  const [isSubmittingBulkSubEvent, setIsSubmittingBulkSubEvent] = useState(false);
+  const isSubmittingBulkSubEventRef = useRef(false);
+  const bulkSubEventTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const {
+    pendingRevoke,
+    isPreviewingRevoke,
+    isConfirmingRevoke,
+    requestDryRunRevokeConfirmation,
+    confirmRevoke,
+    cancelRevoke,
+  } = useBulkSubEventRevokeConfirm();
+  const isBulkSubEventBusy = isSubmittingBulkSubEvent || isPreviewingRevoke;
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(INVITATION_DEFAULT_PAGE_SIZE);
   const [expandedTextQuestionKeys, setExpandedTextQuestionKeys] = useState<Record<string, boolean>>({});
 
-  const handleBatchSubEventAccess = async () => {
-    if (selectedIds.length === 0) return;
-    if (bulkSelectedSubEventIds.length === 0) {
-      addToast('Please select at least one sub-event.', 'error');
-      return;
-    }
+  const resetAndCloseBulkSubEventModal = useCallback(() => {
+    setBulkSubEventModalOpen(false);
+    setBulkSubEventAction('grant');
+    setBulkSelectedSubEventIds([]);
+  }, []);
 
+  const executeBatchSubEventAccess = async (
+    action: 'grant' | 'revoke' | 'set',
+    invitationCodeIds: string[],
+    subEventIds: string[]
+  ): Promise<boolean> => {
     try {
       const res = await fetch(withBasePath('/api/admin/sub-events/access/batch'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          invitationCodeIds: selectedIds,
-          subEventIds: bulkSelectedSubEventIds,
-          action: bulkSubEventAction,
+          invitationCodeIds,
+          subEventIds,
+          action,
         }),
       });
 
@@ -816,12 +837,68 @@ export default function InvitationCodesDashboardPage() {
         throw new Error(errJson.error || 'Failed to batch update sub-event access');
       }
 
-      addToast(`Sub-event access batch updated for ${selectedIds.length} codes.`, 'success');
-      setBulkSubEventModalOpen(false);
-      setBulkSelectedSubEventIds([]);
+      addToast(`Sub-event access batch updated for ${invitationCodeIds.length} codes.`, 'success');
+      void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       fetchSubEventsAndMatrix();
-    } catch (e: any) {
-      addToast(e.message || 'Failed to batch update sub-event access.', 'error');
+      return true;
+    } catch (e: unknown) {
+      addToast(
+        e instanceof Error && e.message ? e.message : 'Failed to batch update sub-event access.',
+        'error'
+      );
+      return false;
+    }
+  };
+
+  const handleBatchSubEventAccess = async () => {
+    if (selectedIds.length === 0) return;
+    if (isSubmittingBulkSubEventRef.current || isPreviewingRevoke) return;
+    if (bulkSelectedSubEventIds.length === 0) {
+      addToast('Please select at least one sub-event.', 'error');
+      return;
+    }
+
+    const targetCodeIds = [...selectedIds];
+    const targetSubEventIds = [...bulkSelectedSubEventIds];
+
+    if (bulkSubEventAction === 'revoke') {
+      const eventTitles = targetSubEventIds
+        .map((id) => subEvents.find((se) => se.id === id)?.title)
+        .filter((title): title is string => Boolean(title));
+      const eventSummaryLabel = formatEventListLabel(eventTitles);
+      const eventCount = targetSubEventIds.length;
+      const guestCount = targetCodeIds.length;
+
+      await requestDryRunRevokeConfirmation({
+        title: 'Confirm Bulk Revocation',
+        summary: `Revoke ${eventSummaryLabel} access (${eventCount} ${eventCount === 1 ? 'event' : 'events'}) for ${guestCount} selected ${guestCount === 1 ? 'guest' : 'guests'}?`,
+        guestCount,
+        eventCount,
+        invitationCodeIds: targetCodeIds,
+        subEventIds: targetSubEventIds,
+        unavailableScope: 'selected',
+        onBeforeOpen: resetAndCloseBulkSubEventModal,
+        execute: async () => {
+          await executeBatchSubEventAccess('revoke', targetCodeIds, targetSubEventIds);
+        },
+      });
+      return;
+    }
+
+    isSubmittingBulkSubEventRef.current = true;
+    setIsSubmittingBulkSubEvent(true);
+    try {
+      const succeeded = await executeBatchSubEventAccess(
+        bulkSubEventAction,
+        targetCodeIds,
+        targetSubEventIds
+      );
+      if (succeeded) {
+        resetAndCloseBulkSubEventModal();
+      }
+    } finally {
+      isSubmittingBulkSubEventRef.current = false;
+      setIsSubmittingBulkSubEvent(false);
     }
   };
 
@@ -901,6 +978,7 @@ export default function InvitationCodesDashboardPage() {
         throw new Error(errJson.error || 'Failed to update event permissions');
       }
       addToast('Sub-event permissions updated.', 'success');
+      void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
     } catch (e: unknown) {
       setAccessMatrix((prev) => ({ ...prev, [invitationCodeId]: previousAllowed }));
       addToast(
@@ -909,7 +987,7 @@ export default function InvitationCodesDashboardPage() {
       );
       fetchSubEventsAndMatrix();
     }
-  }, [addToast]);
+  }, [addToast, queryClient]);
 
   const handleSaveGuest = async (id: string, payload: Partial<InvitationCodeDTO>) => {
     try {
@@ -942,7 +1020,7 @@ export default function InvitationCodesDashboardPage() {
         addToast('Sub-event created successfully.', 'success');
       }
       fetchSubEventsAndMatrix();
-      void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       void fetchAll?.();
     } catch (e: unknown) {
       addToast(
@@ -973,7 +1051,7 @@ export default function InvitationCodesDashboardPage() {
       }
       addToast('Sub-event deleted successfully.', 'success');
       fetchSubEventsAndMatrix();
-      void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       void fetchAll?.();
     } catch (e: unknown) {
       addToast(
@@ -1338,7 +1416,7 @@ export default function InvitationCodesDashboardPage() {
         }
         await fetchAll?.();
       }
-      void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       const msg =
         status === 'clear'
           ? `Cleared RSVPs for ${count} guest(s).`
@@ -1416,7 +1494,7 @@ export default function InvitationCodesDashboardPage() {
     async (submission: InvitationCodeDTO, targetHousehold: InvitationCodeDTO) => {
       try {
         await mergeDuplicates(targetHousehold.id, [submission.id]);
-        void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
         void queryClient.invalidateQueries({ queryKey: ['admin-onboarding-milestones'] });
         fetchSubEventsAndMatrix();
         addToast(
@@ -1448,7 +1526,7 @@ export default function InvitationCodesDashboardPage() {
       for (const [primaryId, secondaryIds] of grouped.entries()) {
         await mergeDuplicates(primaryId, secondaryIds);
       }
-      void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ['admin-onboarding-milestones'] });
       fetchSubEventsAndMatrix();
       setIsAddressMatchReviewOpen(false);
@@ -1479,7 +1557,7 @@ export default function InvitationCodesDashboardPage() {
           );
           await update(item.id, { partyTags: remainingTags });
         }
-        void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
         void queryClient.invalidateQueries({ queryKey: ['admin-onboarding-milestones'] });
         addToast(`Promoted ${item.guestName} to invited household.`, 'success');
       } catch (e: unknown) {
@@ -2913,7 +2991,12 @@ export default function InvitationCodesDashboardPage() {
               <Button size="sm" variant="secondary" onClick={() => setBulkTagModalOpen(true)}>
                 Manage Tags
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => setBulkSubEventModalOpen(true)}>
+              <Button
+                ref={bulkSubEventTriggerRef}
+                size="sm"
+                variant="secondary"
+                onClick={() => setBulkSubEventModalOpen(true)}
+              >
                 Sub-Event Access
               </Button>
               <Button size="sm" variant="secondary" onClick={() => void handleBatchAttendance('attending')}>
@@ -3050,7 +3133,11 @@ export default function InvitationCodesDashboardPage() {
 
         <Dialog
           isOpen={bulkSubEventModalOpen}
-          onClose={() => setBulkSubEventModalOpen(false)}
+          onClose={() => {
+            if (!isBulkSubEventBusy) {
+              resetAndCloseBulkSubEventModal();
+            }
+          }}
           title={`Batch Sub-Event Access (${selectedIds.length} Guests Selected)`}
           className="max-w-md w-full"
         >
@@ -3069,7 +3156,8 @@ export default function InvitationCodesDashboardPage() {
                 id="batch-sub-event-action"
                 aria-label="Batch sub-event action"
                 value={bulkSubEventAction}
-                onChange={(e) => setBulkSubEventAction(e.target.value as any)}
+                disabled={isBulkSubEventBusy}
+                onChange={(e) => setBulkSubEventAction(e.target.value as 'grant' | 'revoke' | 'set')}
                 className="w-full px-3 py-2 border rounded-lg text-sm bg-gray-50 dark:bg-gray-900 border-gray-300 dark:border-gray-600"
               >
                 <option value="grant">Grant Access</option>
@@ -3101,6 +3189,7 @@ export default function InvitationCodesDashboardPage() {
                         <input
                           type="checkbox"
                           checked={isChecked}
+                          disabled={isBulkSubEventBusy}
                           onChange={(e) => {
                             if (e.target.checked) {
                               setBulkSelectedSubEventIds([...bulkSelectedSubEventIds, se.id]);
@@ -3124,20 +3213,30 @@ export default function InvitationCodesDashboardPage() {
               <Button
                 type="button"
                 variant="secondary"
-                onClick={() => setBulkSubEventModalOpen(false)}
+                disabled={isBulkSubEventBusy}
+                onClick={resetAndCloseBulkSubEventModal}
               >
                 Cancel
               </Button>
               <Button
                 type="submit"
                 variant="primary"
-                disabled={privateSubEvents.length === 0}
+                busy={isBulkSubEventBusy}
+                disabled={privateSubEvents.length === 0 || isBulkSubEventBusy}
               >
                 Apply Batch Access
               </Button>
             </div>
           </form>
         </Dialog>
+
+        <BulkRevokeConfirmDialog
+          pendingRevoke={pendingRevoke}
+          isConfirming={isConfirmingRevoke}
+          onCancel={cancelRevoke}
+          onConfirm={confirmRevoke}
+          returnFocusRef={bulkSubEventTriggerRef}
+        />
 
         <Dialog
           isOpen={isBatchDeleteModalOpen}
@@ -4008,7 +4107,7 @@ export default function InvitationCodesDashboardPage() {
             onSave={handleSaveGuest}
             onRsvpUpdated={() => {
               void fetchAll?.();
-              void queryClient.invalidateQueries({ queryKey: RSVP_SUMMARY_QUERY_KEY });
+              void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
             }}
           />
         )}

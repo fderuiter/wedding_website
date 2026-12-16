@@ -1594,7 +1594,7 @@ describe('InvitationCodesDashboardPage', () => {
       });
       expect(triggerBtn).toHaveFocus();
 
-      // Re-open, select event, and submit form
+      // Re-open, select event, and submit revoke -> dryRun preview -> Confirm Bulk Revocation alertdialog -> confirm
       fireEvent.click(triggerBtn);
       const reopened = screen.getByRole('dialog', { name: 'Batch Sub-Event Access (1 Guests Selected)' });
       fireEvent.change(within(reopened).getByLabelText('Batch sub-event action'), {
@@ -1603,7 +1603,35 @@ describe('InvitationCodesDashboardPage', () => {
       fireEvent.click(within(reopened).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
       fireEvent.click(within(reopened).getByRole('button', { name: 'Apply Batch Access' }));
 
+      const confirmDialog = await screen.findByRole('alertdialog', {
+        name: 'Confirm Bulk Revocation',
+      });
+      expect(
+        screen.queryByRole('dialog', { name: /Batch Sub-Event Access/i })
+      ).not.toBeInTheDocument();
+      expect(confirmDialog).toHaveAttribute('aria-modal', 'true');
+      expect(confirmDialog).toHaveAttribute('aria-describedby');
+      expect(confirmDialog).toHaveTextContent(/Rehearsal Dinner/i);
+      expect(confirmDialog).toHaveTextContent(/1 selected guest/i);
+
+      const confirmAxeResults = await axe(container);
+      expect(confirmAxeResults).toHaveNoViolations();
+
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm Revoke' }));
+
       await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          '/api/admin/sub-events/access/batch',
+          expect.objectContaining({
+            method: 'POST',
+            body: JSON.stringify({
+              invitationCodeIds: ['code-1'],
+              subEventIds: ['se-1'],
+              action: 'revoke',
+              dryRun: true,
+            }),
+          })
+        );
         expect(global.fetch).toHaveBeenCalledWith(
           '/api/admin/sub-events/access/batch',
           expect.objectContaining({
@@ -1615,8 +1643,250 @@ describe('InvitationCodesDashboardPage', () => {
             }),
           })
         );
+        expect(screen.queryByRole('alertdialog', { name: 'Confirm Bulk Revocation' })).not.toBeInTheDocument();
+      });
+    });
+
+    it('gates bulk revoke behind dryRun preview and alertdialog with in-flight locking, fallback notice, focus restore, modal reset, and RSVP summary invalidation', async () => {
+      let resolveDryRun: ((value: unknown) => void) | null = null;
+      let resolveConfirm: ((value: unknown) => void) | null = null;
+      let previewShouldFail = false;
+
+      global.fetch = jest.fn().mockImplementation((url: string, options?: RequestInit) => {
+        if (url === '/api/admin/sub-events/access') {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  subEvents: [
+                    { id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true },
+                    { id: 'se-2', title: 'Welcome Brunch', isPrivate: true },
+                  ],
+                  invitationCodes: [
+                    { id: 'code-1', allowedSubEventIds: ['se-1', 'se-2'] },
+                    { id: 'code-2', allowedSubEventIds: ['se-1', 'se-2'] },
+                  ],
+                },
+              }),
+          });
+        }
+        if (url === '/api/admin/sub-events/rsvp-summary') {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ success: true, data: { subEvents: [] } }),
+          });
+        }
+        if (url === '/api/admin/sub-events/access/batch' && options?.method === 'POST') {
+          const parsed = JSON.parse(String(options.body));
+          if (parsed.dryRun) {
+            if (previewShouldFail) {
+              return Promise.resolve({
+                ok: false,
+                status: 500,
+                json: () => Promise.resolve({ error: 'Preview failed' }),
+              });
+            }
+            return new Promise((resolve) => {
+              resolveDryRun = resolve;
+            });
+          }
+          if (parsed.action === 'revoke' && parsed.invitationCodeIds.length > 1) {
+            return new Promise((resolve) => {
+              resolveConfirm = resolve;
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ success: true, data: { count: 2 } }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }) as unknown as typeof fetch;
+
+      const queryClient = createTestQueryClient();
+      const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <ToastProvider>
+            <InvitationCodesDashboardPage />
+          </ToastProvider>
+        </QueryClientProvider>
+      );
+
+      await screen.findByRole('checkbox', {
+        name: 'Toggle access for Rehearsal Dinner on Alice Smith',
+      });
+
+      // Select two guests and open Batch Sub-Event Access modal
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Bob Jones' }));
+      const triggerBtn = screen.getByRole('button', { name: 'Sub-Event Access' });
+      triggerBtn.focus();
+      fireEvent.click(triggerBtn);
+
+      const modal = screen.getByRole('dialog', { name: 'Batch Sub-Event Access (2 Guests Selected)' });
+      fireEvent.change(within(modal).getByLabelText('Batch sub-event action'), {
+        target: { value: 'revoke' },
+      });
+      fireEvent.click(within(modal).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
+      fireEvent.click(within(modal).getByRole('checkbox', { name: /Welcome Brunch/i }));
+
+      // Submit revoke -> locks Apply Batch Access while dryRun is in flight
+      const applyBtn = within(modal).getByRole('button', { name: 'Apply Batch Access' });
+      fireEvent.click(applyBtn);
+
+      await waitFor(() => {
+        expect(applyBtn).toBeDisabled();
+        expect(applyBtn).toHaveAttribute('aria-busy', 'true');
+      });
+
+      // Clicking again while in-flight does not trigger a duplicate dryRun request
+      fireEvent.click(applyBtn);
+      const dryRunCallsWhilePending = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          url === '/api/admin/sub-events/access/batch' &&
+          opts?.method === 'POST' &&
+          JSON.parse(opts.body).dryRun === true
+      );
+      expect(dryRunCallsWhilePending).toHaveLength(1);
+
+      // Resolve dryRun with 2 submitted RSVPs
+      resolveDryRun!({
+        ok: true,
+        json: () => Promise.resolve({ success: true, data: { submittedRsvpCount: 2 } }),
+      });
+
+      const alertDialog = await screen.findByRole('alertdialog', {
+        name: 'Confirm Bulk Revocation',
+      });
+      expect(
+        screen.queryByRole('dialog', { name: /Batch Sub-Event Access/i })
+      ).not.toBeInTheDocument();
+      expect(alertDialog).toHaveTextContent(/Rehearsal Dinner and Welcome Brunch/i);
+      expect(alertDialog).toHaveTextContent(/2 events/i);
+      expect(alertDialog).toHaveTextContent(/2 selected guests/i);
+      expect(alertDialog).toHaveTextContent(/2 guests have submitted RSVPs for these events/i);
+
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Cancel via Escape -> aborts without destructive POST and restores focus to trigger
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(triggerBtn).toHaveFocus();
+
+      const destructiveCallsAfterCancel = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          url === '/api/admin/sub-events/access/batch' &&
+          opts?.method === 'POST' &&
+          !JSON.parse(opts.body).dryRun
+      );
+      expect(destructiveCallsAfterCancel).toHaveLength(0);
+
+      // Reopen modal -> verify action reset to 'grant' and checkboxes cleared
+      fireEvent.click(triggerBtn);
+      const reopenedModal = screen.getByRole('dialog', {
+        name: 'Batch Sub-Event Access (2 Guests Selected)',
+      });
+      expect(within(reopenedModal).getByLabelText('Batch sub-event action')).toHaveValue('grant');
+      expect(
+        within(reopenedModal).getByRole('checkbox', { name: /Rehearsal Dinner/i })
+      ).not.toBeChecked();
+
+      // Select revoke + event, then cancel modal -> verify reset on cancel
+      fireEvent.change(within(reopenedModal).getByLabelText('Batch sub-event action'), {
+        target: { value: 'revoke' },
+      });
+      fireEvent.click(within(reopenedModal).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
+      fireEvent.click(within(reopenedModal).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
         expect(screen.queryByRole('dialog', { name: /Batch Sub-Event Access/i })).not.toBeInTheDocument();
       });
+
+      // Reopen and verify reset again, then trigger failed dryRun preview -> fallback notice
+      fireEvent.click(triggerBtn);
+      const thirdModal = screen.getByRole('dialog', {
+        name: 'Batch Sub-Event Access (2 Guests Selected)',
+      });
+      expect(within(thirdModal).getByLabelText('Batch sub-event action')).toHaveValue('grant');
+      expect(
+        within(thirdModal).getByRole('checkbox', { name: /Rehearsal Dinner/i })
+      ).not.toBeChecked();
+
+      previewShouldFail = true;
+      fireEvent.change(within(thirdModal).getByLabelText('Batch sub-event action'), {
+        target: { value: 'revoke' },
+      });
+      fireEvent.click(within(thirdModal).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
+      fireEvent.click(within(thirdModal).getByRole('button', { name: 'Apply Batch Access' }));
+
+      const fallbackAlertDialog = await screen.findByRole('alertdialog', {
+        name: 'Confirm Bulk Revocation',
+      });
+      expect(fallbackAlertDialog).toHaveTextContent(
+        /Submitted RSVP count across selected guests is currently unavailable/i
+      );
+
+      // Confirm revoke -> locks both buttons, blocks Escape, executes mutation, invalidates RSVP summary
+      const confirmBtn = within(fallbackAlertDialog).getByRole('button', {
+        name: 'Confirm Revoke',
+      });
+      const cancelBtn = within(fallbackAlertDialog).getByRole('button', { name: 'Cancel' });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(cancelBtn).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Revoking...' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Revoking...' })).toHaveAttribute(
+          'aria-busy',
+          'true'
+        );
+      });
+
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.getByRole('alertdialog', { name: 'Confirm Bulk Revocation' })).toBeInTheDocument();
+
+      resolveConfirm!({
+        ok: true,
+        json: () => Promise.resolve({ success: true, data: { count: 2 } }),
+      });
+
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-rsvp-summary'] });
+
+      // Single-guest checkbox toggle submits directly without alertdialog and invalidates RSVP summary
+      invalidateSpy.mockClear();
+      const singleToggleCheckbox = screen.getByRole('checkbox', {
+        name: 'Toggle access for Rehearsal Dinner on Alice Smith',
+      });
+      fireEvent.click(singleToggleCheckbox);
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-rsvp-summary'] });
+      });
+
+      // Grant submits directly without alertdialog and invalidates RSVP summary
+      invalidateSpy.mockClear();
+      fireEvent.click(triggerBtn);
+      const grantModal = screen.getByRole('dialog', {
+        name: 'Batch Sub-Event Access (2 Guests Selected)',
+      });
+      fireEvent.click(within(grantModal).getByRole('checkbox', { name: /Welcome Brunch/i }));
+      fireEvent.click(within(grantModal).getByRole('button', { name: 'Apply Batch Access' }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: /Batch Sub-Event Access/i })).not.toBeInTheDocument();
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-rsvp-summary'] });
+      });
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     });
 
     it('Confirm Batch Deletion modal uses alertdialog role, traps focus, passes jest-axe, and dismisses via Escape or backdrop without deleting', async () => {
