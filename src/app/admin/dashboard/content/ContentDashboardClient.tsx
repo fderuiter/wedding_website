@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
@@ -25,6 +25,7 @@ import {
   fromDateTimeLocalValue,
   isValidIanaTimeZone,
 } from '@/utils/dateTime';
+import { formatDate } from '@/utils/intl';
 
 const STANDARD_CONTENT_TYPES = ['FAQ', 'Logistics', 'Schedule', 'Photo'] as const;
 type StandardContentType = (typeof STANDARD_CONTENT_TYPES)[number];
@@ -241,18 +242,40 @@ function toIsoTimestamp(localVal: string, timeZone?: string): string | undefined
   return fromDateTimeLocalValue(localVal, timeZone) ?? undefined;
 }
 
+const READABLE_TIMESTAMP_BASE_OPTIONS: Intl.DateTimeFormatOptions = {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+
+const readableTimestampOptionsCache = new Map<string, Intl.DateTimeFormatOptions>();
+
+function getReadableTimestampOptions(timeZone?: string): Intl.DateTimeFormatOptions {
+  if (!timeZone || !isValidIanaTimeZone(timeZone)) {
+    return READABLE_TIMESTAMP_BASE_OPTIONS;
+  }
+  let cached = readableTimestampOptionsCache.get(timeZone);
+  if (!cached) {
+    cached = { ...READABLE_TIMESTAMP_BASE_OPTIONS, timeZone };
+    readableTimestampOptionsCache.set(timeZone, cached);
+  }
+  return cached;
+}
+
 function formatReadableTimestamp(isoVal: unknown, timeZone?: string): string {
   if (typeof isoVal !== 'string' || !isoVal.trim()) return '';
   const parsed = new Date(isoVal);
   if (isNaN(parsed.getTime())) return isoVal;
-  return parsed.toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    ...(timeZone && isValidIanaTimeZone(timeZone) ? { timeZone } : {}),
-  });
+  return formatDate(parsed, getReadableTimestampOptions(timeZone), 'en-US');
+}
+
+function defaultTagsForType(type: string): string {
+  if (type === 'Schedule') return 'Schedule';
+  if (type === 'Photo') return 'Gallery';
+  if (type === 'FAQ') return 'Homepage, FAQ';
+  return 'Homepage';
 }
 
 function buildFormStateFromNode(
@@ -561,6 +584,202 @@ function summarizeNodePreview(
   };
 }
 
+interface ContentNodeCardProps {
+  node: ContentNodeDTO;
+  effectiveTimezone?: string;
+  isSelected: boolean;
+  faqIndex: number;
+  faqCount: number;
+  onToggleSelectId: (id: string) => void;
+  onMoveFaq: (nodeId: string, direction: 'up' | 'down') => void;
+  onToggleFaqVisibility: (node: ContentNodeDTO) => void;
+  onOpenEdit: (node: ContentNodeDTO) => void;
+  onDelete: (id: string, e: React.MouseEvent<HTMLButtonElement>) => void;
+}
+
+const ContentNodeCard = React.memo(function ContentNodeCard({
+  node,
+  effectiveTimezone,
+  isSelected,
+  faqIndex,
+  faqCount,
+  onToggleSelectId,
+  onMoveFaq,
+  onToggleFaqVisibility,
+  onOpenEdit,
+  onDelete,
+}: ContentNodeCardProps) {
+  const preview = useMemo(
+    () => summarizeNodePreview(node, effectiveTimezone),
+    [node, effectiveTimezone]
+  );
+  const isTemp = node.id.startsWith('temp-');
+  const isFaq = node.type === 'FAQ';
+  const faqVisible = isFaq ? isFaqNodeVisible(node) : true;
+
+  return (
+    <div className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow border border-primary flex flex-col sm:flex-row justify-between sm:items-center gap-4">
+      <div className="flex items-start gap-3 min-w-0">
+        <input
+          id={`select-content-${node.id}`}
+          type="checkbox"
+          checked={isSelected}
+          disabled={isTemp}
+          onChange={() => onToggleSelectId(node.id)}
+          aria-label={`Select ${preview.heading}`}
+          className="mt-1 h-4 w-4 shrink-0 rounded border-gray-300 text-primary focus:ring-primary"
+        />
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold uppercase tracking-wide px-2 py-0.5 rounded bg-primary/10 text-primary">
+              {node.type || 'Unnamed'}
+            </span>
+            <span className="text-xs text-gray-500 dark:text-gray-400">
+              ({node.tags.join(', ')})
+            </span>
+            {preview.badge && (
+              <span
+                className={`text-xs font-medium px-2 py-0.5 rounded-full ${
+                  preview.badge.tone === 'success'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
+                    : preview.badge.tone === 'warning'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
+                      : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
+                }`}
+              >
+                {preview.badge.label}
+              </span>
+            )}
+          </div>
+          <div className="font-bold text-lg text-gray-900 dark:text-gray-100 break-words">
+            {preview.heading}
+          </div>
+          <div className="text-sm text-gray-700 dark:text-gray-300 break-words">
+            {preview.details}
+          </div>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {isFaq && (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Move FAQ up: ${preview.heading}`}
+              disabled={isTemp || faqIndex <= 0}
+              onClick={() => onMoveFaq(node.id, 'up')}
+            >
+              ↑ Up
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={`Move FAQ down: ${preview.heading}`}
+              disabled={isTemp || faqIndex < 0 || faqIndex >= faqCount - 1}
+              onClick={() => onMoveFaq(node.id, 'down')}
+            >
+              ↓ Down
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={
+                faqVisible
+                  ? `Hide FAQ: ${preview.heading}`
+                  : `Show FAQ: ${preview.heading}`
+              }
+              disabled={isTemp}
+              onClick={() => onToggleFaqVisibility(node)}
+            >
+              {faqVisible ? 'Hide' : 'Show'}
+            </Button>
+          </>
+        )}
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-label={node.type ? `Edit content: ${node.type}` : 'Edit unnamed item'}
+          disabled={isTemp}
+          onClick={() => onOpenEdit(node)}
+        >
+          Edit
+        </Button>
+        <Button
+          variant="danger"
+          size="sm"
+          aria-label={node.type ? `Delete content: ${node.type}` : 'Delete unnamed item'}
+          disabled={isTemp}
+          onClick={(e) => onDelete(node.id, e)}
+        >
+          Delete
+        </Button>
+      </div>
+    </div>
+  );
+});
+
+interface ContentNodeListProps {
+  filteredNodes: ContentNodeDTO[];
+  resolvedActiveFilter: ContentFilterTab;
+  containerRef: React.RefObject<HTMLDivElement | null>;
+  effectiveTimezone?: string;
+  activeSelectedIdSet: Set<string>;
+  faqIndexById: Map<string, number>;
+  faqCount: number;
+  onToggleSelectId: (id: string) => void;
+  onMoveFaq: (nodeId: string, direction: 'up' | 'down') => void;
+  onToggleFaqVisibility: (node: ContentNodeDTO) => void;
+  onOpenEdit: (node: ContentNodeDTO) => void;
+  onDelete: (id: string, e: React.MouseEvent<HTMLButtonElement>) => void;
+}
+
+const ContentNodeList = React.memo(function ContentNodeList({
+  filteredNodes,
+  resolvedActiveFilter,
+  containerRef,
+  effectiveTimezone,
+  activeSelectedIdSet,
+  faqIndexById,
+  faqCount,
+  onToggleSelectId,
+  onMoveFaq,
+  onToggleFaqVisibility,
+  onOpenEdit,
+  onDelete,
+}: ContentNodeListProps) {
+  return (
+    <div
+      id="content-items-tabpanel"
+      role="tabpanel"
+      aria-labelledby={`content-filter-tab-${resolvedActiveFilter.toLowerCase()}`}
+      className="grid gap-4 pb-10"
+      ref={containerRef}
+    >
+      {filteredNodes.map((node) => (
+        <ContentNodeCard
+          key={node.id}
+          node={node}
+          effectiveTimezone={effectiveTimezone}
+          isSelected={activeSelectedIdSet.has(node.id)}
+          faqIndex={node.type === 'FAQ' ? (faqIndexById.get(node.id) ?? -1) : -1}
+          faqCount={faqCount}
+          onToggleSelectId={onToggleSelectId}
+          onMoveFaq={onMoveFaq}
+          onToggleFaqVisibility={onToggleFaqVisibility}
+          onOpenEdit={onOpenEdit}
+          onDelete={onDelete}
+        />
+      ))}
+      {filteredNodes.length === 0 && (
+        <p className="text-gray-500 dark:text-gray-400">No content items found.</p>
+      )}
+    </div>
+  );
+});
+
 interface ContentDashboardContentProps {
   nodes: ContentNodeDTO[];
   fetchAll: () => unknown;
@@ -635,44 +854,47 @@ function ContentDashboardContent({
     [effectiveNodes]
   );
 
-  const hasCustomNodes = useMemo(
-    () => effectiveNodes.some((n) => !isStandardContentType(n.type)),
-    [effectiveNodes]
-  );
+  const faqIndexById = useMemo(() => {
+    const indexMap = new Map<string, number>();
+    orderedFaqNodes.forEach((faq, index) => {
+      indexMap.set(faq.id, index);
+    });
+    return indexMap;
+  }, [orderedFaqNodes]);
 
   const filterTabs = useMemo(() => {
+    let faqCount = 0;
+    let logisticsCount = 0;
+    let scheduleCount = 0;
+    let photoCount = 0;
+    let customCount = 0;
+
+    for (const node of effectiveNodes) {
+      if (node.type === 'FAQ') {
+        faqCount += 1;
+      } else if (node.type === 'Logistics') {
+        logisticsCount += 1;
+      } else if (node.type === 'Schedule') {
+        scheduleCount += 1;
+      } else if (node.type === 'Photo') {
+        photoCount += 1;
+      } else if (!isStandardContentType(node.type)) {
+        customCount += 1;
+      }
+    }
+
     const base: { id: ContentFilterTab; label: string; count: number }[] = [
       { id: 'ALL', label: 'All', count: effectiveNodes.length },
-      {
-        id: 'FAQ',
-        label: 'FAQs',
-        count: effectiveNodes.filter((n) => n.type === 'FAQ').length,
-      },
-      {
-        id: 'Logistics',
-        label: 'Logistics',
-        count: effectiveNodes.filter((n) => n.type === 'Logistics').length,
-      },
-      {
-        id: 'Schedule',
-        label: 'Schedule',
-        count: effectiveNodes.filter((n) => n.type === 'Schedule').length,
-      },
-      {
-        id: 'Photo',
-        label: 'Photos',
-        count: effectiveNodes.filter((n) => n.type === 'Photo').length,
-      },
+      { id: 'FAQ', label: 'FAQs', count: faqCount },
+      { id: 'Logistics', label: 'Logistics', count: logisticsCount },
+      { id: 'Schedule', label: 'Schedule', count: scheduleCount },
+      { id: 'Photo', label: 'Photos', count: photoCount },
     ];
-    if (hasCustomNodes) {
-      base.push({
-        id: 'CUSTOM',
-        label: 'Custom',
-        count: effectiveNodes.filter((n) => !isStandardContentType(n.type)).length,
-      });
+    if (customCount > 0) {
+      base.push({ id: 'CUSTOM', label: 'Custom', count: customCount });
     }
     return base;
-  }, [effectiveNodes, hasCustomNodes]);
+  }, [effectiveNodes]);
 
   const resolvedActiveFilter = filterTabs.some((t) => t.id === activeFilter) ? activeFilter : 'ALL';
 
@@ -694,16 +916,16 @@ function ContentDashboardContent({
     () => selectedIds.filter((id) => existingIdSet.has(id)),
     [selectedIds, existingIdSet]
   );
-  const allFilteredSelected =
-    selectableFilteredIds.length > 0 &&
-    selectableFilteredIds.every((id) => activeSelectedIds.includes(id));
-
-  const defaultTagsForType = (type: string): string => {
-    if (type === 'Schedule') return 'Schedule';
-    if (type === 'Photo') return 'Gallery';
-    if (type === 'FAQ') return 'Homepage, FAQ';
-    return 'Homepage';
-  };
+  const activeSelectedIdSet = useMemo(
+    () => new Set(activeSelectedIds),
+    [activeSelectedIds]
+  );
+  const allFilteredSelected = useMemo(
+    () =>
+      selectableFilteredIds.length > 0 &&
+      selectableFilteredIds.every((id) => activeSelectedIdSet.has(id)),
+    [selectableFilteredIds, activeSelectedIdSet]
+  );
 
   const handleOpenCreate = () => {
     const initialType: StandardContentType =
@@ -721,16 +943,19 @@ function ContentDashboardContent({
     setIsEditing(true);
   };
 
-  const handleOpenEdit = (node: ContentNodeDTO) => {
-    const { form, extraData: preserved } = buildFormStateFromNode(node, effectiveTimezone);
-    setCurrentNode(node);
-    setFormState(form);
-    setExtraData(preserved);
-    setSelectedStarterId('');
-    setTagsInput(Array.isArray(node.tags) ? node.tags.join(', ') : '');
-    setFormError('');
-    setIsEditing(true);
-  };
+  const handleOpenEdit = useCallback(
+    (node: ContentNodeDTO) => {
+      const { form, extraData: preserved } = buildFormStateFromNode(node, effectiveTimezone);
+      setCurrentNode(node);
+      setFormState(form);
+      setExtraData(preserved);
+      setSelectedStarterId('');
+      setTagsInput(Array.isArray(node.tags) ? node.tags.join(', ') : '');
+      setFormError('');
+      setIsEditing(true);
+    },
+    [effectiveTimezone]
+  );
 
   const handleApplyStarterTemplate = (templateId: string) => {
     setSelectedStarterId(templateId);
@@ -843,79 +1068,85 @@ function ContentDashboardContent({
     }
   };
 
-  const handleToggleFaqVisibility = async (node: ContentNodeDTO) => {
-    const rawData =
-      node.data && typeof node.data === 'object' && !Array.isArray(node.data)
-        ? (node.data as Record<string, unknown>)
-        : {};
-    const nextVisible = !isFaqNodeVisible(node);
-    setVisibilityOverrides((prev) => ({ ...prev, [node.id]: nextVisible }));
-    try {
-      await update(node.id, {
-        type: node.type,
-        tags: node.tags,
-        data: {
-          ...rawData,
-          isVisible: nextVisible,
-        },
-      });
-    } catch {
-      setVisibilityOverrides((prev) => {
-        const next = { ...prev };
-        delete next[node.id];
-        return next;
-      });
-    }
-  };
-
-  const handleMoveFaq = async (nodeId: string, direction: 'up' | 'down') => {
-    const currentIndex = orderedFaqNodes.findIndex((n) => n.id === nodeId);
-    if (currentIndex === -1) return;
-    const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
-    if (targetIndex < 0 || targetIndex >= orderedFaqNodes.length) return;
-
-    const reorderedFaqs = [...orderedFaqNodes];
-    const [moved] = reorderedFaqs.splice(currentIndex, 1);
-    reorderedFaqs.splice(targetIndex, 0, moved);
-
-    const nextOverrides: Record<string, number> = {};
-    reorderedFaqs.forEach((faq, index) => {
-      nextOverrides[faq.id] = index;
-    });
-    setDisplayOrderOverrides((prev) => ({ ...prev, ...nextOverrides }));
-
-    const orderedFaqIds = reorderedFaqs.map((faq) => faq.id);
-    try {
-      if (typeof reorder === 'function') {
-        await reorder(orderedFaqIds);
-      } else {
-        await Promise.all(
-          reorderedFaqs.map((faq, index) => {
-            const rawData =
-              faq.data && typeof faq.data === 'object' && !Array.isArray(faq.data)
-                ? (faq.data as Record<string, unknown>)
-                : {};
-            return update(faq.id, {
-              type: faq.type,
-              tags: faq.tags,
-              data: {
-                ...rawData,
-                displayOrder: index,
-              },
-            });
-          })
-        );
+  const handleToggleFaqVisibility = useCallback(
+    async (node: ContentNodeDTO) => {
+      const rawData =
+        node.data && typeof node.data === 'object' && !Array.isArray(node.data)
+          ? (node.data as Record<string, unknown>)
+          : {};
+      const nextVisible = !isFaqNodeVisible(node);
+      setVisibilityOverrides((prev) => ({ ...prev, [node.id]: nextVisible }));
+      try {
+        await update(node.id, {
+          type: node.type,
+          tags: node.tags,
+          data: {
+            ...rawData,
+            isVisible: nextVisible,
+          },
+        });
+      } catch {
+        setVisibilityOverrides((prev) => {
+          const next = { ...prev };
+          delete next[node.id];
+          return next;
+        });
       }
-    } catch {
-      setDisplayOrderOverrides({});
-    }
-  };
+    },
+    [update]
+  );
 
-  const handleToggleSelectId = (id: string) => {
+  const handleMoveFaq = useCallback(
+    async (nodeId: string, direction: 'up' | 'down') => {
+      const currentIndex = faqIndexById.get(nodeId) ?? -1;
+      if (currentIndex === -1) return;
+      const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+      if (targetIndex < 0 || targetIndex >= orderedFaqNodes.length) return;
+
+      const reorderedFaqs = [...orderedFaqNodes];
+      const [moved] = reorderedFaqs.splice(currentIndex, 1);
+      reorderedFaqs.splice(targetIndex, 0, moved);
+
+      const nextOverrides: Record<string, number> = {};
+      reorderedFaqs.forEach((faq, index) => {
+        nextOverrides[faq.id] = index;
+      });
+      setDisplayOrderOverrides((prev) => ({ ...prev, ...nextOverrides }));
+
+      const orderedFaqIds = reorderedFaqs.map((faq) => faq.id);
+      try {
+        if (typeof reorder === 'function') {
+          await reorder(orderedFaqIds);
+        } else {
+          await Promise.all(
+            reorderedFaqs.map((faq, index) => {
+              const rawData =
+                faq.data && typeof faq.data === 'object' && !Array.isArray(faq.data)
+                  ? (faq.data as Record<string, unknown>)
+                  : {};
+              return update(faq.id, {
+                type: faq.type,
+                tags: faq.tags,
+                data: {
+                  ...rawData,
+                  displayOrder: index,
+                },
+              });
+            })
+          );
+        }
+      } catch {
+        setDisplayOrderOverrides({});
+      }
+    },
+    [faqIndexById, orderedFaqNodes, reorder, update]
+  );
+
+  const handleToggleSelectId = useCallback((id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-  };
+  }, []);
 
   const handleToggleSelectAllFiltered = () => {
     if (allFilteredSelected) {
@@ -968,18 +1199,21 @@ function ContentDashboardContent({
     }
   };
 
-  const handleDelete = async (id: string, e: React.MouseEvent<HTMLButtonElement>) => {
-    const card = e.currentTarget.closest('.bg-white');
-    if (!(await confirm('Are you sure you want to delete this content item?'))) return;
-    if (card) {
-      captureFocusTarget(card as HTMLElement);
-    }
-    try {
-      await remove(id);
-    } catch {
-      // Error handled by global MutationCache
-    }
-  };
+  const handleDelete = useCallback(
+    async (id: string, e: React.MouseEvent<HTMLButtonElement>) => {
+      const card = e.currentTarget.closest('.bg-white');
+      if (!(await confirm('Are you sure you want to delete this content item?'))) return;
+      if (card) {
+        captureFocusTarget(card as HTMLElement);
+      }
+      try {
+        await remove(id);
+      } catch {
+        // Error handled by global MutationCache
+      }
+    },
+    [confirm, captureFocusTarget, remove]
+  );
 
   const handleScrapePhoto = async () => {
     const sourceUrl = formState.photoUrl.trim();
@@ -1012,28 +1246,40 @@ function ContentDashboardContent({
     }
   };
 
-  const draftTags = parseCommaList(tagsInput);
-  const draftNode = {
-    id: currentNode.id || 'draft',
-    type: selectedType,
-    tags: draftTags.length > 0 ? draftTags : parseCommaList(defaultTagsForType(selectedType)),
-    data: buildTypedNodeData(
-      selectedType,
-      formState,
-      extraData,
-      !currentNode.id,
-      effectiveTimezone
-    ),
-    createdAt: currentNode.createdAt || new Date(),
-    updatedAt: currentNode.updatedAt || new Date(),
-  } as ContentNodeDTO;
+  const draftNode = useMemo(() => {
+    const draftTags = parseCommaList(tagsInput);
+    return {
+      id: currentNode.id || 'draft',
+      type: selectedType,
+      tags: draftTags.length > 0 ? draftTags : parseCommaList(defaultTagsForType(selectedType)),
+      data: buildTypedNodeData(
+        selectedType,
+        formState,
+        extraData,
+        !currentNode.id,
+        effectiveTimezone
+      ),
+      createdAt: currentNode.createdAt || new Date(),
+      updatedAt: currentNode.updatedAt || new Date(),
+    } as ContentNodeDTO;
+  }, [
+    currentNode.id,
+    currentNode.createdAt,
+    currentNode.updatedAt,
+    selectedType,
+    tagsInput,
+    formState,
+    extraData,
+    effectiveTimezone,
+  ]);
 
-  const currentNodesWithDraft = effectiveNodes.map((n) =>
-    n.id === currentNode.id ? draftNode : n
-  );
-  if (!currentNode.id && isEditing) {
-    currentNodesWithDraft.push(draftNode);
-  }
+  const currentNodesWithDraft = useMemo(() => {
+    const next = effectiveNodes.map((n) => (n.id === currentNode.id ? draftNode : n));
+    if (!currentNode.id && isEditing) {
+      next.push(draftNode);
+    }
+    return next;
+  }, [effectiveNodes, currentNode.id, draftNode, isEditing]);
 
   return (
     <AdminPreviewLayout
@@ -1698,130 +1944,20 @@ function ContentDashboardContent({
           )}
         </div>
 
-        <div
-          id="content-items-tabpanel"
-          role="tabpanel"
-          aria-labelledby={`content-filter-tab-${resolvedActiveFilter.toLowerCase()}`}
-          className="grid gap-4 pb-10"
-          ref={containerRef}
-        >
-          {filteredNodes.map((node) => {
-            const preview = summarizeNodePreview(node, effectiveTimezone);
-            const isTemp = node.id.startsWith('temp-');
-            const isSelected = activeSelectedIds.includes(node.id);
-            const isFaq = node.type === 'FAQ';
-            const faqIndex = isFaq ? orderedFaqNodes.findIndex((f) => f.id === node.id) : -1;
-            const faqVisible = isFaq ? isFaqNodeVisible(node) : true;
-            return (
-              <div
-                key={node.id}
-                className="bg-white dark:bg-gray-800 p-4 rounded-xl shadow border border-primary flex flex-col sm:flex-row justify-between sm:items-center gap-4"
-              >
-                <div className="flex items-start gap-3 min-w-0">
-                  <input
-                    id={`select-content-${node.id}`}
-                    type="checkbox"
-                    checked={isSelected}
-                    disabled={isTemp}
-                    onChange={() => handleToggleSelectId(node.id)}
-                    aria-label={`Select ${preview.heading}`}
-                    className="mt-1 h-4 w-4 shrink-0 rounded border-gray-300 text-primary focus:ring-primary"
-                  />
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold uppercase tracking-wide px-2 py-0.5 rounded bg-primary/10 text-primary">
-                        {node.type || 'Unnamed'}
-                      </span>
-                      <span className="text-xs text-gray-500 dark:text-gray-400">
-                        ({node.tags.join(', ')})
-                      </span>
-                      {preview.badge && (
-                        <span
-                          className={`text-xs font-medium px-2 py-0.5 rounded-full ${
-                            preview.badge.tone === 'success'
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200'
-                              : preview.badge.tone === 'warning'
-                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200'
-                                : 'bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-200'
-                          }`}
-                        >
-                          {preview.badge.label}
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-bold text-lg text-gray-900 dark:text-gray-100 break-words">
-                      {preview.heading}
-                    </div>
-                    <div className="text-sm text-gray-700 dark:text-gray-300 break-words">
-                      {preview.details}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {isFaq && (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={`Move FAQ up: ${preview.heading}`}
-                        disabled={isTemp || faqIndex <= 0}
-                        onClick={() => handleMoveFaq(node.id, 'up')}
-                      >
-                        ↑ Up
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={`Move FAQ down: ${preview.heading}`}
-                        disabled={isTemp || faqIndex < 0 || faqIndex >= orderedFaqNodes.length - 1}
-                        onClick={() => handleMoveFaq(node.id, 'down')}
-                      >
-                        ↓ Down
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        aria-label={
-                          faqVisible
-                            ? `Hide FAQ: ${preview.heading}`
-                            : `Show FAQ: ${preview.heading}`
-                        }
-                        disabled={isTemp}
-                        onClick={() => handleToggleFaqVisibility(node)}
-                      >
-                        {faqVisible ? 'Hide' : 'Show'}
-                      </Button>
-                    </>
-                  )}
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    aria-label={node.type ? `Edit content: ${node.type}` : 'Edit unnamed item'}
-                    disabled={isTemp}
-                    onClick={() => handleOpenEdit(node)}
-                  >
-                    Edit
-                  </Button>
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    aria-label={node.type ? `Delete content: ${node.type}` : 'Delete unnamed item'}
-                    disabled={isTemp}
-                    onClick={(e) => handleDelete(node.id, e)}
-                  >
-                    Delete
-                  </Button>
-                </div>
-              </div>
-            );
-          })}
-          {filteredNodes.length === 0 && (
-            <p className="text-gray-500 dark:text-gray-400">No content items found.</p>
-          )}
-        </div>
+        <ContentNodeList
+          filteredNodes={filteredNodes}
+          resolvedActiveFilter={resolvedActiveFilter}
+          containerRef={containerRef}
+          effectiveTimezone={effectiveTimezone}
+          activeSelectedIdSet={activeSelectedIdSet}
+          faqIndexById={faqIndexById}
+          faqCount={orderedFaqNodes.length}
+          onToggleSelectId={handleToggleSelectId}
+          onMoveFaq={handleMoveFaq}
+          onToggleFaqVisibility={handleToggleFaqVisibility}
+          onOpenEdit={handleOpenEdit}
+          onDelete={handleDelete}
+        />
       </div>
     </AdminPreviewLayout>
   );
