@@ -1232,6 +1232,49 @@ function stripJsonComments(raw: string): string {
   return result;
 }
 
+function checkDevcontainerDockerfile(
+  dockerfilePath: string,
+  rootDir: string,
+  violations: Violation[],
+  pinnedOccurrences: Map<string, PinnedImageOccurrence[]>
+): void {
+  const relPath = path.relative(rootDir, dockerfilePath).replace(/\\/g, '/');
+  const content = fs.readFileSync(dockerfilePath, 'utf8');
+  const instructions = parseDockerfileInstructions(content);
+  const stageAliases = new Set<string>();
+
+  for (const instr of instructions) {
+    const fromMatch = instr.text.match(/^FROM\s+(.*)$/i);
+    if (!fromMatch) {
+      continue;
+    }
+    const rest = fromMatch[1].trim();
+    const parsedFrom = rest.match(/^(?:--\S+\s+)*(\S+)(?:\s+AS\s+([a-zA-Z0-9._-]+))?\s*$/i);
+    if (!parsedFrom) {
+      continue;
+    }
+
+    const imageSpec = parsedFrom[1];
+    const stageAlias = parsedFrom[2];
+    const lowerImage = imageSpec.toLowerCase();
+
+    if (lowerImage !== 'scratch' && !stageAliases.has(lowerImage) && !imageSpec.includes('${{')) {
+      validateExternalImageRef(
+        imageSpec,
+        relPath,
+        instr.startLine,
+        instr.firstLineContent,
+        violations,
+        pinnedOccurrences
+      );
+    }
+
+    if (stageAlias) {
+      stageAliases.add(stageAlias.toLowerCase());
+    }
+  }
+}
+
 function checkDevcontainerFiles(
   rootDir: string,
   violations: Violation[],
@@ -1240,6 +1283,11 @@ function checkDevcontainerFiles(
   const devcontainerDir = path.join(rootDir, '.devcontainer');
   if (!fs.existsSync(devcontainerDir)) {
     return;
+  }
+
+  const defaultDockerfilePath = path.join(devcontainerDir, 'Dockerfile');
+  if (fs.existsSync(defaultDockerfilePath)) {
+    checkDevcontainerDockerfile(defaultDockerfilePath, rootDir, violations, pinnedOccurrences);
   }
 
   const checkedComposePaths = new Set<string>();

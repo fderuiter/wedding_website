@@ -37,6 +37,7 @@ lerna-debug.log*
 # Local Environment Variables
 .env*.local
 .env
+.devcontainer/.admin-password
 
 # Prisma
 # Ignore generic SQLite database files (in case of accidental local creation)
