@@ -1,6 +1,16 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
+import {
+  memo,
+  Profiler,
+  type ProfilerOnRenderCallback,
+  useState,
+  useEffect,
+  useCallback,
+  useMemo,
+  useRef,
+  useId,
+} from 'react';
 import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
@@ -260,7 +270,1517 @@ function formatThankYouNotesError(err: unknown): string {
   return 'An error occurred while loading thank-you notes.';
 }
 
-export default function ThankYouNotesPage() {
+function normalizeThankYouStatus(status: string | undefined): 'Unsent' | 'Sent' | 'Not Needed' {
+  if (status === 'Sent' || status === 'Not Needed') {
+    return status;
+  }
+  return 'Unsent';
+}
+
+function getStatusBadge(status: string) {
+  const st = (status || 'Unsent').trim();
+  if (st === 'Sent') {
+    return (
+      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300 border border-green-300 dark:border-green-700">
+        Sent
+      </span>
+    );
+  }
+  if (st === 'Not Needed') {
+    return (
+      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 border border-blue-300 dark:border-blue-700">
+        Not Needed
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+      Unsent
+    </span>
+  );
+}
+
+function getInitialComposerBody(item: ThankYouContributorItem): string {
+  return (
+    item.thankYouNote?.trim() ||
+    substituteThankYouTemplateTokens(THANK_YOU_TEMPLATES[0].template, {
+      guestName: item.name || item.invitationCode?.guestName,
+      giftName: item.registryItem?.name || 'wedding gift',
+      amount: item.amount,
+    })
+  );
+}
+
+interface OfflineGiftFormProps {
+  registryItemOptions: RegistryItemOption[];
+  invitedHouseholdOptions: InvitationHouseholdOption[];
+  onClose: () => void;
+  onCreated: () => Promise<void>;
+}
+
+const OfflineGiftForm = memo(function OfflineGiftForm({
+  registryItemOptions,
+  invitedHouseholdOptions,
+  onClose,
+  onCreated,
+}: OfflineGiftFormProps) {
+  const { addToast } = useToast();
+
+  const [offlineName, setOfflineName] = useState('');
+  const [offlineEmail, setOfflineEmail] = useState('');
+  const [offlineAmount, setOfflineAmount] = useState('');
+  const [offlineRegistryItemId, setOfflineRegistryItemId] = useState('');
+  const [offlineInvitationCodeId, setOfflineInvitationCodeId] = useState('');
+  const [offlineStatus, setOfflineStatus] = useState<'Unsent' | 'Sent' | 'Not Needed'>('Unsent');
+  const [offlineMessage, setOfflineMessage] = useState('');
+  const [offlineNote, setOfflineNote] = useState('');
+  const [offlineAddressLine1, setOfflineAddressLine1] = useState('');
+  const [offlineAddressLine2, setOfflineAddressLine2] = useState('');
+  const [offlineCity, setOfflineCity] = useState('');
+  const [offlineState, setOfflineState] = useState('');
+  const [offlineZipCode, setOfflineZipCode] = useState('');
+  const [offlineCountry, setOfflineCountry] = useState('');
+  const [isCreatingOffline, setIsCreatingOffline] = useState(false);
+
+  const registryOptionElements = useMemo(
+    () =>
+      registryItemOptions.map((regItem) => (
+        <option key={regItem.id} value={regItem.id}>
+          {regItem.name}
+          {regItem.category ? ` (${regItem.category})` : ''}
+        </option>
+      )),
+    [registryItemOptions]
+  );
+
+  const householdOptionElements = useMemo(
+    () =>
+      invitedHouseholdOptions.map((inv) => (
+        <option key={inv.id} value={inv.id}>
+          {inv.householdName || inv.guestName} ({inv.code})
+          {inv.addressLine1
+            ? ` — ${inv.addressLine1}${inv.city ? `, ${inv.city}` : ''}`
+            : ' — No address'}
+        </option>
+      )),
+    [invitedHouseholdOptions]
+  );
+
+  const handleCreateOfflineGift = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const trimmedName = offlineName.trim();
+    const parsedAmount = Number(offlineAmount);
+
+    if (!trimmedName) {
+      addToast('Contributor name is required.', 'error');
+      return;
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      addToast('Gift value must be a positive number.', 'error');
+      return;
+    }
+
+    setIsCreatingOffline(true);
+    try {
+      const res = await fetch(withBasePath('/api/admin/thank-you-notes'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmedName,
+          email: offlineEmail.trim() || null,
+          amount: parsedAmount,
+          registryItemId: offlineRegistryItemId || null,
+          invitationCodeId: offlineInvitationCodeId || null,
+          thankYouStatus: offlineStatus,
+          message: offlineMessage.trim() || null,
+          thankYouNote: offlineNote.trim() || null,
+          addressLine1: offlineAddressLine1.trim() || null,
+          addressLine2: offlineAddressLine2.trim() || null,
+          city: offlineCity.trim() || null,
+          state: offlineState.trim() || null,
+          zipCode: offlineZipCode.trim() || null,
+          country: offlineCountry.trim() || null,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to record offline gift.');
+      }
+
+      addToast('Offline gift recorded successfully.', 'success');
+      await onCreated();
+    } catch (err: unknown) {
+      addToast(
+        err instanceof Error && err.message ? err.message : 'Failed to record offline gift.',
+        'error'
+      );
+    } finally {
+      setIsCreatingOffline(false);
+    }
+  };
+
+  return (
+    <section
+      aria-labelledby="offline-gift-heading"
+      className="bg-white dark:bg-gray-800 rounded-xl shadow p-6 border border-primary/40 dark:border-gray-700 space-y-4"
+    >
+      <div>
+        <h2 id="offline-gift-heading" className="text-lg font-bold text-gray-900 dark:text-white">
+          Record Offline Gift
+        </h2>
+        <p className="text-xs text-gray-500 dark:text-gray-400">
+          Log cash, check, or off-registry physical gifts and optionally link them to a household mailing address.
+        </p>
+      </div>
+      <form onSubmit={handleCreateOfflineGift} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <FormGroup>
+          <Label htmlFor="offline-gift-name">Contributor Name</Label>
+          <Input
+            id="offline-gift-name"
+            type="text"
+            value={offlineName}
+            onChange={(e) => setOfflineName(e.target.value)}
+            placeholder="e.g., Aunt Clara & Uncle Bob"
+            required
+          />
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="offline-gift-amount">Gift Value ($)</Label>
+          <Input
+            id="offline-gift-amount"
+            type="number"
+            step="0.01"
+            min="0.01"
+            value={offlineAmount}
+            onChange={(e) => setOfflineAmount(e.target.value)}
+            placeholder="e.g., 100.00"
+            required
+          />
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="offline-gift-email">Contributor Email (Optional)</Label>
+          <Input
+            id="offline-gift-email"
+            type="email"
+            value={offlineEmail}
+            onChange={(e) => setOfflineEmail(e.target.value)}
+            placeholder="clara@example.com"
+          />
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="offline-gift-item">Registry Item (Optional)</Label>
+          <select
+            id="offline-gift-item"
+            value={offlineRegistryItemId}
+            onChange={(e) => setOfflineRegistryItemId(e.target.value)}
+            className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
+          >
+            <option value="">Off-Registry / Cash or Check Gift</option>
+            {registryOptionElements}
+          </select>
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="offline-gift-household">Household Mailing Address (Optional)</Label>
+          <select
+            id="offline-gift-household"
+            value={offlineInvitationCodeId}
+            onChange={(e) => setOfflineInvitationCodeId(e.target.value)}
+            className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
+          >
+            <option value="">No linked household — enter return address below</option>
+            {householdOptionElements}
+          </select>
+        </FormGroup>
+        <FormGroup>
+          <Label htmlFor="offline-gift-status">Thank-You Status</Label>
+          <select
+            id="offline-gift-status"
+            value={offlineStatus}
+            onChange={(e) => setOfflineStatus(normalizeThankYouStatus(e.target.value))}
+            className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
+          >
+            <option value="Unsent">Unsent</option>
+            <option value="Sent">Sent</option>
+            <option value="Not Needed">Not Needed</option>
+          </select>
+        </FormGroup>
+        <div className="md:col-span-2 bg-gray-50/80 dark:bg-gray-900/40 rounded-xl p-4 border border-gray-200 dark:border-gray-700 space-y-3">
+          <h3 className="text-xs font-semibold text-gray-800 dark:text-gray-200 uppercase tracking-wider">
+            Guest Physical Address for Label Printing
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
+            <FormGroup className="md:col-span-4">
+              <Label htmlFor="offline-gift-address-line1">Address Line 1</Label>
+              <Input
+                id="offline-gift-address-line1"
+                type="text"
+                value={offlineAddressLine1}
+                onChange={(e) => setOfflineAddressLine1(e.target.value)}
+                placeholder="418 Maple Avenue"
+              />
+            </FormGroup>
+            <FormGroup className="md:col-span-2">
+              <Label htmlFor="offline-gift-address-line2">Address Line 2</Label>
+              <Input
+                id="offline-gift-address-line2"
+                type="text"
+                value={offlineAddressLine2}
+                onChange={(e) => setOfflineAddressLine2(e.target.value)}
+                placeholder="Apt 3B"
+              />
+            </FormGroup>
+            <FormGroup className="md:col-span-2">
+              <Label htmlFor="offline-gift-city">City</Label>
+              <Input
+                id="offline-gift-city"
+                type="text"
+                value={offlineCity}
+                onChange={(e) => setOfflineCity(e.target.value)}
+                placeholder="Burlington"
+              />
+            </FormGroup>
+            <FormGroup className="md:col-span-2">
+              <Label htmlFor="offline-gift-state">State</Label>
+              <Input
+                id="offline-gift-state"
+                type="text"
+                value={offlineState}
+                onChange={(e) => setOfflineState(e.target.value)}
+                placeholder="VT"
+              />
+            </FormGroup>
+            <FormGroup className="md:col-span-1">
+              <Label htmlFor="offline-gift-zip">ZIP Code</Label>
+              <Input
+                id="offline-gift-zip"
+                type="text"
+                value={offlineZipCode}
+                onChange={(e) => setOfflineZipCode(e.target.value)}
+                placeholder="05401"
+              />
+            </FormGroup>
+            <FormGroup className="md:col-span-1">
+              <Label htmlFor="offline-gift-country">Country</Label>
+              <Input
+                id="offline-gift-country"
+                type="text"
+                value={offlineCountry}
+                onChange={(e) => setOfflineCountry(e.target.value)}
+                placeholder="USA"
+              />
+            </FormGroup>
+          </div>
+        </div>
+        <FormGroup className="md:col-span-2">
+          <Label htmlFor="offline-gift-message">Gift Description / Card Message (Optional)</Label>
+          <Textarea
+            id="offline-gift-message"
+            rows={2}
+            value={offlineMessage}
+            onChange={(e) => setOfflineMessage(e.target.value)}
+            placeholder="e.g., Crystal vase brought to reception"
+          />
+        </FormGroup>
+        <FormGroup className="md:col-span-2">
+          <Label htmlFor="offline-gift-note">Thank-You Note Draft (Optional)</Label>
+          <Textarea
+            id="offline-gift-note"
+            rows={2}
+            value={offlineNote}
+            onChange={(e) => setOfflineNote(e.target.value)}
+            placeholder="Draft a thank-you note..."
+          />
+        </FormGroup>
+        <div className="md:col-span-2 flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={isCreatingOffline}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={isCreatingOffline}>
+            {isCreatingOffline ? 'Saving...' : 'Save Offline Gift'}
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+});
+
+interface ThankYouEmailComposerFormProps {
+  composerItem: ThankYouContributorItem;
+  onClose: () => void;
+  onSent: () => Promise<void>;
+}
+
+function ThankYouEmailComposerForm({
+  composerItem,
+  onClose,
+  onSent,
+}: ThankYouEmailComposerFormProps) {
+  const { addToast } = useToast();
+
+  const [composerTemplateId, setComposerTemplateId] = useState<string>('');
+  const [composerRecipientEmail, setComposerRecipientEmail] = useState<string>(
+    () => composerItem.email || composerItem.invitationCode?.email || ''
+  );
+  const [composerSubject, setComposerSubject] = useState<string>(
+    'Thank you for your generous gift!'
+  );
+  const [composerBody, setComposerBody] = useState<string>(() =>
+    getInitialComposerBody(composerItem)
+  );
+  const [composerPreview, setComposerPreview] = useState<{
+    subject: string;
+    textBody: string;
+    htmlBody: string;
+    to: string | null;
+    testRecipient: string | null;
+  } | null>(null);
+  const [composerSubmittingMode, setComposerSubmittingMode] = useState<
+    'preview' | 'test' | 'send' | null
+  >(null);
+
+  const handleComposerTemplateChange = (templateId: string) => {
+    setComposerTemplateId(templateId);
+    if (!templateId) return;
+    const tmpl = THANK_YOU_TEMPLATES.find((t) => t.id === templateId);
+    if (!tmpl) return;
+    const populated = substituteThankYouTemplateTokens(tmpl.template, {
+      guestName: composerItem.name || composerItem.invitationCode?.guestName,
+      giftName: composerItem.registryItem?.name || 'wedding gift',
+      amount: composerItem.amount,
+    });
+    setComposerBody(populated);
+    setComposerPreview(null);
+  };
+
+  const handleComposerAction = async (mode: 'preview' | 'test' | 'send') => {
+    if (!composerBody.trim()) {
+      addToast('Please enter a thank-you message body.', 'error');
+      return;
+    }
+
+    setComposerSubmittingMode(mode);
+    try {
+      const res = await fetch(
+        `/api/admin/thank-you-notes/${encodeURIComponent(composerItem.id)}/send-email`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            mode,
+            subject: composerSubject.trim() || undefined,
+            body: composerBody,
+            recipientEmail: composerRecipientEmail.trim() || undefined,
+          }),
+        }
+      );
+
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMessage =
+          (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
+          `Failed to ${mode} thank-you email.`;
+        throw new Error(errMessage);
+      }
+      const data = json?.data ?? json;
+
+      if (mode === 'preview') {
+        setComposerPreview({
+          subject: data.subject || composerSubject,
+          textBody: data.textBody || composerBody,
+          htmlBody: data.htmlBody || '',
+          to: data.to || null,
+          testRecipient: data.testRecipient || null,
+        });
+      } else if (mode === 'test') {
+        setComposerPreview({
+          subject: data.subject || composerSubject,
+          textBody: data.textBody || composerBody,
+          htmlBody: data.htmlBody || '',
+          to: data.to || null,
+          testRecipient: data.testRecipient || null,
+        });
+        addToast(`Sent test thank-you email to ${data.to || 'couple inbox'}.`, 'success');
+      } else {
+        addToast(`Thank-you email sent to ${data.to || composerItem.name}.`, 'success');
+        onClose();
+        await onSent();
+      }
+    } catch (err: unknown) {
+      addToast(
+        err instanceof Error && err.message ? err.message : 'Failed to process thank-you email.',
+        'error'
+      );
+    } finally {
+      setComposerSubmittingMode(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <div>
+          <label
+            htmlFor="thank-you-composer-template"
+            className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
+          >
+            Starter Template
+          </label>
+          <select
+            id="thank-you-composer-template"
+            value={composerTemplateId}
+            onChange={(e) => handleComposerTemplateChange(e.target.value)}
+            className="w-full text-sm p-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+          >
+            <option value="">Keep current draft...</option>
+            {THANK_YOU_TEMPLATES.map((tmpl) => (
+              <option key={tmpl.id} value={tmpl.id}>
+                {tmpl.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label
+            htmlFor="thank-you-composer-recipient"
+            className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
+          >
+            Recipient Email
+          </label>
+          <input
+            id="thank-you-composer-recipient"
+            type="email"
+            value={composerRecipientEmail}
+            onChange={(e) => setComposerRecipientEmail(e.target.value)}
+            placeholder="guest@example.com"
+            className="w-full text-sm p-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+          />
+        </div>
+      </div>
+
+      <div>
+        <label
+          htmlFor="thank-you-composer-subject"
+          className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
+        >
+          Email Subject
+        </label>
+        <input
+          id="thank-you-composer-subject"
+          type="text"
+          value={composerSubject}
+          onChange={(e) => {
+            setComposerSubject(e.target.value);
+            setComposerPreview(null);
+          }}
+          placeholder="Thank you so much for your generous gift!"
+          className="w-full text-sm p-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+        />
+      </div>
+
+      <div>
+        <label
+          htmlFor="thank-you-composer-body"
+          className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
+        >
+          Message Body
+        </label>
+        <textarea
+          id="thank-you-composer-body"
+          rows={5}
+          value={composerBody}
+          onChange={(e) => {
+            setComposerBody(e.target.value);
+            setComposerPreview(null);
+          }}
+          placeholder="Write a personal thank-you message..."
+          className="w-full text-sm p-2.5 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+        />
+        <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
+          Supports placeholders: <code>{'{{guestName}}'}</code>, <code>{'{{giftName}}'}</code>,{' '}
+          <code>{'{{amount}}'}</code>
+        </p>
+      </div>
+
+      {composerPreview && (
+        <div
+          data-testid="thank-you-email-preview"
+          className="rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/70 p-3 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap justify-between gap-2 border-b border-gray-200 dark:border-gray-700 pb-1.5">
+            <div>
+              <span className="font-semibold text-gray-700 dark:text-gray-200">Subject:</span>{' '}
+              <span className="text-gray-900 dark:text-white">{composerPreview.subject}</span>
+            </div>
+            {composerPreview.to && (
+              <div>
+                <span className="font-semibold text-gray-700 dark:text-gray-200">To:</span>{' '}
+                <span className="text-gray-800 dark:text-gray-200">{composerPreview.to}</span>
+              </div>
+            )}
+          </div>
+          <div className="whitespace-pre-wrap text-sm text-gray-800 dark:text-gray-100">
+            {composerPreview.textBody}
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
+        <div className="flex flex-wrap gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            disabled={composerSubmittingMode !== null}
+            onClick={() => void handleComposerAction('preview')}
+          >
+            {composerSubmittingMode === 'preview' ? 'Previewing...' : 'Preview Email'}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={composerSubmittingMode !== null}
+            onClick={() => void handleComposerAction('test')}
+          >
+            {composerSubmittingMode === 'test' ? 'Sending Test...' : 'Send Test Email'}
+          </Button>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={composerSubmittingMode !== null}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="primary"
+            disabled={composerSubmittingMode !== null}
+            onClick={() => void handleComposerAction('send')}
+          >
+            {composerSubmittingMode === 'send' ? 'Sending...' : 'Send Thank-You Email'}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ThankYouEmailComposerModalProps {
+  composerItem: ThankYouContributorItem | null;
+  onClose: () => void;
+  onSent: () => Promise<void>;
+}
+
+const ThankYouEmailComposerModal = memo(function ThankYouEmailComposerModal({
+  composerItem,
+  onClose,
+  onSent,
+}: ThankYouEmailComposerModalProps) {
+  return (
+    <Dialog
+      isOpen={Boolean(composerItem)}
+      onClose={onClose}
+      title={
+        composerItem
+          ? `Compose Thank-You Email — ${composerItem.name}`
+          : 'Compose Thank-You Email'
+      }
+      description="Select a starter template, customize the subject and message, preview the formatted email, or send a test copy before emailing the contributor."
+      className="max-w-2xl"
+    >
+      {composerItem && (
+        <ThankYouEmailComposerForm
+          key={composerItem.id}
+          composerItem={composerItem}
+          onClose={onClose}
+          onSent={onSent}
+        />
+      )}
+    </Dialog>
+  );
+});
+
+interface ThankYouContributorRowProps {
+  item: ThankYouContributorItem;
+  isSelected: boolean;
+  isPendingAction: boolean;
+  onToggleSelect: (id: string) => void;
+  onStartEditing: (item: ThankYouContributorItem) => void;
+  onOpenEmailComposer: (item: ThankYouContributorItem) => void;
+  onLifecycleAction: (
+    item: ThankYouContributorItem,
+    action: 'confirm' | 'remind' | 'void'
+  ) => Promise<void>;
+  onProfilerRender?: ProfilerOnRenderCallback;
+}
+
+const ThankYouContributorRow = memo(function ThankYouContributorRow({
+  item,
+  isSelected,
+  isPendingAction,
+  onToggleSelect,
+  onStartEditing,
+  onOpenEmailComposer,
+  onLifecycleAction,
+  onProfilerRender,
+}: ThankYouContributorRowProps) {
+  const resolvedAddress = useMemo(() => resolveDisplayAddress(item), [item]);
+  const normalizedLifecycleStatus = (item.status || 'CONFIRMED').toUpperCase();
+
+  const rowContent = (
+    <TableRow className={isSelected ? 'bg-primary/5 dark:bg-primary/10' : undefined}>
+      <TableCell className="text-center">
+        <input
+          type="checkbox"
+          aria-label={`Select contributor ${item.name}`}
+          checked={isSelected}
+          onChange={() => onToggleSelect(item.id)}
+          className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
+        />
+      </TableCell>
+
+      <TableCell className="font-semibold text-gray-900 dark:text-white align-top">
+        <div>{item.name}</div>
+        {(item.email || item.invitationCode?.email) && (
+          <div className="text-xs text-muted-text font-normal">
+            {item.email || item.invitationCode?.email}
+          </div>
+        )}
+        {(item.invitationCode?.guestName || item.invitationCode?.householdName) && (
+          <div
+            data-testid={`linked-household-${item.id}`}
+            className="mt-1 inline-flex items-center gap-1 rounded bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800"
+          >
+            Household: {item.invitationCode.guestName || item.invitationCode.householdName}
+            {item.invitationCode.code ? ` (${item.invitationCode.code})` : ''}
+          </div>
+        )}
+        {resolvedAddress.summary ? (
+          <div
+            data-testid={`resolved-address-${item.id}`}
+            className="text-[11px] text-gray-600 dark:text-gray-300 font-normal truncate max-w-xs mt-1"
+            title={resolvedAddress.summary}
+          >
+            📍 {resolvedAddress.summary}
+          </div>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 font-normal">
+            <span className="text-[11px] text-gray-500 dark:text-gray-400 italic">
+              No address on file
+            </span>
+            <button
+              type="button"
+              onClick={() => onStartEditing(item)}
+              aria-label={`Link Address for ${item.name}`}
+              className="text-[11px] font-medium text-primary underline hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-primary rounded"
+            >
+              Link Address
+            </button>
+          </div>
+        )}
+      </TableCell>
+
+      <TableCell>
+        <div className="font-medium text-gray-800 dark:text-gray-200">
+          {item.registryItem?.name || 'General Registry'}
+        </div>
+        {item.registryItem?.category && (
+          <div className="text-xs text-muted-text">{item.registryItem.category}</div>
+        )}
+        {(item.retailerOrderNumber || item.carrier || item.trackingNumber) && (
+          <div
+            data-testid={`order-tracking-summary-${item.id}`}
+            className="mt-1.5 space-y-0.5 rounded border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 px-2 py-1 text-[11px] text-sky-900 dark:text-sky-200"
+          >
+            {item.retailerOrderNumber && (
+              <div>
+                <span className="font-semibold">Order #:</span>{' '}
+                <span className="font-mono">{item.retailerOrderNumber}</span>
+              </div>
+            )}
+            {(item.carrier || item.trackingNumber) && (
+              <div>
+                <span className="font-semibold">Tracking:</span>{' '}
+                <span>{[item.carrier, item.trackingNumber].filter(Boolean).join(' • ')}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </TableCell>
+
+      <TableCell>
+        <div
+          className={`font-semibold ${
+            normalizedLifecycleStatus === 'CANCELLED' || normalizedLifecycleStatus === 'REFUNDED'
+              ? 'line-through text-gray-500 dark:text-gray-400'
+              : ''
+          }`}
+        >
+          {formatCurrency(item.amount)}
+        </div>
+        <div className="text-xs text-muted-text">{formatDate(item.date)}</div>
+        <div className="mt-1">
+          <ContributorLifecycleBadge
+            status={item.status}
+            amount={item.amount}
+            refundedAmount={item.refundedAmount}
+            contributorId={item.id}
+          />
+        </div>
+        {(item.stripeChargeId || item.stripePaymentIntentId) && (
+          <div
+            className="mt-0.5 text-[10px] font-mono text-status-success-text font-medium truncate max-w-[120px]"
+            title={`Stripe Ref: ${item.stripeChargeId || item.stripePaymentIntentId}`}
+          >
+            Ref: {item.stripeChargeId || item.stripePaymentIntentId}
+          </div>
+        )}
+      </TableCell>
+
+      <TableCell>{getStatusBadge(item.thankYouStatus)}</TableCell>
+
+      <TableCell className="text-xs text-gray-600 dark:text-gray-300">
+        <div className="space-y-0.5">
+          <div>
+            {item.thankYouSentAt ? (
+              formatDate(item.thankYouSentAt)
+            ) : (
+              <span className="text-gray-500 dark:text-gray-400">—</span>
+            )}
+          </div>
+          {item.thankYouEmailSentAt && (
+            <div className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+              Emailed {formatDate(item.thankYouEmailSentAt)}
+            </div>
+          )}
+        </div>
+      </TableCell>
+
+      <TableCell className="max-w-xs">
+        <div className="text-xs text-gray-700 dark:text-gray-300 space-y-1 max-w-xs">
+          {item.message && (
+            <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 p-1.5 rounded border border-amber-200 dark:border-amber-800">
+              <span className="font-semibold block text-[10px] uppercase text-status-warning-text">
+                Guest Message:
+              </span>
+              <p className="italic whitespace-pre-wrap">{item.message}</p>
+            </div>
+          )}
+          <div className="truncate">
+            {item.thankYouNote ? (
+              <span title={item.thankYouNote}>{item.thankYouNote}</span>
+            ) : (
+              <span className="text-muted-text italic">No note added</span>
+            )}
+          </div>
+        </div>
+      </TableCell>
+
+      <TableCell className="text-right space-x-2">
+        <div className="inline-flex flex-wrap justify-end gap-1.5">
+          {normalizedLifecycleStatus === 'RESERVED' && (
+            <>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={isPendingAction}
+                onClick={() => void onLifecycleAction(item, 'confirm')}
+                aria-label={`Confirm contribution from ${item.name}`}
+              >
+                Confirm
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={isPendingAction}
+                onClick={() => void onLifecycleAction(item, 'remind')}
+                aria-label={`Send polite reminder to ${item.name}`}
+              >
+                Polite Reminder
+              </Button>
+            </>
+          )}
+          {normalizedLifecycleStatus !== 'CANCELLED' &&
+            normalizedLifecycleStatus !== 'REFUNDED' && (
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={isPendingAction}
+              onClick={() => void onLifecycleAction(item, 'void')}
+              aria-label={`Void contribution from ${item.name}`}
+            >
+              Void
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => onOpenEmailComposer(item)}
+            srContext={`for ${item.name}`}
+          >
+            Send Email
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => onStartEditing(item)}
+            aria-label={`Edit thank-you note for ${item.name}`}
+          >
+            Edit
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+
+  return onProfilerRender ? (
+    <Profiler id={`thank-you-row-${item.id}`} onRender={onProfilerRender}>
+      {rowContent}
+    </Profiler>
+  ) : (
+    rowContent
+  );
+});
+
+interface ThankYouRowEditorProps {
+  item: ThankYouContributorItem;
+  isSelected: boolean;
+  invitedHouseholdOptions: InvitationHouseholdOption[];
+  onToggleSelect: (id: string) => void;
+  onCancel: () => void;
+  onSaved: () => Promise<void>;
+  onProfilerRender?: ProfilerOnRenderCallback;
+}
+
+const ThankYouRowEditor = memo(function ThankYouRowEditor({
+  item,
+  isSelected,
+  invitedHouseholdOptions,
+  onToggleSelect,
+  onCancel,
+  onSaved,
+  onProfilerRender,
+}: ThankYouRowEditorProps) {
+  const { addToast, confirm } = useToast();
+
+  const [editStatus, setEditStatus] = useState<'Unsent' | 'Sent' | 'Not Needed'>(() =>
+    normalizeThankYouStatus(item.thankYouStatus)
+  );
+  const [editNote, setEditNote] = useState<string>(() => item.thankYouNote || '');
+  const [editSentAt, setEditSentAt] = useState<string>(() =>
+    item.thankYouSentAt ? new Date(item.thankYouSentAt).toISOString().split('T')[0] : ''
+  );
+  const [editAddressLine1, setEditAddressLine1] = useState<string>(() => item.addressLine1 || '');
+  const [editAddressLine2, setEditAddressLine2] = useState<string>(() => item.addressLine2 || '');
+  const [editCity, setEditCity] = useState<string>(() => item.city || '');
+  const [editState, setEditState] = useState<string>(() => item.state || '');
+  const [editZipCode, setEditZipCode] = useState<string>(() => item.zipCode || '');
+  const [editCountry, setEditCountry] = useState<string>(() => item.country || '');
+  const [editInvitationCodeId, setEditInvitationCodeId] = useState<string | null>(
+    () => item.invitationCodeId ?? item.invitationCode?.id ?? null
+  );
+  const [editLinkedHouseholdLabel, setEditLinkedHouseholdLabel] = useState<string>(() =>
+    item.invitationCode?.guestName || item.invitationCode?.householdName
+      ? `${item.invitationCode.householdName || item.invitationCode.guestName}${item.invitationCode.code ? ` (${item.invitationCode.code})` : ''}`
+      : ''
+  );
+  const [syncAddressToGuest, setSyncAddressToGuest] = useState<boolean>(false);
+  const [householdSearchQuery, setHouseholdSearchQuery] = useState<string>('');
+  const [householdResults, setHouseholdResults] = useState<InvitationHouseholdOption[]>([]);
+  const [isSearchingHouseholds, setIsSearchingHouseholds] = useState<boolean>(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<string>('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  const householdSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const householdSearchAbortRef = useRef<AbortController | null>(null);
+  const householdSearchRequestIdRef = useRef<number>(0);
+
+  const resolvedAddress = useMemo(() => resolveDisplayAddress(item), [item]);
+  const normalizedLifecycleStatus = (item.status || 'CONFIRMED').toUpperCase();
+
+  const invitedHouseholdOptionIdSet = useMemo(
+    () => new Set(invitedHouseholdOptions.map((opt) => opt.id)),
+    [invitedHouseholdOptions]
+  );
+
+  const invitedHouseholdSelectOptions = useMemo(
+    () =>
+      invitedHouseholdOptions.map((inv) => (
+        <option key={inv.id} value={inv.id}>
+          {inv.householdName || inv.guestName} ({inv.code})
+          {inv.addressLine1
+            ? ` — ${inv.addressLine1}${inv.city ? `, ${inv.city}` : ''}`
+            : ' — No address'}
+        </option>
+      )),
+    [invitedHouseholdOptions]
+  );
+
+  const abortHouseholdSearch = useCallback(() => {
+    if (householdSearchTimerRef.current !== null) {
+      clearTimeout(householdSearchTimerRef.current);
+      householdSearchTimerRef.current = null;
+    }
+    if (householdSearchAbortRef.current) {
+      householdSearchAbortRef.current.abort();
+      householdSearchAbortRef.current = null;
+    }
+    householdSearchRequestIdRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      abortHouseholdSearch();
+    };
+  }, [abortHouseholdSearch]);
+
+  const handleHouseholdSearch = (query: string) => {
+    setHouseholdSearchQuery(query);
+    abortHouseholdSearch();
+
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setHouseholdResults([]);
+      setIsSearchingHouseholds(false);
+      return;
+    }
+
+    const requestId = householdSearchRequestIdRef.current;
+    setIsSearchingHouseholds(true);
+
+    householdSearchTimerRef.current = setTimeout(() => {
+      householdSearchTimerRef.current = null;
+      if (requestId !== householdSearchRequestIdRef.current) {
+        return;
+      }
+
+      const controller = new AbortController();
+      householdSearchAbortRef.current = controller;
+
+      const params = new URLSearchParams({ search: trimmed, limit: '8' });
+      void fetch(withBasePath(`/api/admin/invitation-codes/catalog?${params.toString()}`), {
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          if (!res.ok) {
+            throw new Error('Failed to search guest households.');
+          }
+          const json = await res.json();
+          if (controller.signal.aborted || requestId !== householdSearchRequestIdRef.current) {
+            return;
+          }
+          const payload = json?.data ?? json;
+          setHouseholdResults(Array.isArray(payload?.items) ? payload.items : []);
+        })
+        .catch((err: unknown) => {
+          if (
+            controller.signal.aborted ||
+            isAbortError(err) ||
+            requestId !== householdSearchRequestIdRef.current
+          ) {
+            return;
+          }
+          setHouseholdResults([]);
+        })
+        .finally(() => {
+          if (householdSearchAbortRef.current === controller) {
+            householdSearchAbortRef.current = null;
+          }
+          if (!controller.signal.aborted && requestId === householdSearchRequestIdRef.current) {
+            setIsSearchingHouseholds(false);
+          }
+        });
+    }, SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleSelectHousehold = (household: InvitationHouseholdOption) => {
+    abortHouseholdSearch();
+    setIsSearchingHouseholds(false);
+    setEditInvitationCodeId(household.id);
+    setEditLinkedHouseholdLabel(
+      `${household.guestName}${household.code ? ` (${household.code})` : ''}`
+    );
+    setHouseholdSearchQuery('');
+    setHouseholdResults([]);
+    if (
+      !editAddressLine1.trim() &&
+      !editCity.trim() &&
+      !editState.trim() &&
+      !editZipCode.trim() &&
+      household.addressLine1
+    ) {
+      setEditAddressLine1(household.addressLine1 || '');
+      setEditAddressLine2(household.addressLine2 || '');
+      setEditCity(household.city || '');
+      setEditState(household.state || '');
+      setEditZipCode(household.zipCode || '');
+      setEditCountry(household.country || '');
+    }
+  };
+
+  const handleUnlinkHousehold = () => {
+    setEditInvitationCodeId(null);
+    setEditLinkedHouseholdLabel('');
+    setSyncAddressToGuest(false);
+  };
+
+  const handleTemplateSelect = async (templateId: string) => {
+    if (!templateId) {
+      setSelectedTemplate('');
+      return;
+    }
+
+    const templateObj = THANK_YOU_TEMPLATES.find((t) => t.id === templateId);
+    if (!templateObj) return;
+
+    if (editNote.trim().length > 0) {
+      const isConfirmed = await confirm(
+        'Replacing the note with a template will overwrite your existing text. Are you sure you want to proceed?'
+      );
+
+      if (!isConfirmed) {
+        setSelectedTemplate('');
+        return;
+      }
+    }
+
+    setSelectedTemplate(templateId);
+    const populated = substituteThankYouTemplateTokens(templateObj.template, {
+      guestName: item.name || item.invitationCode?.guestName,
+      giftName: item.registryItem?.name,
+      amount: item.amount,
+    });
+    setEditNote(populated);
+  };
+
+  const saveIndividualEdit = async () => {
+    setIsSaving(true);
+    try {
+      const payload: Record<string, unknown> = {
+        thankYouStatus: editStatus,
+        thankYouNote: editNote.trim() || null,
+        thankYouSentAt: editSentAt ? new Date(editSentAt).toISOString() : null,
+        invitationCodeId: editInvitationCodeId || null,
+        addressLine1: editAddressLine1.trim() || null,
+        addressLine2: editAddressLine2.trim() || null,
+        city: editCity.trim() || null,
+        state: editState.trim() || null,
+        zipCode: editZipCode.trim() || null,
+        country: editCountry.trim() || null,
+        ...(syncAddressToGuest && editInvitationCodeId ? { syncAddressToGuest: true } : {}),
+      };
+
+      const res = await fetch(withBasePath(`/api/admin/thank-you-notes/${item.id}`), {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || 'Failed to update thank-you note.');
+      }
+
+      addToast('Thank-you note record updated successfully.', 'success');
+      abortHouseholdSearch();
+      setIsSearchingHouseholds(false);
+      await onSaved();
+    } catch (err: unknown) {
+      addToast(
+        err instanceof Error && err.message ? err.message : 'Failed to update record.',
+        'error'
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const rowContent = (
+    <TableRow className={isSelected ? 'bg-primary/5 dark:bg-primary/10' : undefined}>
+      <TableCell className="text-center">
+        <input
+          type="checkbox"
+          aria-label={`Select contributor ${item.name}`}
+          checked={isSelected}
+          onChange={() => onToggleSelect(item.id)}
+          className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
+        />
+      </TableCell>
+
+      <TableCell className="font-semibold text-gray-900 dark:text-white align-top">
+        <div>{item.name}</div>
+        {(item.email || item.invitationCode?.email) && (
+          <div className="text-xs text-muted-text font-normal">
+            {item.email || item.invitationCode?.email}
+          </div>
+        )}
+        {(item.invitationCode?.guestName || item.invitationCode?.householdName) && (
+          <div
+            data-testid={`linked-household-${item.id}`}
+            className="mt-1 inline-flex items-center gap-1 rounded bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800"
+          >
+            Household: {item.invitationCode.guestName || item.invitationCode.householdName}
+            {item.invitationCode.code ? ` (${item.invitationCode.code})` : ''}
+          </div>
+        )}
+        {resolvedAddress.summary ? (
+          <div
+            data-testid={`resolved-address-${item.id}`}
+            className="text-[11px] text-gray-600 dark:text-gray-300 font-normal truncate max-w-xs mt-1"
+            title={resolvedAddress.summary}
+          >
+            📍 {resolvedAddress.summary}
+          </div>
+        ) : (
+          <div className="mt-1 flex flex-wrap items-center gap-1.5 font-normal">
+            <span className="text-[11px] text-gray-500 dark:text-gray-400 italic">
+              No address on file
+            </span>
+          </div>
+        )}
+
+        <div className="mt-3 space-y-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 p-2.5 font-normal text-xs">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor={`edit-household-${item.id}`}
+                className="font-semibold text-gray-800 dark:text-gray-200"
+              >
+                Guest Household Link
+              </label>
+              {editInvitationCodeId && (
+                <button
+                  type="button"
+                  onClick={handleUnlinkHousehold}
+                  aria-label={`Unlink household for ${item.name}`}
+                  className="text-[11px] font-semibold text-red-700 dark:text-red-400 hover:underline"
+                >
+                  Unlink
+                </button>
+              )}
+            </div>
+            <select
+              id={`edit-household-${item.id}`}
+              aria-label={`Household address for ${item.name}`}
+              value={editInvitationCodeId || ''}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                if (!nextId) {
+                  handleUnlinkHousehold();
+                  return;
+                }
+                const matched = invitedHouseholdOptions.find((opt) => opt.id === nextId);
+                if (matched) {
+                  handleSelectHousehold(matched);
+                } else {
+                  setEditInvitationCodeId(nextId);
+                }
+              }}
+              className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+            >
+              <option value="">No linked household</option>
+              {item.invitationCode?.id &&
+                !invitedHouseholdOptionIdSet.has(item.invitationCode.id) && (
+                <option value={item.invitationCode.id}>
+                  {item.invitationCode.householdName ||
+                    item.invitationCode.guestName ||
+                    item.invitationCode.code}
+                </option>
+              )}
+              {editInvitationCodeId &&
+                editInvitationCodeId !== item.invitationCode?.id &&
+                !invitedHouseholdOptionIdSet.has(editInvitationCodeId) && (
+                <option value={editInvitationCodeId}>
+                  {editLinkedHouseholdLabel || editInvitationCodeId}
+                </option>
+              )}
+              {invitedHouseholdSelectOptions}
+            </select>
+            {editInvitationCodeId ? (
+              <div className="text-[11px] text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800">
+                Linked: {editLinkedHouseholdLabel || editInvitationCodeId}
+              </div>
+            ) : (
+              <div className="text-[11px] text-gray-600 dark:text-gray-400">
+                Not linked to a guest household
+              </div>
+            )}
+            <input
+              type="text"
+              aria-label={`Search guest household for ${item.name}`}
+              value={householdSearchQuery}
+              onChange={(e) => handleHouseholdSearch(e.target.value)}
+              placeholder="Search guest name, code, or email..."
+              className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+            />
+            {isSearchingHouseholds && (
+              <div className="text-[11px] text-gray-600 dark:text-gray-400">
+                Searching households...
+              </div>
+            )}
+            {householdResults.length > 0 && (
+              <ul
+                aria-label={`Household search results for ${item.name}`}
+                className="max-h-36 overflow-y-auto divide-y divide-gray-200 dark:divide-gray-700 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
+              >
+                {householdResults.map((option) => (
+                  <li key={option.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectHousehold(option)}
+                      className="w-full text-left px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 text-xs text-gray-800 dark:text-gray-100"
+                    >
+                      <span className="font-semibold">{option.guestName}</span>{' '}
+                      <span className="text-gray-600 dark:text-gray-400">({option.code})</span>
+                      {option.addressLine1 && (
+                        <span className="block text-[10px] text-gray-600 dark:text-gray-400 truncate">
+                          {option.addressLine1}
+                          {option.city ? `, ${option.city}` : ''}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <div className="space-y-1.5 pt-1 border-t border-gray-200 dark:border-gray-700">
+            <span className="font-semibold text-gray-800 dark:text-gray-200 block">
+              Contributor Return Address
+            </span>
+            <input
+              type="text"
+              aria-label={`Address Line 1 for ${item.name}`}
+              value={editAddressLine1}
+              onChange={(e) => setEditAddressLine1(e.target.value)}
+              placeholder="Street address"
+              className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+            />
+            <input
+              type="text"
+              aria-label={`Address Line 2 for ${item.name}`}
+              value={editAddressLine2}
+              onChange={(e) => setEditAddressLine2(e.target.value)}
+              placeholder="Apt, suite, unit (optional)"
+              className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+            />
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                aria-label={`City for ${item.name}`}
+                value={editCity}
+                onChange={(e) => setEditCity(e.target.value)}
+                placeholder="City"
+                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+              />
+              <input
+                type="text"
+                aria-label={`State for ${item.name}`}
+                value={editState}
+                onChange={(e) => setEditState(e.target.value)}
+                placeholder="State / Province"
+                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <input
+                type="text"
+                aria-label={`Zip Code for ${item.name}`}
+                value={editZipCode}
+                onChange={(e) => setEditZipCode(e.target.value)}
+                placeholder="ZIP / Postal"
+                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+              />
+              <input
+                type="text"
+                aria-label={`Country for ${item.name}`}
+                value={editCountry}
+                onChange={(e) => setEditCountry(e.target.value)}
+                placeholder="Country"
+                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+              />
+            </div>
+            {editInvitationCodeId && (
+              <label className="inline-flex items-center gap-1.5 pt-1 text-[11px] text-gray-700 dark:text-gray-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncAddressToGuest}
+                  onChange={(e) => setSyncAddressToGuest(e.target.checked)}
+                  className="rounded border-gray-300 text-primary focus:ring-primary h-3.5 w-3.5"
+                />
+                Sync address to linked guest household
+              </label>
+            )}
+          </div>
+        </div>
+      </TableCell>
+
+      <TableCell>
+        <div className="font-medium text-gray-800 dark:text-gray-200">
+          {item.registryItem?.name || 'General Registry'}
+        </div>
+        {item.registryItem?.category && (
+          <div className="text-xs text-muted-text">{item.registryItem.category}</div>
+        )}
+        {(item.retailerOrderNumber || item.carrier || item.trackingNumber) && (
+          <div
+            data-testid={`order-tracking-summary-${item.id}`}
+            className="mt-1.5 space-y-0.5 rounded border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 px-2 py-1 text-[11px] text-sky-900 dark:text-sky-200"
+          >
+            {item.retailerOrderNumber && (
+              <div>
+                <span className="font-semibold">Order #:</span>{' '}
+                <span className="font-mono">{item.retailerOrderNumber}</span>
+              </div>
+            )}
+            {(item.carrier || item.trackingNumber) && (
+              <div>
+                <span className="font-semibold">Tracking:</span>{' '}
+                <span>{[item.carrier, item.trackingNumber].filter(Boolean).join(' • ')}</span>
+              </div>
+            )}
+          </div>
+        )}
+      </TableCell>
+
+      <TableCell>
+        <div
+          className={`font-semibold ${
+            normalizedLifecycleStatus === 'CANCELLED' || normalizedLifecycleStatus === 'REFUNDED'
+              ? 'line-through text-gray-500 dark:text-gray-400'
+              : ''
+          }`}
+        >
+          {formatCurrency(item.amount)}
+        </div>
+        <div className="text-xs text-muted-text">{formatDate(item.date)}</div>
+        <div className="mt-1">
+          <ContributorLifecycleBadge
+            status={item.status}
+            amount={item.amount}
+            refundedAmount={item.refundedAmount}
+            contributorId={item.id}
+          />
+        </div>
+        {(item.stripeChargeId || item.stripePaymentIntentId) && (
+          <div
+            className="mt-0.5 text-[10px] font-mono text-status-success-text font-medium truncate max-w-[120px]"
+            title={`Stripe Ref: ${item.stripeChargeId || item.stripePaymentIntentId}`}
+          >
+            Ref: {item.stripeChargeId || item.stripePaymentIntentId}
+          </div>
+        )}
+      </TableCell>
+
+      <TableCell>
+        <select
+          aria-label={`Thank-you status for ${item.name}`}
+          value={editStatus}
+          onChange={(e) => setEditStatus(normalizeThankYouStatus(e.target.value))}
+          className="text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+        >
+          <option value="Unsent">Unsent</option>
+          <option value="Sent">Sent</option>
+          <option value="Not Needed">Not Needed</option>
+        </select>
+      </TableCell>
+
+      <TableCell className="text-xs text-gray-600 dark:text-gray-300">
+        <input
+          type="date"
+          aria-label={`Sent date for ${item.name}`}
+          value={editSentAt}
+          onChange={(e) => setEditSentAt(e.target.value)}
+          className="text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
+        />
+      </TableCell>
+
+      <TableCell className="max-w-xs">
+        <div className="space-y-1">
+          {item.message && (
+            <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 p-1.5 rounded border border-amber-200 dark:border-amber-800">
+              <span className="font-semibold block text-[10px] uppercase text-status-warning-text">
+                Guest Message:
+              </span>
+              <p className="italic">{item.message}</p>
+            </div>
+          )}
+          <select
+            aria-label={`Select thank-you note template for ${item.name}`}
+            value={selectedTemplate}
+            onChange={(e) => void handleTemplateSelect(e.target.value)}
+            className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary"
+          >
+            <option value="">Choose a starter template...</option>
+            {THANK_YOU_TEMPLATES.map((tmpl) => (
+              <option key={tmpl.id} value={tmpl.id}>
+                {tmpl.name}
+              </option>
+            ))}
+          </select>
+          <textarea
+            aria-label={`Thank-you note message for ${item.name}`}
+            rows={2}
+            value={editNote}
+            onChange={(e) => setEditNote(e.target.value)}
+            placeholder="Add custom thank-you note draft..."
+            className="w-full text-xs p-2 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary"
+          />
+        </div>
+      </TableCell>
+
+      <TableCell className="text-right space-x-2">
+        <div className="flex justify-end gap-1">
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={isSaving}
+            onClick={() => void saveIndividualEdit()}
+          >
+            Save
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={isSaving}
+            onClick={() => {
+              abortHouseholdSearch();
+              onCancel();
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+
+  return onProfilerRender ? (
+    <Profiler id={`thank-you-row-${item.id}`} onRender={onProfilerRender}>
+      {rowContent}
+    </Profiler>
+  ) : (
+    rowContent
+  );
+});
+
+interface ThankYouNotesClientProps {
+  onProfilerRender?: ProfilerOnRenderCallback;
+}
+
+export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesClientProps = {}) {
   const router = useRouter();
   const { addToast, confirm } = useToast();
 
@@ -285,65 +1805,12 @@ export default function ThankYouNotesPage() {
   });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
-  // Editing single item state
+  // Active row editing, lifecycle action, and modal state
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editStatus, setEditStatus] = useState<'Unsent' | 'Sent' | 'Not Needed'>('Unsent');
-  const [editNote, setEditNote] = useState<string>('');
-  const [editSentAt, setEditSentAt] = useState<string>('');
-  const [editAddressLine1, setEditAddressLine1] = useState<string>('');
-  const [editAddressLine2, setEditAddressLine2] = useState<string>('');
-  const [editCity, setEditCity] = useState<string>('');
-  const [editState, setEditState] = useState<string>('');
-  const [editZipCode, setEditZipCode] = useState<string>('');
-  const [editCountry, setEditCountry] = useState<string>('');
-  const [editInvitationCodeId, setEditInvitationCodeId] = useState<string | null>(null);
-  const [editLinkedHouseholdLabel, setEditLinkedHouseholdLabel] = useState<string>('');
-  const [syncAddressToGuest, setSyncAddressToGuest] = useState<boolean>(false);
-  const [householdSearchQuery, setHouseholdSearchQuery] = useState<string>('');
-  const [householdResults, setHouseholdResults] = useState<InvitationHouseholdOption[]>([]);
-  const [isSearchingHouseholds, setIsSearchingHouseholds] = useState<boolean>(false);
-  const householdSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const householdSearchAbortRef = useRef<AbortController | null>(null);
-  const householdSearchRequestIdRef = useRef<number>(0);
-  const [selectedTemplate, setSelectedTemplate] = useState<string>('');
-  const [isSaving, setIsSaving] = useState(false);
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const [skipUnaddressedLabels, setSkipUnaddressedLabels] = useState<boolean>(true);
-
-  // Email composer modal state
   const [composerItem, setComposerItem] = useState<ThankYouContributorItem | null>(null);
-  const [composerTemplateId, setComposerTemplateId] = useState<string>('');
-  const [composerRecipientEmail, setComposerRecipientEmail] = useState<string>('');
-  const [composerSubject, setComposerSubject] = useState<string>('');
-  const [composerBody, setComposerBody] = useState<string>('');
-  const [composerPreview, setComposerPreview] = useState<{
-    subject: string;
-    textBody: string;
-    htmlBody: string;
-    to: string | null;
-    testRecipient: string | null;
-  } | null>(null);
-  const [composerSubmittingMode, setComposerSubmittingMode] = useState<
-    'preview' | 'test' | 'send' | null
-  >(null);
-
-  // Offline gift creation & lookup options state
   const [isOfflineFormOpen, setIsOfflineFormOpen] = useState(false);
-  const [offlineName, setOfflineName] = useState('');
-  const [offlineEmail, setOfflineEmail] = useState('');
-  const [offlineAmount, setOfflineAmount] = useState('');
-  const [offlineRegistryItemId, setOfflineRegistryItemId] = useState('');
-  const [offlineInvitationCodeId, setOfflineInvitationCodeId] = useState('');
-  const [offlineStatus, setOfflineStatus] = useState<'Unsent' | 'Sent' | 'Not Needed'>('Unsent');
-  const [offlineMessage, setOfflineMessage] = useState('');
-  const [offlineNote, setOfflineNote] = useState('');
-  const [offlineAddressLine1, setOfflineAddressLine1] = useState('');
-  const [offlineAddressLine2, setOfflineAddressLine2] = useState('');
-  const [offlineCity, setOfflineCity] = useState('');
-  const [offlineState, setOfflineState] = useState('');
-  const [offlineZipCode, setOfflineZipCode] = useState('');
-  const [offlineCountry, setOfflineCountry] = useState('');
-  const [isCreatingOffline, setIsCreatingOffline] = useState(false);
 
   const [invitationOptions, setInvitationOptions] = useState<InvitationHouseholdOption[]>([]);
   const [registryItemOptions, setRegistryItemOptions] = useState<RegistryItemOption[]>([]);
@@ -633,10 +2100,12 @@ export default function ThankYouNotesPage() {
   ]);
 
   // Bulk selection logic
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const isAllSelected = useMemo(() => {
     if (items.length === 0) return false;
-    return items.every((item) => selectedIds.includes(item.id));
-  }, [items, selectedIds]);
+    return items.every((item) => selectedIdSet.has(item.id));
+  }, [items, selectedIdSet]);
 
   const toggleSelectAll = () => {
     if (isAllSelected) {
@@ -646,11 +2115,11 @@ export default function ThankYouNotesPage() {
     }
   };
 
-  const toggleSelectItem = (id: string) => {
+  const toggleSelectItem = useCallback((id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
-  };
+  }, []);
 
   const handleBatchStatusUpdate = async (newStatus: 'Unsent' | 'Sent' | 'Not Needed') => {
     if (selectedIds.length === 0) {
@@ -686,256 +2155,39 @@ export default function ThankYouNotesPage() {
     }
   };
 
-  const abortHouseholdSearch = useCallback(() => {
-    if (householdSearchTimerRef.current !== null) {
-      clearTimeout(householdSearchTimerRef.current);
-      householdSearchTimerRef.current = null;
-    }
-    if (householdSearchAbortRef.current) {
-      householdSearchAbortRef.current.abort();
-      householdSearchAbortRef.current = null;
-    }
-    householdSearchRequestIdRef.current += 1;
-  }, []);
-
   useEffect(() => {
     return () => {
-      abortHouseholdSearch();
       if (invitationCatalogAbortRef.current) {
         invitationCatalogAbortRef.current.abort();
         invitationCatalogAbortRef.current = null;
       }
     };
-  }, [abortHouseholdSearch]);
+  }, []);
 
-  const startEditing = (item: ThankYouContributorItem) => {
-    abortHouseholdSearch();
-    setIsSearchingHouseholds(false);
-    void loadInvitationCatalog();
-    setEditingId(item.id);
-    setSelectedTemplate('');
-    setEditStatus((item.thankYouStatus as any) || 'Unsent');
-    setEditNote(item.thankYouNote || '');
-    setEditSentAt(
-      item.thankYouSentAt ? new Date(item.thankYouSentAt).toISOString().split('T')[0] : ''
-    );
-    setEditAddressLine1(item.addressLine1 || '');
-    setEditAddressLine2(item.addressLine2 || '');
-    setEditCity(item.city || '');
-    setEditState(item.state || '');
-    setEditZipCode(item.zipCode || '');
-    setEditCountry(item.country || '');
-    const currentInviteId = item.invitationCodeId ?? item.invitationCode?.id ?? null;
-    setEditInvitationCodeId(currentInviteId);
-    setEditLinkedHouseholdLabel(
-      item.invitationCode?.guestName || item.invitationCode?.householdName
-        ? `${item.invitationCode.householdName || item.invitationCode.guestName}${item.invitationCode.code ? ` (${item.invitationCode.code})` : ''}`
-        : ''
-    );
-    setSyncAddressToGuest(false);
-    setHouseholdSearchQuery('');
-    setHouseholdResults([]);
-  };
+  const startEditing = useCallback(
+    (item: ThankYouContributorItem) => {
+      void loadInvitationCatalog();
+      setEditingId(item.id);
+    },
+    [loadInvitationCatalog]
+  );
 
-  const cancelEditing = () => {
-    abortHouseholdSearch();
-    setIsSearchingHouseholds(false);
+  const cancelEditing = useCallback(() => {
     setEditingId(null);
-    setSelectedTemplate('');
-    setHouseholdSearchQuery('');
-    setHouseholdResults([]);
-    setSyncAddressToGuest(false);
-  };
+  }, []);
 
-  const handleHouseholdSearch = (query: string) => {
-    setHouseholdSearchQuery(query);
-    abortHouseholdSearch();
+  const handleRowEditSaved = useCallback(async () => {
+    setEditingId(null);
+    await fetchData();
+  }, [fetchData]);
 
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setHouseholdResults([]);
-      setIsSearchingHouseholds(false);
-      return;
-    }
-
-    const requestId = householdSearchRequestIdRef.current;
-    setIsSearchingHouseholds(true);
-
-    householdSearchTimerRef.current = setTimeout(() => {
-      householdSearchTimerRef.current = null;
-      if (requestId !== householdSearchRequestIdRef.current) {
-        return;
-      }
-
-      const controller = new AbortController();
-      householdSearchAbortRef.current = controller;
-
-      const params = new URLSearchParams({ search: trimmed, limit: '8' });
-      void fetch(withBasePath(`/api/admin/invitation-codes/catalog?${params.toString()}`), {
-        signal: controller.signal,
-      })
-        .then(async (res) => {
-          if (!res.ok) {
-            throw new Error('Failed to search guest households.');
-          }
-          const json = await res.json();
-          if (controller.signal.aborted || requestId !== householdSearchRequestIdRef.current) {
-            return;
-          }
-          const payload = json?.data ?? json;
-          setHouseholdResults(Array.isArray(payload?.items) ? payload.items : []);
-        })
-        .catch((err: unknown) => {
-          if (
-            controller.signal.aborted ||
-            isAbortError(err) ||
-            requestId !== householdSearchRequestIdRef.current
-          ) {
-            return;
-          }
-          setHouseholdResults([]);
-        })
-        .finally(() => {
-          if (householdSearchAbortRef.current === controller) {
-            householdSearchAbortRef.current = null;
-          }
-          if (!controller.signal.aborted && requestId === householdSearchRequestIdRef.current) {
-            setIsSearchingHouseholds(false);
-          }
-        });
-    }, SEARCH_DEBOUNCE_MS);
-  };
-
-  const handleSelectHousehold = (household: InvitationHouseholdOption) => {
-    abortHouseholdSearch();
-    setIsSearchingHouseholds(false);
-    setEditInvitationCodeId(household.id);
-    setEditLinkedHouseholdLabel(
-      `${household.guestName}${household.code ? ` (${household.code})` : ''}`
-    );
-    setHouseholdSearchQuery('');
-    setHouseholdResults([]);
-    if (
-      !editAddressLine1.trim() &&
-      !editCity.trim() &&
-      !editState.trim() &&
-      !editZipCode.trim() &&
-      household.addressLine1
-    ) {
-      setEditAddressLine1(household.addressLine1 || '');
-      setEditAddressLine2(household.addressLine2 || '');
-      setEditCity(household.city || '');
-      setEditState(household.state || '');
-      setEditZipCode(household.zipCode || '');
-      setEditCountry(household.country || '');
-    }
-  };
-
-  const handleUnlinkHousehold = () => {
-    setEditInvitationCodeId(null);
-    setEditLinkedHouseholdLabel('');
-    setSyncAddressToGuest(false);
-  };
-
-  const openEmailComposer = (item: ThankYouContributorItem) => {
+  const openEmailComposer = useCallback((item: ThankYouContributorItem) => {
     setComposerItem(item);
-    setComposerTemplateId('');
-    setComposerRecipientEmail(item.email || item.invitationCode?.email || '');
-    setComposerSubject('Thank you for your generous gift!');
-    const initialBody =
-      item.thankYouNote?.trim() ||
-      substituteThankYouTemplateTokens(THANK_YOU_TEMPLATES[0].template, {
-        guestName: item.name || item.invitationCode?.guestName,
-        giftName: item.registryItem?.name || 'wedding gift',
-        amount: item.amount,
-      });
-    setComposerBody(initialBody);
-    setComposerPreview(null);
-  };
+  }, []);
 
-  const closeEmailComposer = () => {
+  const closeEmailComposer = useCallback(() => {
     setComposerItem(null);
-    setComposerPreview(null);
-    setComposerSubmittingMode(null);
-  };
-
-  const handleComposerTemplateChange = (templateId: string) => {
-    setComposerTemplateId(templateId);
-    if (!templateId || !composerItem) return;
-    const tmpl = THANK_YOU_TEMPLATES.find((t) => t.id === templateId);
-    if (!tmpl) return;
-    const populated = substituteThankYouTemplateTokens(tmpl.template, {
-      guestName: composerItem.name || composerItem.invitationCode?.guestName,
-      giftName: composerItem.registryItem?.name || 'wedding gift',
-      amount: composerItem.amount,
-    });
-    setComposerBody(populated);
-    setComposerPreview(null);
-  };
-
-  const handleComposerAction = async (mode: 'preview' | 'test' | 'send') => {
-    if (!composerItem) return;
-    if (!composerBody.trim()) {
-      addToast('Please enter a thank-you message body.', 'error');
-      return;
-    }
-
-    setComposerSubmittingMode(mode);
-    try {
-      const res = await fetch(
-        `/api/admin/thank-you-notes/${encodeURIComponent(composerItem.id)}/send-email`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            mode,
-            subject: composerSubject.trim() || undefined,
-            body: composerBody,
-            recipientEmail: composerRecipientEmail.trim() || undefined,
-          }),
-        }
-      );
-
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const errMessage =
-          (typeof json?.error === 'string' ? json.error : json?.error?.message) ||
-          `Failed to ${mode} thank-you email.`;
-        throw new Error(errMessage);
-      }
-      const data = json?.data ?? json;
-
-      if (mode === 'preview') {
-        setComposerPreview({
-          subject: data.subject || composerSubject,
-          textBody: data.textBody || composerBody,
-          htmlBody: data.htmlBody || '',
-          to: data.to || null,
-          testRecipient: data.testRecipient || null,
-        });
-      } else if (mode === 'test') {
-        setComposerPreview({
-          subject: data.subject || composerSubject,
-          textBody: data.textBody || composerBody,
-          htmlBody: data.htmlBody || '',
-          to: data.to || null,
-          testRecipient: data.testRecipient || null,
-        });
-        addToast(`Sent test thank-you email to ${data.to || 'couple inbox'}.`, 'success');
-      } else {
-        addToast(`Thank-you email sent to ${data.to || composerItem.name}.`, 'success');
-        closeEmailComposer();
-        await fetchData();
-      }
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message ? err.message : 'Failed to process thank-you email.',
-        'error'
-      );
-    } finally {
-      setComposerSubmittingMode(null);
-    }
-  };
+  }, []);
 
   const openOfflineGiftForm = () => {
     void loadInvitationCatalog();
@@ -943,23 +2195,14 @@ export default function ThankYouNotesPage() {
     setIsOfflineFormOpen(true);
   };
 
-  const resetOfflineGiftForm = () => {
-    setOfflineName('');
-    setOfflineEmail('');
-    setOfflineAmount('');
-    setOfflineRegistryItemId('');
-    setOfflineInvitationCodeId('');
-    setOfflineStatus('Unsent');
-    setOfflineMessage('');
-    setOfflineNote('');
-    setOfflineAddressLine1('');
-    setOfflineAddressLine2('');
-    setOfflineCity('');
-    setOfflineState('');
-    setOfflineZipCode('');
-    setOfflineCountry('');
+  const closeOfflineGiftForm = useCallback(() => {
     setIsOfflineFormOpen(false);
-  };
+  }, []);
+
+  const handleOfflineGiftCreated = useCallback(async () => {
+    setIsOfflineFormOpen(false);
+    await fetchData();
+  }, [fetchData]);
 
   const handleMergeAddressMatch = async (
     match: AddressCollectionMatchResult<InvitationHouseholdOption>
@@ -1058,203 +2301,52 @@ export default function ThankYouNotesPage() {
     }
   };
 
-  const handleCreateOfflineGift = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const trimmedName = offlineName.trim();
-    const parsedAmount = Number(offlineAmount);
-
-    if (!trimmedName) {
-      addToast('Contributor name is required.', 'error');
-      return;
-    }
-    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      addToast('Gift value must be a positive number.', 'error');
-      return;
-    }
-
-    setIsCreatingOffline(true);
-    try {
-      const res = await fetch(withBasePath('/api/admin/thank-you-notes'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: trimmedName,
-          email: offlineEmail.trim() || null,
-          amount: parsedAmount,
-          registryItemId: offlineRegistryItemId || null,
-          invitationCodeId: offlineInvitationCodeId || null,
-          thankYouStatus: offlineStatus,
-          message: offlineMessage.trim() || null,
-          thankYouNote: offlineNote.trim() || null,
-          addressLine1: offlineAddressLine1.trim() || null,
-          addressLine2: offlineAddressLine2.trim() || null,
-          city: offlineCity.trim() || null,
-          state: offlineState.trim() || null,
-          zipCode: offlineZipCode.trim() || null,
-          country: offlineCountry.trim() || null,
-        }),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Failed to record offline gift.');
+  const handleLifecycleAction = useCallback(
+    async (item: ThankYouContributorItem, action: 'confirm' | 'remind' | 'void') => {
+      if (action === 'void') {
+        const isConfirmed = await confirm(
+          `Void the contribution from ${item.name}? This preserves contributor history while recalculating the gift item balance.`
+        );
+        if (!isConfirmed) return;
       }
 
-      addToast('Offline gift recorded successfully.', 'success');
-      resetOfflineGiftForm();
-      await fetchData();
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message ? err.message : 'Failed to record offline gift.',
-        'error'
-      );
-    } finally {
-      setIsCreatingOffline(false);
-    }
-  };
+      setPendingActionId(item.id);
+      try {
+        const res = await fetch(
+          withBasePath(`/api/admin/contributors/${encodeURIComponent(item.id)}/action`),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action }),
+          }
+        );
 
-  const handleTemplateSelect = async (
-    templateId: string,
-    item: ThankYouContributorItem
-  ) => {
-    if (!templateId) {
-      setSelectedTemplate('');
-      return;
-    }
-
-    const templateObj = THANK_YOU_TEMPLATES.find((t) => t.id === templateId);
-    if (!templateObj) return;
-
-    if (editNote.trim().length > 0) {
-      const isConfirmed = await confirm(
-        'Replacing the note with a template will overwrite your existing text. Are you sure you want to proceed?'
-      );
-
-      if (!isConfirmed) {
-        setSelectedTemplate('');
-        return;
-      }
-    }
-
-    setSelectedTemplate(templateId);
-    const populated = substituteThankYouTemplateTokens(templateObj.template, {
-      guestName: item.name || item.invitationCode?.guestName,
-      giftName: item.registryItem?.name,
-      amount: item.amount,
-    });
-    setEditNote(populated);
-  };
-
-  const saveIndividualEdit = async (id: string) => {
-    setIsSaving(true);
-    try {
-      const payload: Record<string, unknown> = {
-        thankYouStatus: editStatus,
-        thankYouNote: editNote.trim() || null,
-        thankYouSentAt: editSentAt ? new Date(editSentAt).toISOString() : null,
-        invitationCodeId: editInvitationCodeId || null,
-        addressLine1: editAddressLine1.trim() || null,
-        addressLine2: editAddressLine2.trim() || null,
-        city: editCity.trim() || null,
-        state: editState.trim() || null,
-        zipCode: editZipCode.trim() || null,
-        country: editCountry.trim() || null,
-        ...(syncAddressToGuest && editInvitationCodeId ? { syncAddressToGuest: true } : {}),
-      };
-
-      const res = await fetch(withBasePath(`/api/admin/thank-you-notes/${id}`), {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Failed to update thank-you note.');
-      }
-
-      addToast('Thank-you note record updated successfully.', 'success');
-      abortHouseholdSearch();
-      setIsSearchingHouseholds(false);
-      setEditingId(null);
-      setSelectedTemplate('');
-      await fetchData();
-    } catch (err: any) {
-      addToast(err.message || 'Failed to update record.', 'error');
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleLifecycleAction = async (
-    item: ThankYouContributorItem,
-    action: 'confirm' | 'remind' | 'void'
-  ) => {
-    if (action === 'void') {
-      const isConfirmed = await confirm(
-        `Void the contribution from ${item.name}? This preserves contributor history while recalculating the gift item balance.`
-      );
-      if (!isConfirmed) return;
-    }
-
-    setPendingActionId(item.id);
-    try {
-      const res = await fetch(
-        withBasePath(`/api/admin/contributors/${encodeURIComponent(item.id)}/action`),
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action }),
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || 'Failed to update contributor lifecycle status.');
         }
-      );
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || 'Failed to update contributor lifecycle status.');
+        const successMessage =
+          action === 'confirm'
+            ? `Confirmed contribution from ${item.name}.`
+            : action === 'remind'
+              ? `Sent polite reminder email to ${item.name}.`
+              : `Voided contribution from ${item.name}.`;
+        addToast(successMessage, 'success');
+        await fetchData();
+      } catch (err: unknown) {
+        addToast(
+          err instanceof Error && err.message
+            ? err.message
+            : 'Failed to update contributor lifecycle status.',
+          'error'
+        );
+      } finally {
+        setPendingActionId(null);
       }
-
-      const successMessage =
-        action === 'confirm'
-          ? `Confirmed contribution from ${item.name}.`
-          : action === 'remind'
-            ? `Sent polite reminder email to ${item.name}.`
-            : `Voided contribution from ${item.name}.`;
-      addToast(successMessage, 'success');
-      await fetchData();
-    } catch (err: unknown) {
-      addToast(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Failed to update contributor lifecycle status.',
-        'error'
-      );
-    } finally {
-      setPendingActionId(null);
-    }
-  };
-
-  const getStatusBadge = (status: string) => {
-    const st = (status || 'Unsent').trim();
-    if (st === 'Sent') {
-      return (
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300 border border-green-300 dark:border-green-700">
-          Sent
-        </span>
-      );
-    }
-    if (st === 'Not Needed') {
-      return (
-        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 border border-blue-300 dark:border-blue-700">
-          Not Needed
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
-        Unsent
-      </span>
-    );
-  };
+    },
+    [confirm, addToast, fetchData]
+  );
 
   return (
     <div className="py-8 max-w-6xl mx-auto space-y-8">
@@ -1384,204 +2476,12 @@ export default function ThankYouNotesPage() {
       )}
 
       {isOfflineFormOpen && (
-        <section
-          aria-labelledby="offline-gift-heading"
-          className="bg-white dark:bg-gray-800 rounded-xl shadow p-6 border border-primary/40 dark:border-gray-700 space-y-4"
-        >
-          <div>
-            <h2 id="offline-gift-heading" className="text-lg font-bold text-gray-900 dark:text-white">
-              Record Offline Gift
-            </h2>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
-              Log cash, check, or off-registry physical gifts and optionally link them to a household mailing address.
-            </p>
-          </div>
-          <form onSubmit={handleCreateOfflineGift} className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <FormGroup>
-              <Label htmlFor="offline-gift-name">Contributor Name</Label>
-              <Input
-                id="offline-gift-name"
-                type="text"
-                value={offlineName}
-                onChange={(e) => setOfflineName(e.target.value)}
-                placeholder="e.g., Aunt Clara & Uncle Bob"
-                required
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label htmlFor="offline-gift-amount">Gift Value ($)</Label>
-              <Input
-                id="offline-gift-amount"
-                type="number"
-                step="0.01"
-                min="0.01"
-                value={offlineAmount}
-                onChange={(e) => setOfflineAmount(e.target.value)}
-                placeholder="e.g., 100.00"
-                required
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label htmlFor="offline-gift-email">Contributor Email (Optional)</Label>
-              <Input
-                id="offline-gift-email"
-                type="email"
-                value={offlineEmail}
-                onChange={(e) => setOfflineEmail(e.target.value)}
-                placeholder="clara@example.com"
-              />
-            </FormGroup>
-            <FormGroup>
-              <Label htmlFor="offline-gift-item">Registry Item (Optional)</Label>
-              <select
-                id="offline-gift-item"
-                value={offlineRegistryItemId}
-                onChange={(e) => setOfflineRegistryItemId(e.target.value)}
-                className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
-              >
-                <option value="">Off-Registry / Cash or Check Gift</option>
-                {registryItemOptions.map((regItem) => (
-                  <option key={regItem.id} value={regItem.id}>
-                    {regItem.name}
-                    {regItem.category ? ` (${regItem.category})` : ''}
-                  </option>
-                ))}
-              </select>
-            </FormGroup>
-            <FormGroup>
-              <Label htmlFor="offline-gift-household">Household Mailing Address (Optional)</Label>
-              <select
-                id="offline-gift-household"
-                value={offlineInvitationCodeId}
-                onChange={(e) => setOfflineInvitationCodeId(e.target.value)}
-                className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
-              >
-                <option value="">No linked household — enter return address below</option>
-                {invitedHouseholdOptions.map((inv) => (
-                  <option key={inv.id} value={inv.id}>
-                    {inv.householdName || inv.guestName} ({inv.code})
-                    {inv.addressLine1
-                      ? ` — ${inv.addressLine1}${inv.city ? `, ${inv.city}` : ''}`
-                      : ' — No address'}
-                  </option>
-                ))}
-              </select>
-            </FormGroup>
-            <FormGroup>
-              <Label htmlFor="offline-gift-status">Thank-You Status</Label>
-              <select
-                id="offline-gift-status"
-                value={offlineStatus}
-                onChange={(e) => setOfflineStatus(e.target.value as 'Unsent' | 'Sent' | 'Not Needed')}
-                className="w-full rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 px-3 py-2 text-sm text-gray-900 dark:text-white"
-              >
-                <option value="Unsent">Unsent</option>
-                <option value="Sent">Sent</option>
-                <option value="Not Needed">Not Needed</option>
-              </select>
-            </FormGroup>
-            <div className="md:col-span-2 bg-gray-50/80 dark:bg-gray-900/40 rounded-xl p-4 border border-gray-200 dark:border-gray-700 space-y-3">
-              <h3 className="text-xs font-semibold text-gray-800 dark:text-gray-200 uppercase tracking-wider">
-                Guest Physical Address for Label Printing
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
-                <FormGroup className="md:col-span-4">
-                  <Label htmlFor="offline-gift-address-line1">Address Line 1</Label>
-                  <Input
-                    id="offline-gift-address-line1"
-                    type="text"
-                    value={offlineAddressLine1}
-                    onChange={(e) => setOfflineAddressLine1(e.target.value)}
-                    placeholder="418 Maple Avenue"
-                  />
-                </FormGroup>
-                <FormGroup className="md:col-span-2">
-                  <Label htmlFor="offline-gift-address-line2">Address Line 2</Label>
-                  <Input
-                    id="offline-gift-address-line2"
-                    type="text"
-                    value={offlineAddressLine2}
-                    onChange={(e) => setOfflineAddressLine2(e.target.value)}
-                    placeholder="Apt 3B"
-                  />
-                </FormGroup>
-                <FormGroup className="md:col-span-2">
-                  <Label htmlFor="offline-gift-city">City</Label>
-                  <Input
-                    id="offline-gift-city"
-                    type="text"
-                    value={offlineCity}
-                    onChange={(e) => setOfflineCity(e.target.value)}
-                    placeholder="Burlington"
-                  />
-                </FormGroup>
-                <FormGroup className="md:col-span-2">
-                  <Label htmlFor="offline-gift-state">State</Label>
-                  <Input
-                    id="offline-gift-state"
-                    type="text"
-                    value={offlineState}
-                    onChange={(e) => setOfflineState(e.target.value)}
-                    placeholder="VT"
-                  />
-                </FormGroup>
-                <FormGroup className="md:col-span-1">
-                  <Label htmlFor="offline-gift-zip">ZIP Code</Label>
-                  <Input
-                    id="offline-gift-zip"
-                    type="text"
-                    value={offlineZipCode}
-                    onChange={(e) => setOfflineZipCode(e.target.value)}
-                    placeholder="05401"
-                  />
-                </FormGroup>
-                <FormGroup className="md:col-span-1">
-                  <Label htmlFor="offline-gift-country">Country</Label>
-                  <Input
-                    id="offline-gift-country"
-                    type="text"
-                    value={offlineCountry}
-                    onChange={(e) => setOfflineCountry(e.target.value)}
-                    placeholder="USA"
-                  />
-                </FormGroup>
-              </div>
-            </div>
-            <FormGroup className="md:col-span-2">
-              <Label htmlFor="offline-gift-message">Gift Description / Card Message (Optional)</Label>
-              <Textarea
-                id="offline-gift-message"
-                rows={2}
-                value={offlineMessage}
-                onChange={(e) => setOfflineMessage(e.target.value)}
-                placeholder="e.g., Crystal vase brought to reception"
-              />
-            </FormGroup>
-            <FormGroup className="md:col-span-2">
-              <Label htmlFor="offline-gift-note">Thank-You Note Draft (Optional)</Label>
-              <Textarea
-                id="offline-gift-note"
-                rows={2}
-                value={offlineNote}
-                onChange={(e) => setOfflineNote(e.target.value)}
-                placeholder="Draft a thank-you note..."
-              />
-            </FormGroup>
-            <div className="md:col-span-2 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={isCreatingOffline}
-                onClick={resetOfflineGiftForm}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary" disabled={isCreatingOffline}>
-                {isCreatingOffline ? 'Saving...' : 'Save Offline Gift'}
-              </Button>
-            </div>
-          </form>
-        </section>
+        <OfflineGiftForm
+          registryItemOptions={registryItemOptions}
+          invitedHouseholdOptions={invitedHouseholdOptions}
+          onClose={closeOfflineGiftForm}
+          onCreated={handleOfflineGiftCreated}
+        />
       )}
 
       {/* Progress & Metrics Dashboard */}
@@ -1814,496 +2714,30 @@ export default function ThankYouNotesPage() {
               </TableHeader>
               <TableBody>
                 {items.map((item) => {
-                  const isEditing = editingId === item.id;
-                  const isSelected = selectedIds.includes(item.id);
-
-                  return (
-                    <TableRow
+                  const isSelected = selectedIdSet.has(item.id);
+                  return editingId === item.id ? (
+                    <ThankYouRowEditor
                       key={item.id}
-                      className={isSelected ? 'bg-primary/5 dark:bg-primary/10' : undefined}
-                    >
-                      <TableCell className="text-center">
-                        <input
-                          type="checkbox"
-                          aria-label={`Select contributor ${item.name}`}
-                          checked={isSelected}
-                          onChange={() => toggleSelectItem(item.id)}
-                          className="rounded border-gray-300 text-primary focus:ring-primary h-4 w-4"
-                        />
-                      </TableCell>
-
-                      <TableCell className="font-semibold text-gray-900 dark:text-white align-top">
-                        <div>{item.name}</div>
-                        {(item.email || item.invitationCode?.email) && (
-                          <div className="text-xs text-muted-text font-normal">
-                            {item.email || item.invitationCode?.email}
-                          </div>
-                        )}
-                        {(item.invitationCode?.guestName || item.invitationCode?.householdName) && (
-                          <div
-                            data-testid={`linked-household-${item.id}`}
-                            className="mt-1 inline-flex items-center gap-1 rounded bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 text-[11px] font-medium text-indigo-800 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800"
-                          >
-                            Household: {item.invitationCode.guestName || item.invitationCode.householdName}
-                            {item.invitationCode.code ? ` (${item.invitationCode.code})` : ''}
-                          </div>
-                        )}
-                        {(() => {
-                          const resolved = resolveDisplayAddress(item);
-                          if (resolved.summary) {
-                            return (
-                              <div
-                                data-testid={`resolved-address-${item.id}`}
-                                className="text-[11px] text-gray-600 dark:text-gray-300 font-normal truncate max-w-xs mt-1"
-                                title={resolved.summary}
-                              >
-                                📍 {resolved.summary}
-                              </div>
-                            );
-                          }
-                          return (
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 font-normal">
-                              <span className="text-[11px] text-gray-500 dark:text-gray-400 italic">
-                                No address on file
-                              </span>
-                              {!isEditing && (
-                                <button
-                                  type="button"
-                                  onClick={() => startEditing(item)}
-                                  aria-label={`Link Address for ${item.name}`}
-                                  className="text-[11px] font-medium text-primary underline hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-primary rounded"
-                                >
-                                  Link Address
-                                </button>
-                              )}
-                            </div>
-                          );
-                        })()}
-
-                        {isEditing && (
-                          <div className="mt-3 space-y-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/80 p-2.5 font-normal text-xs">
-                            <div className="space-y-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <label
-                                  htmlFor={`edit-household-${item.id}`}
-                                  className="font-semibold text-gray-800 dark:text-gray-200"
-                                >
-                                  Guest Household Link
-                                </label>
-                                {editInvitationCodeId && (
-                                  <button
-                                    type="button"
-                                    onClick={handleUnlinkHousehold}
-                                    aria-label={`Unlink household for ${item.name}`}
-                                    className="text-[11px] font-semibold text-red-700 dark:text-red-400 hover:underline"
-                                  >
-                                    Unlink
-                                  </button>
-                                )}
-                              </div>
-                              <select
-                                id={`edit-household-${item.id}`}
-                                aria-label={`Household address for ${item.name}`}
-                                value={editInvitationCodeId || ''}
-                                onChange={(e) => {
-                                  const nextId = e.target.value;
-                                  if (!nextId) {
-                                    handleUnlinkHousehold();
-                                    return;
-                                  }
-                                  const matched = invitedHouseholdOptions.find(
-                                    (opt) => opt.id === nextId
-                                  );
-                                  if (matched) {
-                                    handleSelectHousehold(matched);
-                                  } else {
-                                    setEditInvitationCodeId(nextId);
-                                  }
-                                }}
-                                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              >
-                                <option value="">No linked household</option>
-                                {item.invitationCode?.id &&
-                                  !invitedHouseholdOptions.some(
-                                    (opt) => opt.id === item.invitationCode?.id
-                                  ) && (
-                                  <option value={item.invitationCode.id}>
-                                    {item.invitationCode.householdName ||
-                                      item.invitationCode.guestName ||
-                                      item.invitationCode.code}
-                                  </option>
-                                )}
-                                {editInvitationCodeId &&
-                                  editInvitationCodeId !== item.invitationCode?.id &&
-                                  !invitedHouseholdOptions.some(
-                                    (opt) => opt.id === editInvitationCodeId
-                                  ) && (
-                                  <option value={editInvitationCodeId}>
-                                    {editLinkedHouseholdLabel || editInvitationCodeId}
-                                  </option>
-                                )}
-                                {invitedHouseholdOptions.map((inv) => (
-                                  <option key={inv.id} value={inv.id}>
-                                    {inv.householdName || inv.guestName} ({inv.code})
-                                    {inv.addressLine1
-                                      ? ` — ${inv.addressLine1}${inv.city ? `, ${inv.city}` : ''}`
-                                      : ' — No address'}
-                                  </option>
-                                ))}
-                              </select>
-                              {editInvitationCodeId ? (
-                                <div className="text-[11px] text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-1 rounded border border-indigo-200 dark:border-indigo-800">
-                                  Linked: {editLinkedHouseholdLabel || editInvitationCodeId}
-                                </div>
-                              ) : (
-                                <div className="text-[11px] text-gray-600 dark:text-gray-400">
-                                  Not linked to a guest household
-                                </div>
-                              )}
-                              <input
-                                type="text"
-                                aria-label={`Search guest household for ${item.name}`}
-                                value={householdSearchQuery}
-                                onChange={(e) => handleHouseholdSearch(e.target.value)}
-                                placeholder="Search guest name, code, or email..."
-                                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              />
-                              {isSearchingHouseholds && (
-                                <div className="text-[11px] text-gray-600 dark:text-gray-400">
-                                  Searching households...
-                                </div>
-                              )}
-                              {householdResults.length > 0 && (
-                                <ul
-                                  aria-label={`Household search results for ${item.name}`}
-                                  className="max-h-36 overflow-y-auto divide-y divide-gray-200 dark:divide-gray-700 rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800"
-                                >
-                                  {householdResults.map((option) => (
-                                    <li key={option.id}>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSelectHousehold(option)}
-                                        className="w-full text-left px-2 py-1.5 hover:bg-gray-100 dark:hover:bg-gray-700 text-xs text-gray-800 dark:text-gray-100"
-                                      >
-                                        <span className="font-semibold">{option.guestName}</span>{' '}
-                                        <span className="text-gray-600 dark:text-gray-400">
-                                          ({option.code})
-                                        </span>
-                                        {option.addressLine1 && (
-                                          <span className="block text-[10px] text-gray-600 dark:text-gray-400 truncate">
-                                            {option.addressLine1}
-                                            {option.city ? `, ${option.city}` : ''}
-                                          </span>
-                                        )}
-                                      </button>
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
-
-                            <div className="space-y-1.5 pt-1 border-t border-gray-200 dark:border-gray-700">
-                              <span className="font-semibold text-gray-800 dark:text-gray-200 block">
-                                Contributor Return Address
-                              </span>
-                              <input
-                                type="text"
-                                aria-label={`Address Line 1 for ${item.name}`}
-                                value={editAddressLine1}
-                                onChange={(e) => setEditAddressLine1(e.target.value)}
-                                placeholder="Street address"
-                                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              />
-                              <input
-                                type="text"
-                                aria-label={`Address Line 2 for ${item.name}`}
-                                value={editAddressLine2}
-                                onChange={(e) => setEditAddressLine2(e.target.value)}
-                                placeholder="Apt, suite, unit (optional)"
-                                className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                              />
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <input
-                                  type="text"
-                                  aria-label={`City for ${item.name}`}
-                                  value={editCity}
-                                  onChange={(e) => setEditCity(e.target.value)}
-                                  placeholder="City"
-                                  className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                />
-                                <input
-                                  type="text"
-                                  aria-label={`State for ${item.name}`}
-                                  value={editState}
-                                  onChange={(e) => setEditState(e.target.value)}
-                                  placeholder="State / Province"
-                                  className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                />
-                              </div>
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <input
-                                  type="text"
-                                  aria-label={`Zip Code for ${item.name}`}
-                                  value={editZipCode}
-                                  onChange={(e) => setEditZipCode(e.target.value)}
-                                  placeholder="ZIP / Postal"
-                                  className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                />
-                                <input
-                                  type="text"
-                                  aria-label={`Country for ${item.name}`}
-                                  value={editCountry}
-                                  onChange={(e) => setEditCountry(e.target.value)}
-                                  placeholder="Country"
-                                  className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                                />
-                              </div>
-                              {editInvitationCodeId && (
-                                <label className="inline-flex items-center gap-1.5 pt-1 text-[11px] text-gray-700 dark:text-gray-300 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={syncAddressToGuest}
-                                    onChange={(e) => setSyncAddressToGuest(e.target.checked)}
-                                    className="rounded border-gray-300 text-primary focus:ring-primary h-3.5 w-3.5"
-                                  />
-                                  Sync address to linked guest household
-                                </label>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </TableCell>
-
-                      <TableCell>
-                        <div className="font-medium text-gray-800 dark:text-gray-200">
-                          {item.registryItem?.name || 'General Registry'}
-                        </div>
-                        {item.registryItem?.category && (
-                          <div className="text-xs text-muted-text">{item.registryItem.category}</div>
-                        )}
-                        {(item.retailerOrderNumber || item.carrier || item.trackingNumber) && (
-                          <div
-                            data-testid={`order-tracking-summary-${item.id}`}
-                            className="mt-1.5 space-y-0.5 rounded border border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/30 px-2 py-1 text-[11px] text-sky-900 dark:text-sky-200"
-                          >
-                            {item.retailerOrderNumber && (
-                              <div>
-                                <span className="font-semibold">Order #:</span>{' '}
-                                <span className="font-mono">{item.retailerOrderNumber}</span>
-                              </div>
-                            )}
-                            {(item.carrier || item.trackingNumber) && (
-                              <div>
-                                <span className="font-semibold">Tracking:</span>{' '}
-                                <span>
-                                  {[item.carrier, item.trackingNumber].filter(Boolean).join(' • ')}
-                                </span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </TableCell>
-
-                      <TableCell>
-                        <div
-                          className={`font-semibold ${
-                            (item.status || 'CONFIRMED').toUpperCase() === 'CANCELLED' ||
-                            (item.status || 'CONFIRMED').toUpperCase() === 'REFUNDED'
-                              ? 'line-through text-gray-500 dark:text-gray-400'
-                              : ''
-                          }`}
-                        >
-                          {formatCurrency(item.amount)}
-                        </div>
-                        <div className="text-xs text-muted-text">{formatDate(item.date)}</div>
-                        <div className="mt-1">
-                          <ContributorLifecycleBadge
-                            status={item.status}
-                            amount={item.amount}
-                            refundedAmount={item.refundedAmount}
-                            contributorId={item.id}
-                          />
-                        </div>
-                        {(item.stripeChargeId || item.stripePaymentIntentId) && (
-                          <div
-                            className="mt-0.5 text-[10px] font-mono text-status-success-text font-medium truncate max-w-[120px]"
-                            title={`Stripe Ref: ${item.stripeChargeId || item.stripePaymentIntentId}`}
-                          >
-                            Ref: {item.stripeChargeId || item.stripePaymentIntentId}
-                          </div>
-                        )}
-                      </TableCell>
-
-                      <TableCell>
-                        {isEditing ? (
-                          <select
-                            aria-label={`Thank-you status for ${item.name}`}
-                            value={editStatus}
-                            onChange={(e) => setEditStatus(e.target.value as any)}
-                            className="text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                          >
-                            <option value="Unsent">Unsent</option>
-                            <option value="Sent">Sent</option>
-                            <option value="Not Needed">Not Needed</option>
-                          </select>
-                        ) : (
-                          getStatusBadge(item.thankYouStatus)
-                        )}
-                      </TableCell>
-
-                      <TableCell className="text-xs text-gray-600 dark:text-gray-300">
-                        {isEditing ? (
-                          <input
-                            type="date"
-                            aria-label={`Sent date for ${item.name}`}
-                            value={editSentAt}
-                            onChange={(e) => setEditSentAt(e.target.value)}
-                            className="text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
-                          />
-                        ) : (
-                          <div className="space-y-0.5">
-                            <div>
-                              {item.thankYouSentAt ? (
-                                formatDate(item.thankYouSentAt)
-                              ) : (
-                                <span className="text-gray-500 dark:text-gray-400">—</span>
-                              )}
-                            </div>
-                            {item.thankYouEmailSentAt && (
-                              <div className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                                Emailed {formatDate(item.thankYouEmailSentAt)}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </TableCell>
-
-                      <TableCell className="max-w-xs">
-                        {isEditing ? (
-                          <div className="space-y-1">
-                            {item.message && (
-                              <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 p-1.5 rounded border border-amber-200 dark:border-amber-800">
-                                <span className="font-semibold block text-[10px] uppercase text-status-warning-text">Guest Message:</span>
-                                <p className="italic">{item.message}</p>
-                              </div>
-                            )}
-                            <select
-                              aria-label={`Select thank-you note template for ${item.name}`}
-                              value={selectedTemplate}
-                              onChange={(e) => handleTemplateSelect(e.target.value, item)}
-                              className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary"
-                            >
-                              <option value="">Choose a starter template...</option>
-                              {THANK_YOU_TEMPLATES.map((tmpl) => (
-                                <option key={tmpl.id} value={tmpl.id}>
-                                  {tmpl.name}
-                                </option>
-                              ))}
-                            </select>
-                            <textarea
-                              aria-label={`Thank-you note message for ${item.name}`}
-                              rows={2}
-                              value={editNote}
-                              onChange={(e) => setEditNote(e.target.value)}
-                              placeholder="Add custom thank-you note draft..."
-                              className="w-full text-xs p-2 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:ring-1 focus:ring-primary"
-                            />
-                          </div>
-                        ) : (
-                          <div className="text-xs text-gray-700 dark:text-gray-300 space-y-1 max-w-xs">
-                            {item.message && (
-                              <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 p-1.5 rounded border border-amber-200 dark:border-amber-800">
-                                <span className="font-semibold block text-[10px] uppercase text-status-warning-text">Guest Message:</span>
-                                <p className="italic whitespace-pre-wrap">{item.message}</p>
-                              </div>
-                            )}
-                            <div className="truncate">
-                              {item.thankYouNote ? (
-                                <span title={item.thankYouNote}>{item.thankYouNote}</span>
-                              ) : (
-                                <span className="text-muted-text italic">No note added</span>
-                              )}
-                            </div>
-                          </div>
-                        )}
-                      </TableCell>
-
-                      <TableCell className="text-right space-x-2">
-                        {isEditing ? (
-                          <div className="flex justify-end gap-1">
-                            <Button
-                              size="sm"
-                              variant="primary"
-                              disabled={isSaving}
-                              onClick={() => saveIndividualEdit(item.id)}
-                            >
-                              Save
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={isSaving}
-                              onClick={cancelEditing}
-                            >
-                              Cancel
-                            </Button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex flex-wrap justify-end gap-1.5">
-                            {(item.status || 'CONFIRMED').toUpperCase() === 'RESERVED' && (
-                              <>
-                                <Button
-                                  size="sm"
-                                  variant="primary"
-                                  disabled={pendingActionId === item.id}
-                                  onClick={() => void handleLifecycleAction(item, 'confirm')}
-                                  aria-label={`Confirm contribution from ${item.name}`}
-                                >
-                                  Confirm
-                                </Button>
-                                <Button
-                                  size="sm"
-                                  variant="outline"
-                                  disabled={pendingActionId === item.id}
-                                  onClick={() => void handleLifecycleAction(item, 'remind')}
-                                  aria-label={`Send polite reminder to ${item.name}`}
-                                >
-                                  Polite Reminder
-                                </Button>
-                              </>
-                            )}
-                            {(item.status || 'CONFIRMED').toUpperCase() !== 'CANCELLED' &&
-                              (item.status || 'CONFIRMED').toUpperCase() !== 'REFUNDED' && (
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                disabled={pendingActionId === item.id}
-                                onClick={() => void handleLifecycleAction(item, 'void')}
-                                aria-label={`Void contribution from ${item.name}`}
-                              >
-                                Void
-                              </Button>
-                            )}
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => openEmailComposer(item)}
-                              srContext={`for ${item.name}`}
-                            >
-                              Send Email
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => startEditing(item)}
-                              aria-label={`Edit thank-you note for ${item.name}`}
-                            >
-                              Edit
-                            </Button>
-                          </div>
-                        )}
-                      </TableCell>
-                    </TableRow>
+                      item={item}
+                      isSelected={isSelected}
+                      invitedHouseholdOptions={invitedHouseholdOptions}
+                      onToggleSelect={toggleSelectItem}
+                      onCancel={cancelEditing}
+                      onSaved={handleRowEditSaved}
+                      onProfilerRender={onProfilerRender}
+                    />
+                  ) : (
+                    <ThankYouContributorRow
+                      key={item.id}
+                      item={item}
+                      isSelected={isSelected}
+                      isPendingAction={pendingActionId === item.id}
+                      onToggleSelect={toggleSelectItem}
+                      onStartEditing={startEditing}
+                      onOpenEmailComposer={openEmailComposer}
+                      onLifecycleAction={handleLifecycleAction}
+                      onProfilerRender={onProfilerRender}
+                    />
                   );
                 })}
               </TableBody>
@@ -2470,171 +2904,11 @@ export default function ThankYouNotesPage() {
       </Dialog>
 
       {/* Thank-You Email Composer Modal */}
-      <Dialog
-        isOpen={Boolean(composerItem)}
+      <ThankYouEmailComposerModal
+        composerItem={composerItem}
         onClose={closeEmailComposer}
-        title={
-          composerItem
-            ? `Compose Thank-You Email — ${composerItem.name}`
-            : 'Compose Thank-You Email'
-        }
-        description="Select a starter template, customize the subject and message, preview the formatted email, or send a test copy before emailing the contributor."
-        className="max-w-2xl"
-      >
-        {composerItem && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="thank-you-composer-template"
-                  className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
-                >
-                  Starter Template
-                </label>
-                <select
-                  id="thank-you-composer-template"
-                  value={composerTemplateId}
-                  onChange={(e) => handleComposerTemplateChange(e.target.value)}
-                  className="w-full text-sm p-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
-                >
-                  <option value="">Keep current draft...</option>
-                  {THANK_YOU_TEMPLATES.map((tmpl) => (
-                    <option key={tmpl.id} value={tmpl.id}>
-                      {tmpl.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label
-                  htmlFor="thank-you-composer-recipient"
-                  className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
-                >
-                  Recipient Email
-                </label>
-                <input
-                  id="thank-you-composer-recipient"
-                  type="email"
-                  value={composerRecipientEmail}
-                  onChange={(e) => setComposerRecipientEmail(e.target.value)}
-                  placeholder="guest@example.com"
-                  className="w-full text-sm p-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="thank-you-composer-subject"
-                className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
-              >
-                Email Subject
-              </label>
-              <input
-                id="thank-you-composer-subject"
-                type="text"
-                value={composerSubject}
-                onChange={(e) => {
-                  setComposerSubject(e.target.value);
-                  setComposerPreview(null);
-                }}
-                placeholder="Thank you so much for your generous gift!"
-                className="w-full text-sm p-2 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="thank-you-composer-body"
-                className="block text-xs font-semibold text-gray-700 dark:text-gray-200 mb-1"
-              >
-                Message Body
-              </label>
-              <textarea
-                id="thank-you-composer-body"
-                rows={5}
-                value={composerBody}
-                onChange={(e) => {
-                  setComposerBody(e.target.value);
-                  setComposerPreview(null);
-                }}
-                placeholder="Write a personal thank-you message..."
-                className="w-full text-sm p-2.5 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
-              />
-              <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
-                Supports placeholders: <code>{'{{guestName}}'}</code>, <code>{'{{giftName}}'}</code>,{' '}
-                <code>{'{{amount}}'}</code>
-              </p>
-            </div>
-
-            {composerPreview && (
-              <div
-                data-testid="thank-you-email-preview"
-                className="rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/70 p-3 space-y-2 text-xs"
-              >
-                <div className="flex flex-wrap justify-between gap-2 border-b border-gray-200 dark:border-gray-700 pb-1.5">
-                  <div>
-                    <span className="font-semibold text-gray-700 dark:text-gray-200">Subject:</span>{' '}
-                    <span className="text-gray-900 dark:text-white">{composerPreview.subject}</span>
-                  </div>
-                  {composerPreview.to && (
-                    <div>
-                      <span className="font-semibold text-gray-700 dark:text-gray-200">To:</span>{' '}
-                      <span className="text-gray-800 dark:text-gray-200">{composerPreview.to}</span>
-                    </div>
-                  )}
-                </div>
-                <div className="whitespace-pre-wrap text-sm text-gray-800 dark:text-gray-100">
-                  {composerPreview.textBody}
-                </div>
-              </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-gray-200 dark:border-gray-700">
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  disabled={composerSubmittingMode !== null}
-                  onClick={() => void handleComposerAction('preview')}
-                >
-                  {composerSubmittingMode === 'preview' ? 'Previewing...' : 'Preview Email'}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={composerSubmittingMode !== null}
-                  onClick={() => void handleComposerAction('test')}
-                >
-                  {composerSubmittingMode === 'test' ? 'Sending Test...' : 'Send Test Email'}
-                </Button>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={composerSubmittingMode !== null}
-                  onClick={closeEmailComposer}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  disabled={composerSubmittingMode !== null}
-                  onClick={() => void handleComposerAction('send')}
-                >
-                  {composerSubmittingMode === 'send' ? 'Sending...' : 'Send Thank-You Email'}
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-      </Dialog>
+        onSent={fetchData}
+      />
     </div>
   );
 }

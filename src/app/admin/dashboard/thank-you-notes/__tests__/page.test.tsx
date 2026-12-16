@@ -1,6 +1,8 @@
+import type { ProfilerOnRenderCallback } from 'react';
 import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import ThankYouNotesPage from '../page';
+import ThankYouNotesClient from '../ThankYouNotesClient';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { substituteThankYouTemplateTokens } from '@/features/registry';
 
@@ -2072,5 +2074,226 @@ describe('ThankYouNotesPage', () => {
       expect(registryAttempt).toBe(3);
     });
     expect(await screen.findByRole('option', { name: 'Stand Mixer (Kitchen)' })).toBeInTheDocument();
+  });
+
+  it('prevents unaffected row re-renders across 50 rows during search typing, offline gift typing, email composer typing, inline row editing, and single-row checkbox toggles', async () => {
+    jest.useFakeTimers();
+    try {
+      const fiftyItems = Array.from({ length: 50 }, (_, index) => ({
+        id: `c-${index}`,
+        name: `Contributor ${index}`,
+        email: `contributor${index}@example.com`,
+        amount: 100 + index,
+        date: '2026-06-05T12:00:00.000Z',
+        thankYouStatus: index % 2 === 0 ? 'Unsent' : 'Sent',
+        thankYouSentAt: index % 2 === 0 ? null : '2026-06-10T12:00:00.000Z',
+        thankYouNote: `Draft note ${index}`,
+        addressLine1: `${100 + index} Main St`,
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        registryItem: {
+          id: `r-${index}`,
+          name: `Gift Item ${index}`,
+          category: 'Kitchen',
+        },
+      }));
+
+      const catalogInvitations = Array.from({ length: 10 }, (_, index) => ({
+        id: `inv-${index}`,
+        code: `CODE${index}`,
+        guestName: `Household Guest ${index}`,
+        householdName: `Household ${index}`,
+        addressLine1: `${200 + index} Oak Ave`,
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78702',
+      }));
+
+      const householdAbortSignals: AbortSignal[] = [];
+
+      (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+        if (url.includes('/api/admin/invitation-codes/catalog?search=')) {
+          if (options?.signal) {
+            householdAbortSignals.push(options.signal);
+          }
+          return new Promise(() => {});
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog?limit=500')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: { items: catalogInvitations } }),
+          });
+        }
+        if (url.includes('/api/registry/items')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: { items: [{ id: 'r-0', name: 'Gift Item 0', category: 'Kitchen' }] },
+            }),
+          });
+        }
+        if (url.includes('/api/admin/thank-you-notes')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              items: fiftyItems,
+              metrics: {
+                total: 50,
+                sent: 25,
+                unsent: 25,
+                notNeeded: 0,
+                thanked: 25,
+                completionPercentage: 50,
+              },
+              pagination: {
+                page: 1,
+                pageSize: 50,
+                totalItems: 50,
+                totalPages: 1,
+              },
+            }),
+          });
+        }
+        return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+      });
+
+      const renderedIds: string[] = [];
+      const handleProfilerRender: ProfilerOnRenderCallback = (id) => {
+        renderedIds.push(id);
+      };
+
+      render(
+        <ToastProvider>
+          <ThankYouNotesClient onProfilerRender={handleProfilerRender} />
+        </ToastProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Contributor 0')).toBeInTheDocument();
+        expect(screen.getByText('Contributor 49')).toBeInTheDocument();
+      });
+
+      // Confirm initial mount profiled all 50 rows
+      const initialRowRenders = renderedIds.filter((id) => id.startsWith('thank-you-row-'));
+      expect(initialRowRenders.length).toBeGreaterThanOrEqual(50);
+
+      // 1. Search typing (within debounce window) -> 0 row renders
+      renderedIds.length = 0;
+      const searchInput = screen.getByPlaceholderText('Search contributor name or gift item...');
+      for (const partial of ['C', 'Co', 'Con', 'Cont']) {
+        fireEvent.change(searchInput, { target: { value: partial } });
+      }
+      expect(renderedIds).toEqual([]);
+
+      // Reset search back to empty before debounce fires so no refetch occurs
+      fireEvent.change(searchInput, { target: { value: '' } });
+      expect(renderedIds).toEqual([]);
+
+      // 2. Offline gift form opening & typing -> 0 row renders
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Record Offline Gift' }));
+      await waitFor(() => {
+        expect(screen.getByLabelText('Contributor Name')).toBeInTheDocument();
+      });
+      fireEvent.change(screen.getByLabelText('Contributor Name'), {
+        target: { value: 'Uncle Bob' },
+      });
+      fireEvent.change(screen.getByLabelText('Gift Value ($)'), {
+        target: { value: '150' },
+      });
+      fireEvent.change(screen.getByLabelText('Address Line 1'), {
+        target: { value: '123 Maple Rd' },
+      });
+      fireEvent.change(screen.getByLabelText('Thank-You Note Draft (Optional)'), {
+        target: { value: 'Thank you so much!' },
+      });
+      expect(renderedIds).toEqual([]);
+
+      // Close offline gift form
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(renderedIds).toEqual([]);
+
+      // 3. Email composer opening & typing -> 0 row renders; switching composerItem resets draft
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Send Email for Contributor 0' }));
+      const dialog0 = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog0).getByLabelText('Recipient Email'), {
+        target: { value: 'custom0@example.com' },
+      });
+      fireEvent.change(within(dialog0).getByLabelText('Email Subject'), {
+        target: { value: 'Custom Subject 0' },
+      });
+      fireEvent.change(within(dialog0).getByLabelText('Message Body'), {
+        target: { value: 'Custom Body 0' },
+      });
+      expect(renderedIds).toEqual([]);
+
+      fireEvent.click(within(dialog0).getByRole('button', { name: 'Cancel' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Send Email for Contributor 1' }));
+      const dialog1 = await screen.findByRole('dialog');
+      expect(within(dialog1).getByLabelText('Recipient Email')).toHaveValue(
+        'contributor1@example.com'
+      );
+      expect(within(dialog1).getByLabelText('Email Subject')).toHaveValue(
+        'Thank you for your generous gift!'
+      );
+      expect(within(dialog1).getByLabelText('Message Body')).toHaveValue('Draft note 1');
+      expect(renderedIds).toEqual([]);
+
+      fireEvent.click(within(dialog1).getByRole('button', { name: 'Cancel' }));
+
+      // 4. Inline row editing on row 0 -> 0 unaffected row renders (rows 1..49)
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Contributor 0' }));
+      await waitFor(() => {
+        expect(screen.getByLabelText('Thank-you note message for Contributor 0')).toBeInTheDocument();
+      });
+      fireEvent.change(screen.getByLabelText('Thank-you note message for Contributor 0'), {
+        target: { value: 'Updated draft note 0' },
+      });
+      fireEvent.change(screen.getByLabelText('Address Line 1 for Contributor 0'), {
+        target: { value: '999 Updated St' },
+      });
+      fireEvent.change(screen.getByLabelText('Search guest household for Contributor 0'), {
+        target: { value: 'Household' },
+      });
+      act(() => {
+        jest.advanceTimersByTime(250);
+      });
+
+      const unaffectedDuringEdit = renderedIds.filter((id) => id !== 'thank-you-row-c-0');
+      expect(unaffectedDuringEdit).toEqual([]);
+      expect(renderedIds.filter((id) => id === 'thank-you-row-c-0').length).toBeGreaterThanOrEqual(
+        1
+      );
+      expect(householdAbortSignals).toHaveLength(1);
+      expect(householdAbortSignals[0]?.aborted).toBe(false);
+
+      // Switching edit to row 1 aborts row 0's active household search and does not re-render rows 2..49
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Contributor 1' }));
+      expect(householdAbortSignals[0]?.aborted).toBe(true);
+      const unaffectedDuringSwitch = renderedIds.filter(
+        (id) => id !== 'thank-you-row-c-0' && id !== 'thank-you-row-c-1'
+      );
+      expect(unaffectedDuringSwitch).toEqual([]);
+
+      // Cancel row 1 edit
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+      // 5. Single-row checkbox toggle -> only row 0 renders, 0 unaffected row renders
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByLabelText('Select contributor Contributor 0'));
+      expect(renderedIds).toEqual(['thank-you-row-c-0']);
+
+      renderedIds.length = 0;
+      fireEvent.click(screen.getByLabelText('Select contributor Contributor 0'));
+      expect(renderedIds).toEqual(['thank-you-row-c-0']);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
