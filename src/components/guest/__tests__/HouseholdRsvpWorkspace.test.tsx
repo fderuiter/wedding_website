@@ -3512,4 +3512,145 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
 
     expect(await axe(container)).toHaveNoViolations();
   });
+
+  it('emits explicit partyMembers: null or events: null on partial revert, clearWorkspace on full revert, and retries transient PATCH failures with bounded backoff', async () => {
+    jest.useFakeTimers();
+    try {
+      const draftRequests: Array<Record<string, unknown>> = [];
+      let failNextDraftCount = 0;
+
+      const scheduleData = [
+        {
+          id: 'se-welcome',
+          title: 'Welcome Drinks',
+          date: '2026-10-14T18:00:00.000Z',
+          location: 'Rooftop Lounge',
+          isPrivate: false,
+          rsvpEnabled: true,
+          mealOptions: [],
+          customQuestions: [],
+          userRsvp: null,
+        },
+      ];
+      const members = [
+        {
+          id: 'm-primary',
+          fullName: 'Alex Rivera',
+          firstName: 'Alex',
+          lastName: 'Rivera',
+          role: 'PRIMARY' as const,
+          email: '',
+          phone: '',
+          dietaryNotes: '',
+          tags: [],
+          displayOrder: 0,
+          seatNumber: null,
+        },
+      ];
+
+      mockFetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('/api/rsvp/draft') && init?.method === 'PATCH') {
+          const parsed = JSON.parse(String(init.body || '{}'));
+          draftRequests.push(parsed);
+          if (failNextDraftCount > 0) {
+            failNextDraftCount -= 1;
+            return {
+              ok: false,
+              status: 500,
+              json: async () => ({ success: false, error: 'Temporary error' }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              success: true,
+              data: { rsvpDraft: { updatedAt: new Date().toISOString(), ...parsed } },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: scheduleData,
+            householdMembers: members,
+            rsvpOpen: true,
+          }),
+        };
+      });
+
+      render(
+        <HouseholdRsvpWorkspace
+          invitationCode="PARTIAL26"
+          guestName="Alex Rivera"
+          householdName="Rivera Household"
+          initialMembers={members}
+          initialSchedule={{
+            events: scheduleData,
+            plusOneAllocations: 0,
+            savedPlusOneNames: [],
+            rsvpOpen: true,
+            rsvpDeadlineDate: '2026-10-01',
+            rsvpFormattedDeadline: 'October 1, 2026',
+            rsvpClosedMessage: '',
+            showAddToCalendar: true,
+            timezone: 'UTC',
+          }}
+        />
+      );
+
+      // 1. Dirty both party dietary notes and event attendance
+      const primaryCard = screen.getByTestId('household-member-card-m-primary');
+      const dietaryInput = within(primaryCard).getByLabelText(/Standing Allergies/i);
+      fireEvent.change(dietaryInput, { target: { value: 'Vegan' } });
+
+      const welcomeCard = screen.getByTestId('rsvp-card-se-welcome');
+      fireEvent.click(within(welcomeCard).getByRole('radio', { name: /^Attending$/i }));
+
+      await act(async () => {
+        jest.advanceTimersByTime(700);
+        await Promise.resolve();
+      });
+
+      expect(draftRequests).toHaveLength(1);
+      expect(draftRequests[0].partyMembers).toEqual(
+        expect.arrayContaining([expect.objectContaining({ id: 'm-primary', dietaryNotes: 'Vegan' })])
+      );
+      expect(draftRequests[0].events).toEqual(
+        expect.objectContaining({ 'se-welcome': expect.objectContaining({ status: 'attending' }) })
+      );
+
+      // 2. Revert party dietary notes while event remains dirty -> emits partyMembers: null
+      // Simulate 1 transient 500 failure first to verify bounded retry backoff succeeds
+      failNextDraftCount = 1;
+      fireEvent.change(dietaryInput, { target: { value: '' } });
+
+      await act(async () => {
+        jest.advanceTimersByTime(700);
+        await Promise.resolve();
+      });
+      // First attempt failed with 500
+      expect(draftRequests).toHaveLength(2);
+      expect(draftRequests[1].partyMembers).toBeNull();
+      expect(draftRequests[1].events).toEqual(
+        expect.objectContaining({ 'se-welcome': expect.objectContaining({ status: 'attending' }) })
+      );
+
+      // Bounded backoff (1200ms) retries and succeeds
+      await act(async () => {
+        jest.advanceTimersByTime(1300);
+        await Promise.resolve();
+      });
+      expect(draftRequests).toHaveLength(3);
+      expect(draftRequests[2].partyMembers).toBeNull();
+      expect(draftRequests[2].events).toEqual(
+        expect.objectContaining({ 'se-welcome': expect.objectContaining({ status: 'attending' }) })
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

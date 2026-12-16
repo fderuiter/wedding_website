@@ -473,10 +473,27 @@ export async function handleRsvpPublicRoutes(
             ? { ...invite.extraFields }
             : {};
         const prevDraft = extractRsvpDraft(baseExtra);
-        if (prevDraft?.address) {
+        const remainingEvents = prevDraft?.events ? { ...prevDraft.events } : undefined;
+        if (remainingEvents) {
+          delete remainingEvents[subEventId];
+        }
+        const nextDraftEvents =
+          remainingEvents && Object.keys(remainingEvents).length > 0
+            ? remainingEvents
+            : undefined;
+        const nextDraftPartyMembers =
+          partyMemberUpdates.length > 0
+            ? undefined
+            : prevDraft?.partyMembers && prevDraft.partyMembers.length > 0
+              ? prevDraft.partyMembers
+              : undefined;
+        const nextDraftAddress = prevDraft?.address;
+        if (nextDraftEvents || nextDraftPartyMembers || nextDraftAddress) {
           baseExtra.rsvpDraft = {
             updatedAt: nowIso,
-            address: prevDraft.address,
+            ...(nextDraftPartyMembers ? { partyMembers: nextDraftPartyMembers } : {}),
+            ...(nextDraftEvents ? { events: nextDraftEvents } : {}),
+            ...(nextDraftAddress ? { address: nextDraftAddress } : {}),
           };
         } else {
           delete baseExtra.rsvpDraft;

@@ -679,21 +679,29 @@ export class SubEventService {
       updatedAt: now.toISOString(),
     };
 
-    const nextPartyMembers =
-      patch.partyMembers !== undefined
-        ? patch.partyMembers
-        : (prevDraft.partyMembers as RsvpDraftData['partyMembers']);
-    if (Array.isArray(nextPartyMembers) && nextPartyMembers.length > 0) {
-      mergedDraft.partyMembers = nextPartyMembers;
+    if (patch.partyMembers === null) {
+      // Explicitly clear partyMembers draft
+    } else {
+      const nextPartyMembers =
+        patch.partyMembers !== undefined
+          ? patch.partyMembers
+          : (prevDraft.partyMembers as RsvpDraftData['partyMembers']);
+      if (Array.isArray(nextPartyMembers) && nextPartyMembers.length > 0) {
+        mergedDraft.partyMembers = nextPartyMembers;
+      }
     }
 
-    const prevEvents =
-      prevDraft.events && typeof prevDraft.events === 'object' && !Array.isArray(prevDraft.events)
-        ? (prevDraft.events as NonNullable<RsvpDraftData['events']>)
-        : undefined;
-    const nextEvents = patch.events !== undefined ? patch.events : prevEvents;
-    if (nextEvents && Object.keys(nextEvents).length > 0) {
-      mergedDraft.events = nextEvents;
+    if (patch.events === null) {
+      // Explicitly clear events draft
+    } else {
+      const prevEvents =
+        prevDraft.events && typeof prevDraft.events === 'object' && !Array.isArray(prevDraft.events)
+          ? (prevDraft.events as NonNullable<RsvpDraftData['events']>)
+          : undefined;
+      const nextEvents = patch.events !== undefined ? patch.events : prevEvents;
+      if (nextEvents && Object.keys(nextEvents).length > 0) {
+        mergedDraft.events = nextEvents;
+      }
     }
 
     if (patch.address === null) {
@@ -2764,10 +2772,27 @@ export class SubEventService {
           !Array.isArray(cleanedExtra.rsvpDraft)
         ) {
           const draftCopy = { ...(cleanedExtra.rsvpDraft as Record<string, unknown>) };
-          delete draftCopy.events;
-          delete draftCopy.partyMembers;
+          if (
+            draftCopy.events &&
+            typeof draftCopy.events === 'object' &&
+            !Array.isArray(draftCopy.events)
+          ) {
+            const eventsCopy = { ...(draftCopy.events as Record<string, unknown>) };
+            for (const submittedSubEventId of deduplicatedBySubEvent.keys()) {
+              delete eventsCopy[submittedSubEventId];
+            }
+            if (Object.keys(eventsCopy).length > 0) {
+              draftCopy.events = eventsCopy;
+            } else {
+              delete draftCopy.events;
+            }
+          }
+          if (options?.partyMembers && options.partyMembers.length > 0) {
+            delete draftCopy.partyMembers;
+          }
           const remainingKeys = Object.keys(draftCopy).filter((k) => k !== 'updatedAt');
           if (remainingKeys.length > 0) {
+            draftCopy.updatedAt = now.toISOString();
             cleanedExtra.rsvpDraft = draftCopy;
           } else {
             delete cleanedExtra.rsvpDraft;

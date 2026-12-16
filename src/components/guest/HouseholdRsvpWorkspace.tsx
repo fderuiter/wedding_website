@@ -507,8 +507,8 @@ function HouseholdRsvpWorkspaceComponent({
           }
           if (chosenFromServer) {
             const hydratedPatch: RsvpDraftPatchInput = {
-              ...(chosenDraft.partyMembers ? { partyMembers: chosenDraft.partyMembers } : {}),
-              ...(chosenDraft.events ? { events: chosenDraft.events } : {}),
+              partyMembers: chosenDraft.partyMembers ?? null,
+              events: chosenDraft.events ?? null,
             };
             lastServerSyncedJsonRef.current = JSON.stringify(hydratedPatch);
             pendingServerDraftSyncLatchRef.current = true;
@@ -724,13 +724,14 @@ function HouseholdRsvpWorkspaceComponent({
         }))
         : undefined;
 
-    if (!partyMembersPatch && Object.keys(dirtyEvents).length === 0) {
+    const hasDirtyEvents = Object.keys(dirtyEvents).length > 0;
+    if (!partyMembersPatch && !hasDirtyEvents) {
       return null;
     }
 
     return {
-      ...(partyMembersPatch ? { partyMembers: partyMembersPatch } : {}),
-      ...(Object.keys(dirtyEvents).length > 0 ? { events: dirtyEvents } : {}),
+      partyMembers: partyMembersPatch ?? null,
+      events: hasDirtyEvents ? dirtyEvents : null,
     };
   }, [
     invitedEvents,
@@ -806,6 +807,10 @@ function HouseholdRsvpWorkspaceComponent({
       return;
     }
 
+    let cancelled = false;
+    const MAX_SYNC_RETRIES = 3;
+    const BASE_RETRY_DELAY_MS = 1200;
+
     if (!currentDraftPatch) {
       if (serverDraftTimerRef.current !== null) {
         clearTimeout(serverDraftTimerRef.current);
@@ -815,40 +820,68 @@ function HouseholdRsvpWorkspaceComponent({
         return;
       }
       const expectedEpoch = draftSyncEpochRef.current;
-      serverDraftTimerRef.current = setTimeout(async () => {
-        serverDraftTimerRef.current = null;
-        if (
-          !isMountedRef.current ||
-          expectedEpoch !== draftSyncEpochRef.current ||
-          hydratedCodeRef.current !== normalizedInviteKey ||
-          !lastServerSyncedJsonRef.current
-        ) {
-          return;
+      const scheduleClear = (delayMs: number, retryAttempt: number) => {
+        if (serverDraftTimerRef.current !== null) {
+          clearTimeout(serverDraftTimerRef.current);
         }
-        try {
-          const res = await fetch(withBasePath('/api/rsvp/draft'), {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ clearWorkspace: true }),
-          });
+        serverDraftTimerRef.current = setTimeout(async () => {
+          serverDraftTimerRef.current = null;
           if (
+            cancelled ||
             !isMountedRef.current ||
             expectedEpoch !== draftSyncEpochRef.current ||
-            hydratedCodeRef.current !== normalizedInviteKey
+            hydratedCodeRef.current !== normalizedInviteKey ||
+            !lastServerSyncedJsonRef.current
           ) {
             return;
           }
-          if (res && res.ok) {
-            lastServerSyncedJsonRef.current = '';
-            setDraftSyncStatus(null);
-            onDraftStatusChangeRef.current?.(null);
+          try {
+            const res = await fetch(withBasePath('/api/rsvp/draft'), {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clearWorkspace: true }),
+            });
+            if (
+              cancelled ||
+              !isMountedRef.current ||
+              expectedEpoch !== draftSyncEpochRef.current ||
+              hydratedCodeRef.current !== normalizedInviteKey
+            ) {
+              return;
+            }
+            if (res && res.ok) {
+              lastServerSyncedJsonRef.current = '';
+              setDraftSyncStatus(null);
+              onDraftStatusChangeRef.current?.(null);
+              return;
+            }
+            const isNonRetryableStatus =
+              Boolean(res) &&
+              typeof res.status === 'number' &&
+              res.status >= 400 &&
+              res.status < 500 &&
+              res.status !== 429;
+            if (!isNonRetryableStatus && retryAttempt < MAX_SYNC_RETRIES) {
+              scheduleClear(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+            }
+          } catch {
+            if (
+              !cancelled &&
+              isMountedRef.current &&
+              expectedEpoch === draftSyncEpochRef.current &&
+              hydratedCodeRef.current === normalizedInviteKey &&
+              retryAttempt < MAX_SYNC_RETRIES
+            ) {
+              scheduleClear(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+            }
           }
-        } catch {
-          // Best-effort clear of reverted server draft
-        }
-      }, 600);
+        }, delayMs);
+      };
+
+      scheduleClear(600, 0);
 
       return () => {
+        cancelled = true;
         if (serverDraftTimerRef.current !== null) {
           clearTimeout(serverDraftTimerRef.current);
           serverDraftTimerRef.current = null;
@@ -856,58 +889,78 @@ function HouseholdRsvpWorkspaceComponent({
       };
     }
 
-    if (serverDraftTimerRef.current !== null) {
-      clearTimeout(serverDraftTimerRef.current);
-    }
     const patchSnapshot = currentDraftPatch;
     const expectedEpoch = draftSyncEpochRef.current;
-    serverDraftTimerRef.current = setTimeout(async () => {
-      serverDraftTimerRef.current = null;
-      if (
-        !isMountedRef.current ||
-        expectedEpoch !== draftSyncEpochRef.current ||
-        hydratedCodeRef.current !== normalizedInviteKey
-      ) {
-        return;
+    const schedulePatch = (delayMs: number, retryAttempt: number) => {
+      if (serverDraftTimerRef.current !== null) {
+        clearTimeout(serverDraftTimerRef.current);
       }
-      const patchJson = JSON.stringify(patchSnapshot);
-      if (patchJson === lastServerSyncedJsonRef.current) return;
-      try {
-        setDraftSyncStatus('Saving draft...');
-        onDraftStatusChangeRef.current?.('Saving draft...');
-        const res = await fetch(withBasePath('/api/rsvp/draft'), {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: patchJson,
-        });
+      serverDraftTimerRef.current = setTimeout(async () => {
+        serverDraftTimerRef.current = null;
         if (
+          cancelled ||
           !isMountedRef.current ||
           expectedEpoch !== draftSyncEpochRef.current ||
           hydratedCodeRef.current !== normalizedInviteKey
         ) {
           return;
         }
-        if (res && res.ok) {
-          lastServerSyncedJsonRef.current = patchJson;
-          setDraftSyncStatus('Draft auto-saved');
-          onDraftStatusChangeRef.current?.('Draft auto-saved');
-        } else {
+        const patchJson = JSON.stringify(patchSnapshot);
+        if (patchJson === lastServerSyncedJsonRef.current) return;
+        try {
+          setDraftSyncStatus('Saving draft...');
+          onDraftStatusChangeRef.current?.('Saving draft...');
+          const res = await fetch(withBasePath('/api/rsvp/draft'), {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: patchJson,
+          });
+          if (
+            cancelled ||
+            !isMountedRef.current ||
+            expectedEpoch !== draftSyncEpochRef.current ||
+            hydratedCodeRef.current !== normalizedInviteKey
+          ) {
+            return;
+          }
+          if (res && res.ok) {
+            lastServerSyncedJsonRef.current = patchJson;
+            setDraftSyncStatus('Draft auto-saved');
+            onDraftStatusChangeRef.current?.('Draft auto-saved');
+            return;
+          }
           setDraftSyncStatus(null);
           onDraftStatusChangeRef.current?.(null);
+          const isNonRetryableStatus =
+            Boolean(res) &&
+            typeof res.status === 'number' &&
+            res.status >= 400 &&
+            res.status < 500 &&
+            res.status !== 429;
+          if (!isNonRetryableStatus && retryAttempt < MAX_SYNC_RETRIES) {
+            schedulePatch(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+          }
+        } catch {
+          if (
+            !cancelled &&
+            isMountedRef.current &&
+            expectedEpoch === draftSyncEpochRef.current &&
+            hydratedCodeRef.current === normalizedInviteKey
+          ) {
+            setDraftSyncStatus(null);
+            onDraftStatusChangeRef.current?.(null);
+            if (retryAttempt < MAX_SYNC_RETRIES) {
+              schedulePatch(BASE_RETRY_DELAY_MS * 2 ** retryAttempt, retryAttempt + 1);
+            }
+          }
         }
-      } catch {
-        if (
-          isMountedRef.current &&
-          expectedEpoch === draftSyncEpochRef.current &&
-          hydratedCodeRef.current === normalizedInviteKey
-        ) {
-          setDraftSyncStatus(null);
-          onDraftStatusChangeRef.current?.(null);
-        }
-      }
-    }, 600);
+      }, delayMs);
+    };
+
+    schedulePatch(600, 0);
 
     return () => {
+      cancelled = true;
       if (serverDraftTimerRef.current !== null) {
         clearTimeout(serverDraftTimerRef.current);
         serverDraftTimerRef.current = null;

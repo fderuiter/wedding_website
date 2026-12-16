@@ -125,8 +125,8 @@ export const RsvpDraftAddressSchema = z.object({
 });
 
 export const RsvpDraftPatchSchema = z.object({
-  partyMembers: z.array(RsvpDraftPartyMemberSchema).max(25).optional(),
-  events: z.record(z.string().max(100), RsvpDraftEventItemSchema).optional(),
+  partyMembers: z.array(RsvpDraftPartyMemberSchema).max(25).nullable().optional(),
+  events: z.record(z.string().max(100), RsvpDraftEventItemSchema).nullable().optional(),
   address: RsvpDraftAddressSchema.nullable().optional(),
   clear: z.boolean().optional(),
   clearWorkspace: z.boolean().optional(),
@@ -276,7 +276,12 @@ export function applyRsvpDraftPatch(
     return { nextExtraFields: baseExtra, draft: null };
   }
 
-  const mergedEvents = patch.events !== undefined ? patch.events : prev?.events;
+  const mergedEvents =
+    patch.events === null
+      ? undefined
+      : patch.events !== undefined
+        ? patch.events
+        : prev?.events;
 
   const nextAddress =
     patch.address === null
@@ -286,7 +291,11 @@ export function applyRsvpDraftPatch(
         : prev?.address;
 
   const nextPartyMembers =
-    patch.partyMembers !== undefined ? patch.partyMembers : prev?.partyMembers;
+    patch.partyMembers === null
+      ? undefined
+      : patch.partyMembers !== undefined
+        ? patch.partyMembers
+        : prev?.partyMembers;
 
   const hasContent =
     Boolean(nextPartyMembers && nextPartyMembers.length > 0) ||
