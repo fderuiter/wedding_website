@@ -2584,5 +2584,88 @@ describe('check-docker-build', () => {
         ])
       );
     });
+
+    it('passes when .devcontainer/Dockerfile pins a matching @sha256 digest', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'Dockerfile'),
+        [
+          `FROM node:22-bookworm-slim@${NODE_DIGEST}`,
+          'RUN apt-get update && apt-get install -y --no-install-recommends git openssl ca-certificates && rm -rf /var/lib/apt/lists/*',
+          '',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'docker-compose.yml'),
+        [
+          'services:',
+          '  app:',
+          '    build:',
+          '      context: .',
+          '      dockerfile: Dockerfile',
+          '    command: sleep infinity',
+          '  db:',
+          `    image: postgres:15-alpine@${POSTGRES_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            dockerComposeFile: 'docker-compose.yml',
+            service: 'app',
+            workspaceFolder: '/workspaces/wedding_website',
+          },
+          null,
+          2
+        )
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('rejects an unpinned FROM image in .devcontainer/Dockerfile', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'Dockerfile'),
+        ['FROM node:22-bookworm-slim', 'RUN echo ok', ''].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.devcontainer/Dockerfile',
+            imageRef: 'node:22-bookworm-slim',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects a drifted FROM digest in .devcontainer/Dockerfile', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'Dockerfile'),
+        [`FROM node:22-bookworm-slim@${ALT_DIGEST}`, 'RUN echo ok', ''].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.devcontainer/Dockerfile',
+            imageRef: `node:22-bookworm-slim@${ALT_DIGEST}`,
+            reason: expect.stringContaining('does not match'),
+          }),
+        ])
+      );
+    });
   });
 });
