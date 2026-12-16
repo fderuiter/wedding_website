@@ -141,6 +141,14 @@ export function getShowcasePortalBasePath(basePathOverride?: string): string {
 }
 
 /**
+ * Returns `true` only when the unified GitHub Pages showcase bundle mounts
+ * sibling portals (`/`, `/api/`, and `/storybook/`) alongside the static demo.
+ */
+export function hasSiblingShowcasePortals(): boolean {
+  return process.env.NEXT_PUBLIC_SHOWCASE_PORTALS === 'true';
+}
+
+/**
  * Builds a subpath-safe sibling showcase URL (`/`, `/api/`, or `/storybook/`)
  * relative to the active `NEXT_PUBLIC_BASE_PATH` deployment prefix.
  */

@@ -53,11 +53,13 @@ function renderWithDemo(enabled: boolean, withToolbar = false) {
 
 describe('ProjectInfo Page', () => {
   const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+  const originalShowcasePortals = process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
 
   beforeEach(() => {
     window.__STATIC_DEMO_INSTALLED__?.uninstall();
     window.localStorage.clear();
     delete process.env.NEXT_PUBLIC_BASE_PATH;
+    delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
   });
 
   afterEach(() => {
@@ -65,6 +67,11 @@ describe('ProjectInfo Page', () => {
       delete process.env.NEXT_PUBLIC_BASE_PATH;
     } else {
       process.env.NEXT_PUBLIC_BASE_PATH = originalBasePath;
+    }
+    if (originalShowcasePortals === undefined) {
+      delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
+    } else {
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = originalShowcasePortals;
     }
     document.documentElement.classList.remove('dark');
   });
@@ -126,12 +133,24 @@ describe('ProjectInfo Page', () => {
     }
   });
 
-  it('exposes subpath-safe showcase links in demo mode only and omits them in standalone mode', async () => {
+  it('exposes subpath-safe showcase links only in demo mode when NEXT_PUBLIC_SHOWCASE_PORTALS is true', async () => {
     process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
 
     const standalone = renderWithDemo(false);
     expect(screen.queryByTestId('project-info-showcase-links')).not.toBeInTheDocument();
     standalone.unmount();
+
+    const localDemo = renderWithDemo(true);
+    expect(
+      await screen.findByRole('heading', { level: 1, name: /about this project/i })
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('project-info-showcase-links')).not.toBeInTheDocument();
+    localDemo.unmount();
+
+    process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = 'true';
+    const standaloneWithFlag = renderWithDemo(false);
+    expect(screen.queryByTestId('project-info-showcase-links')).not.toBeInTheDocument();
+    standaloneWithFlag.unmount();
 
     renderWithDemo(true);
     expect(await screen.findByTestId('project-info-showcase-links')).toBeInTheDocument();

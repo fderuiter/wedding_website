@@ -920,6 +920,7 @@ jobs:
         timeout-minutes: 10
         env:
           NEXT_PUBLIC_BASE_PATH: ${{ needs.changes.outputs.demo_base_path }}
+          NEXT_PUBLIC_SHOWCASE_PORTALS: 'true'
           SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}
         run: |
           set -o pipefail
@@ -1647,7 +1648,7 @@ jobs:
           if [ "$BUILT_DEMO_BASE" != "$EXPECTED_DEMO_BASE" ] || [ "$BUILT_DEMO_SITE_BASE_URL" != "$EXPECTED_DEMO_SITE_BASE_URL" ]; then
             echo "Rebuilding static demo for Pages base path: ${EXPECTED_DEMO_BASE} (${EXPECTED_DEMO_SITE_BASE_URL})"
             set -o pipefail
-            SITE_BASE_URL="$EXPECTED_DEMO_SITE_BASE_URL" NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export 2>&1 | tee static-export-build.log
+            SITE_BASE_URL="$EXPECTED_DEMO_SITE_BASE_URL" NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" NEXT_PUBLIC_SHOWCASE_PORTALS="true" npm run build:export 2>&1 | tee static-export-build.log
             if grep -Fq "[PageQueryError]" static-export-build.log; then
               echo "Error: Static export emitted [PageQueryError] diagnostics during prerendering!"
               rm -f static-export-build.log

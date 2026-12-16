@@ -150,6 +150,7 @@ function renderDemoShell(isStaticExport = true, extraChild?: React.ReactNode) {
 
 describe('DemoToolbar & DemoProvider', () => {
   const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+  const originalShowcasePortals = process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
 
   beforeEach(() => {
     mockPathname = '/';
@@ -157,6 +158,7 @@ describe('DemoToolbar & DemoProvider', () => {
     window.__STATIC_DEMO_INSTALLED__?.uninstall();
     window.localStorage.clear();
     delete process.env.NEXT_PUBLIC_BASE_PATH;
+    delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
   });
 
   afterEach(() => {
@@ -164,6 +166,11 @@ describe('DemoToolbar & DemoProvider', () => {
       delete process.env.NEXT_PUBLIC_BASE_PATH;
     } else {
       process.env.NEXT_PUBLIC_BASE_PATH = originalBasePath;
+    }
+    if (originalShowcasePortals === undefined) {
+      delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
+    } else {
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = originalShowcasePortals;
     }
   });
 
@@ -223,8 +230,24 @@ describe('DemoToolbar & DemoProvider', () => {
     }
   });
 
-  it('renders subpath-safe showcase links to /, /api/, and /storybook/ plus persistent Star on GitHub CTA in both expanded and collapsed toolbar states', async () => {
+  it('renders subpath-safe showcase links only when NEXT_PUBLIC_SHOWCASE_PORTALS is true while keeping Star on GitHub persistent', async () => {
     process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+
+    // Standalone static export without sibling portals mounted
+    const standaloneDemo = renderDemoShell(true);
+    await screen.findByTestId('demo-toolbar-toggle');
+    expect(screen.queryByTestId('demo-showcase-links')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('demo-link-docs')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('demo-link-api')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('demo-link-storybook')).not.toBeInTheDocument();
+    expect(screen.getByTestId('demo-link-github')).toHaveAttribute(
+      'href',
+      'https://github.com/fderuiter/wedding_website'
+    );
+    standaloneDemo.unmount();
+
+    // Unified GitHub Pages bundle with sibling portals mounted
+    process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = 'true';
     const { unmount } = renderDemoShell(true);
 
     const assertShowcaseLinks = (expectedPrefix: string) => {
@@ -552,8 +575,10 @@ describe('DemoToolbar & DemoProvider', () => {
 
   it('resolves the single Docs Portal link across GitHub Pages subpath base paths and sets staticDemo document attribute', async () => {
     const prevBase = process.env.NEXT_PUBLIC_BASE_PATH;
+    const prevShowcasePortals = process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
     try {
       process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = 'true';
       const { unmount } = renderDemoShell(true);
       expect(await screen.findByTestId('demo-link-docs')).toHaveAttribute(
         'href',
@@ -568,6 +593,11 @@ describe('DemoToolbar & DemoProvider', () => {
         delete process.env.NEXT_PUBLIC_BASE_PATH;
       } else {
         process.env.NEXT_PUBLIC_BASE_PATH = prevBase;
+      }
+      if (prevShowcasePortals === undefined) {
+        delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
+      } else {
+        process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = prevShowcasePortals;
       }
     }
   });

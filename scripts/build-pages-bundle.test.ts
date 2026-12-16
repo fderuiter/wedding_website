@@ -356,6 +356,7 @@ describe('build-pages-bundle', () => {
       expect(recordedCalls[0].env.VITEPRESS_BASE).toBe('/wedding_website/');
       expect(recordedCalls[1].env.STATIC_EXPORT).toBe('true');
       expect(recordedCalls[1].env.NEXT_PUBLIC_BASE_PATH).toBe('/wedding_website/demo');
+      expect(recordedCalls[1].env.NEXT_PUBLIC_SHOWCASE_PORTALS).toBe('true');
       expect(recordedCalls[1].env.SITE_BASE_URL).toBe(
         'https://fderuiter.github.io/wedding_website/demo'
       );

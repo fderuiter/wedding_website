@@ -401,6 +401,7 @@ export function buildPagesBundle(options = {}) {
       {
         STATIC_EXPORT: 'true',
         NEXT_PUBLIC_BASE_PATH: config.demoBasePath,
+        NEXT_PUBLIC_SHOWCASE_PORTALS: 'true',
         ...(config.demoSiteBaseUrl ? { SITE_BASE_URL: config.demoSiteBaseUrl } : {}),
       }
     );
