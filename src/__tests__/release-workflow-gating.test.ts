@@ -2300,6 +2300,7 @@ process.exit(1);
     const verifySection = ciWorkflow.split(/\n  doc-drift-comment:\n/)[0] ?? '';
     expect(verifySection).not.toContain('run: npm run prisma:generate');
     expect(verifySection).toContain('db_image: ${{ steps.resolve-db-image.outputs.db_image }}');
+    expect(verifySection).toContain('mirror.gcr.io/library/${image}');
     expect(verifySection).toContain('uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0');
     for (const cachedVerifyFile of [
       '.eslintcache',
@@ -2384,6 +2385,10 @@ process.exit(1);
     expect(unitTestDbSection).toContain('--selectProjects db-serial');
 
     const nextBuildSection = extractJobSection(ciWorkflow, 'next-build');
+    expect(nextBuildSection).toContain('image: ${{ needs.changes.outputs.db_image }}');
+    expect(nextBuildSection).toContain(
+      'DATABASE_URL: postgresql://wedding:wedding123@127.0.0.1:5432/wedding_test?schema=public'
+    );
     const checkStandaloneIdx = nextBuildSection.indexOf('run: npm run check:standalone -- --standalone-only');
     const testStandaloneIdx = nextBuildSection.indexOf('run: npm run test:standalone');
     const uploadNextArtifactIdx = nextBuildSection.indexOf('name: next-build-artifact');
