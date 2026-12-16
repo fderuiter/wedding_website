@@ -796,4 +796,70 @@ describe('Split-household seating backend, export, PDF, and static demo fixes', 
       );
     });
   });
+
+  describe('Landmark conversion with split households', () => {
+    it('unassigns only split-household members at the converted table and preserves members on other tables when converting to a landmark', async () => {
+      const existingTable = {
+        id: 'tbl-kids',
+        name: 'Kids Table',
+        shape: 'round',
+        capacity: 6,
+        x: 100,
+        y: 100,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+      };
+      const splitInv = {
+        id: 'inv-chen',
+        code: 'CHEN1',
+        guestName: 'Elena Chen',
+        tableId: 'tbl-main',
+        seatNumber: 1,
+        plusOneSeatNumbers: [2],
+        plusOneAllocations: 2,
+        used: true,
+        isSample: false,
+        partyTags: [],
+        subEventRsvps: [],
+        members: [
+          { id: 'm-elena', invitationCodeId: 'inv-chen', fullName: 'Elena Chen', role: 'PRIMARY', displayOrder: 0, tableId: 'tbl-main', seatNumber: 1 },
+          { id: 'm-david', invitationCodeId: 'inv-chen', fullName: 'David Chen', role: 'PARTNER', displayOrder: 1, tableId: 'tbl-main', seatNumber: 2 },
+          { id: 'm-leo', invitationCodeId: 'inv-chen', fullName: 'Leo Chen', role: 'CHILD', displayOrder: 2, tableId: 'tbl-kids', seatNumber: 5 },
+        ],
+      };
+
+      mockPrisma.invitationCode.findMany.mockReset();
+      mockPrisma.householdMember.findMany.mockReset();
+      mockPrisma.seatingTable.update.mockResolvedValueOnce({
+        ...existingTable,
+        shape: 'dance-floor',
+        capacity: 0,
+        invitationCodes: [splitInv],
+      });
+      mockPrisma.invitationCode.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([splitInv]);
+      mockPrisma.householdMember.findMany.mockResolvedValueOnce([
+        splitInv.members[2],
+      ]);
+
+      const updated = await service.update('tbl-kids', { shape: 'dance-floor' }, 'admin@example.com');
+
+      expect(updated.shape).toBe('dance-floor');
+      expect(updated.capacity).toBe(0);
+      expect(updated.invitationCodes).toEqual([]);
+      // Only HouseholdMember rows seated at tbl-kids are cleared; Elena & David at tbl-main are untouched
+      expect(mockPrisma.householdMember.updateMany).toHaveBeenCalledWith({
+        where: { tableId: 'tbl-kids' },
+        data: { tableId: null, seatNumber: null },
+      });
+      // Legacy InvitationCode fields for inv-chen are synced via bulk $executeRaw preserving tbl-main
+      expect(mockPrisma.$executeRaw).toHaveBeenCalled();
+      const rawArgs = JSON.stringify(mockPrisma.$executeRaw.mock.calls.flatMap((c) => c));
+      expect(rawArgs).toContain('inv-chen');
+      expect(rawArgs).toContain('tbl-main');
+    });
+  });
 });

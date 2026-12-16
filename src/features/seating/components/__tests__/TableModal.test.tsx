@@ -363,4 +363,127 @@ describe('TableModal component', () => {
     expect(note).toBeInTheDocument();
     expect(note).toHaveTextContent(/Rendered floorplan & PDF bounds automatically expand to 309 × 309 px/i);
   });
+
+  test('shows inline warning banner and requires alertdialog confirmation when converting an occupied table to a landmark', async () => {
+    const confirmSpy = jest.spyOn(window, 'confirm');
+    const occupiedTable: SeatingTableDTO = {
+      ...mockTable,
+      name: 'Head Table',
+      capacity: 8,
+      invitationCodes: [
+        {
+          id: 'g1',
+          code: 'G1',
+          guestName: 'Alice Smith',
+          tableId: 'table-1',
+          seatNumber: 1,
+          plusOneAllocations: 1,
+        },
+        {
+          id: 'g2',
+          code: 'G2',
+          guestName: 'Bob Jones',
+          tableId: 'table-1',
+          seatNumber: 3,
+          plusOneAllocations: 0,
+        },
+      ] as unknown as NonNullable<SeatingTableDTO['invitationCodes']>,
+    };
+
+    render(<TableModal {...defaultProps} table={occupiedTable} />);
+
+    // Initially a guest table — no landmark warning banner
+    expect(screen.queryByTestId('landmark-conversion-warning')).not.toBeInTheDocument();
+
+    // Select a landmark shape -> warm amber warning banner appears with exact seated count (3)
+    const shapeSelect = screen.getByLabelText(/Table Shape/i);
+    fireEvent.change(shapeSelect, { target: { value: 'dance-floor' } });
+
+    const warningBanner = screen.getByTestId('landmark-conversion-warning');
+    expect(warningBanner).toHaveAttribute('role', 'alert');
+    expect(warningBanner).toHaveTextContent(/3 seated guests will be unassigned/i);
+    expect(warningBanner).toHaveTextContent(/Saving Head Table as a Dance Floor landmark moves all 3 seated guests back to Unassigned Guests/i);
+
+    // Switching back to a guest table hides the landmark warning banner
+    fireEvent.change(shapeSelect, { target: { value: 'round' } });
+    expect(screen.queryByTestId('landmark-conversion-warning')).not.toBeInTheDocument();
+
+    // Switch back to Dance Floor and submit -> opens confirmation alertdialog
+    fireEvent.change(shapeSelect, { target: { value: 'dance-floor' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+
+    const confirmDialog = await screen.findByRole('alertdialog');
+    expect(confirmDialog).toHaveTextContent(/3 seated guests/i);
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(defaultProps.onSave).not.toHaveBeenCalled();
+
+    // Declining confirmation aborts submission and keeps modal open
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(defaultProps.onSave).not.toHaveBeenCalled();
+    expect(defaultProps.onClose).not.toHaveBeenCalled();
+
+    // Submitting again and confirming persists landmark with capacity 0
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+    const secondDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(secondDialog).getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect(defaultProps.onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'table-1',
+          name: 'Head Table',
+          shape: 'dance-floor',
+          capacity: 0,
+        })
+      );
+      expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
+    });
+
+    confirmSpy.mockRestore();
+  });
+
+  test('does not show landmark warning or confirmation dialog for empty tables or newly created landmarks', () => {
+    const emptyTable: SeatingTableDTO = {
+      ...mockTable,
+      invitationCodes: [],
+    };
+
+    const { unmount } = render(<TableModal {...defaultProps} table={emptyTable} />);
+    fireEvent.change(screen.getByLabelText(/Table Shape/i), { target: { value: 'bar' } });
+
+    expect(screen.queryByTestId('landmark-conversion-warning')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Save Changes/i }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(defaultProps.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'table-1',
+        shape: 'bar',
+        capacity: 0,
+      })
+    );
+    expect(defaultProps.onClose).toHaveBeenCalledTimes(1);
+
+    unmount();
+    jest.clearAllMocks();
+
+    // Newly created landmark also skips warning and confirmation
+    render(<TableModal {...defaultProps} table={null} />);
+    fireEvent.change(screen.getByLabelText(/Table Name/i), { target: { value: 'DJ Area' } });
+    fireEvent.change(screen.getByLabelText(/Table Shape/i), { target: { value: 'dj' } });
+
+    expect(screen.queryByTestId('landmark-conversion-warning')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Create Table/i }));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(defaultProps.onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'DJ Area',
+        shape: 'dj',
+        capacity: 0,
+      })
+    );
+  });
 });

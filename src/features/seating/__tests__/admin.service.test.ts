@@ -1464,5 +1464,95 @@ describe('SeatingTableAdminService', () => {
         expect.objectContaining({ id: 'occ-1', seatNumber: null })
       );
     });
+
+    it('unassigns legacy seated guests (including plusOneSeatNumbers), writes batch audit snapshots, and returns invitationCodes: [] when converting a table to a landmark', async () => {
+      const legacyOccupants = [
+        {
+          id: 'g-1',
+          code: 'G1',
+          guestName: 'Alice Smith',
+          tableId: 'table-head',
+          seatNumber: 1,
+          plusOneSeatNumbers: [2],
+        },
+        {
+          id: 'g-2',
+          code: 'G2',
+          guestName: 'Bob Jones',
+          tableId: 'table-head',
+          seatNumber: 3,
+          plusOneSeatNumbers: [],
+        },
+      ];
+
+      mockTxSeatingTableUpdate.mockResolvedValueOnce({
+        id: 'table-head',
+        name: 'Head Table',
+        shape: 'dance-floor',
+        capacity: 0,
+        x: 200,
+        y: 150,
+        width: 200,
+        height: 200,
+        rotation: 0,
+        invitationCodes: legacyOccupants,
+      });
+      mockTxInvitationCodeFindMany.mockResolvedValueOnce(legacyOccupants);
+      mockTxInvitationCodeUpdateMany.mockResolvedValueOnce({ count: 2 });
+
+      const updated = await service.update('table-head', { shape: 'dance-floor' }, 'Coordinator');
+
+      expect(mockTxSeatingTableUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'table-head' },
+          data: expect.objectContaining({
+            shape: 'dance-floor',
+            capacity: 0,
+          }),
+        })
+      );
+      expect(mockTxInvitationCodeUpdateMany).toHaveBeenCalledWith({
+        where: { tableId: 'table-head' },
+        data: { tableId: null, seatNumber: null, plusOneSeatNumbers: [] },
+      });
+      expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+        'InvitationCode',
+        [
+          {
+            entityId: 'g-1',
+            data: {
+              tableId: null,
+              seatNumber: null,
+              plusOneSeatNumbers: [],
+              action: 'convertToLandmark',
+            },
+          },
+          {
+            entityId: 'g-2',
+            data: {
+              tableId: null,
+              seatNumber: null,
+              action: 'convertToLandmark',
+            },
+          },
+        ],
+        'Coordinator',
+        expect.any(Object)
+      );
+      expect(updated.capacity).toBe(0);
+      expect(updated.invitationCodes).toEqual([]);
+      expect(createAuditSnapshot).toHaveBeenCalledWith(
+        'SeatingTable',
+        'table-head',
+        expect.objectContaining({
+          id: 'table-head',
+          shape: 'dance-floor',
+          capacity: 0,
+          invitationCodes: [],
+        }),
+        'Coordinator',
+        expect.any(Object)
+      );
+    });
   });
 });

@@ -522,6 +522,38 @@ function collectClaimedSeatsByTable(
   return claimedSeatsByTable;
 }
 
+function unseatGuestsAtTable(
+  guests: InvitationCodeDTO[],
+  tableId: string
+): InvitationCodeDTO[] {
+  return guests.map((g) => {
+    if (Array.isArray(g.members) && g.members.length > 0) {
+      const hasMemberAtTable = g.members.some((m) => m.tableId === tableId);
+      if (hasMemberAtTable) {
+        const nextMembers = g.members.map((m) =>
+          m.tableId === tableId ? { ...m, tableId: null, seatNumber: null } : m
+        );
+        const synced = computeSyncedGuestLegacyFields(g, nextMembers);
+        return {
+          ...g,
+          tableId: synced.tableId,
+          seatNumber: synced.seatNumber,
+          plusOneSeatNumbers: synced.plusOneSeatNumbers,
+          members: nextMembers,
+        };
+      }
+    }
+    return g.tableId === tableId
+      ? syncGuestMemberSeatNumbers(
+        { ...g, tableId: null, seatNumber: null, plusOneSeatNumbers: [] },
+        null,
+        null,
+        []
+      )
+      : g;
+  });
+}
+
 function pruneUndoStackForTable(
   stack: SeatingUndoSnapshot[] | undefined,
   deletedTableId: string
@@ -1374,6 +1406,16 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
       );
       const mergedTarget = nextTablesList.find((t) => t.id === updatedTable.id);
 
+      if (mergedTarget && isLandmarkTable(mergedTarget)) {
+        const nextGuests = unseatGuestsAtTable(state.guests, mergedTarget.id);
+        return {
+          ...state,
+          guests: nextGuests,
+          tables: reconcileSyncedTables(state.tables, syncTablesWithGuests(nextTablesList, nextGuests)),
+          undoStack: pruneUndoStackForTable(state.undoStack, mergedTarget.id),
+        };
+      }
+
       const serverGuestMap = new Map<string, InvitationCodeDTO>();
       if (Array.isArray(updatedTable.invitationCodes)) {
         for (const ic of updatedTable.invitationCodes) {
@@ -1572,32 +1614,7 @@ export function seatingReducer(state: SeatingState, action: SeatingAction): Seat
 
     case 'DELETE_TABLE': {
       const { tableId } = action.payload;
-      const nextGuests = state.guests.map((g) => {
-        if (Array.isArray(g.members) && g.members.length > 0) {
-          const hasMemberAtTable = g.members.some((m) => m.tableId === tableId);
-          if (hasMemberAtTable) {
-            const nextMembers = g.members.map((m) =>
-              m.tableId === tableId ? { ...m, tableId: null, seatNumber: null } : m
-            );
-            const synced = computeSyncedGuestLegacyFields(g, nextMembers);
-            return {
-              ...g,
-              tableId: synced.tableId,
-              seatNumber: synced.seatNumber,
-              plusOneSeatNumbers: synced.plusOneSeatNumbers,
-              members: nextMembers,
-            };
-          }
-        }
-        return g.tableId === tableId
-          ? syncGuestMemberSeatNumbers(
-            { ...g, tableId: null, seatNumber: null, plusOneSeatNumbers: [] },
-            null,
-            null,
-            []
-          )
-          : g;
-      });
+      const nextGuests = unseatGuestsAtTable(state.guests, tableId);
       const nextTables = state.tables
         .filter((t) => t.id !== tableId)
         .map((t) => ({ ...t, invitationCodes: [] }));
