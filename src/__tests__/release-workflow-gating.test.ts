@@ -520,7 +520,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const alignDemoRun = prepareDocsSteps[alignDemoIdx]?.run ?? '';
     expect(alignDemoRun).toContain('set -o pipefail');
     expect(alignDemoRun).toContain(
-      'NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" npm run build:export 2>&1 | tee static-export-build.log'
+      'NEXT_PUBLIC_BASE_PATH="$EXPECTED_DEMO_BASE" NEXT_PUBLIC_SHOWCASE_PORTALS="true" npm run build:export 2>&1 | tee static-export-build.log'
     );
     expect(alignDemoRun).toContain('grep -Fq "[PageQueryError]" static-export-build.log');
     expect(alignDemoRun).toContain('rm -f static-export-build.log');

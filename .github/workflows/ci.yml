@@ -41,6 +41,7 @@ jobs:
 
       - name: Export Verified PostgreSQL Service Image Digest
         id: resolve-db-image
+        timeout-minutes: 2
         run: |
           DB_IMAGE=$(node -e '
             const fs = require("fs");
@@ -70,7 +71,7 @@ jobs:
               console.error("Invalid or unpinned services.db.image in docker-compose.yml:", image);
               process.exit(1);
             }
-            process.stdout.write(image);
+            process.stdout.write(`mirror.gcr.io/library/${image}`);
           ')
           echo "db_image=${DB_IMAGE}" >> "$GITHUB_OUTPUT"
 
@@ -576,6 +577,9 @@ jobs:
       - name: Verify Standalone Output Portability
         timeout-minutes: 3
         run: npm run check:standalone -- --standalone-only
+      - name: Configure Docker Hub Registry Mirror
+        timeout-minutes: 2
+        uses: ./.github/actions/configure-docker-mirror
       - name: Run Standalone Execution Smoke Test
         timeout-minutes: 5
         run: npm run test:standalone
@@ -609,9 +613,19 @@ jobs:
         with:
           skip-next-typegen: 'true'
 
+      - name: Configure Docker Hub Registry Mirror
+        timeout-minutes: 2
+        uses: ./.github/actions/configure-docker-mirror
+
       - name: Set up Docker Buildx
         timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: |
+            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Expose GitHub Runtime for BuildKit Cache
         if: github.event_name != 'pull_request'
@@ -753,9 +767,19 @@ jobs:
         with:
           node-version-file: '.nvmrc'
 
+      - name: Configure Docker Hub Registry Mirror
+        timeout-minutes: 2
+        uses: ./.github/actions/configure-docker-mirror
+
       - name: Set up Docker Buildx
         timeout-minutes: 3
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: |
+            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
 
       - name: Expose GitHub Runtime for BuildKit Cache
         if: github.event_name != 'pull_request'
