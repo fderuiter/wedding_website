@@ -281,6 +281,77 @@ describe('useAdminEntityOrchestration', () => {
       expect(mockApiClient.put).toHaveBeenCalledWith('/api/registry/items/35', { name: 'Gift 35' });
     });
 
+    it('useAdminRegistry fires /api/admin/external-registries in parallel before /api/registry/items?limit=500 resolves and skips both when disabled', async () => {
+      let resolveItems!: (_value: unknown) => void;
+      const itemsPromise = new Promise((resolve) => {
+        resolveItems = resolve;
+      });
+      const storeEnvelope = {
+        items: [
+          { id: 'store-1', name: 'Crate & Barrel', url: 'https://cb.example', displayOrder: 0 },
+        ],
+        total: 1,
+        page: 1,
+        limit: 100,
+        totalPages: 1,
+      };
+
+      mockApiClient.get.mockImplementation((url: string) => {
+        if (url === '/api/registry/items?limit=500') {
+          return itemsPromise;
+        }
+        if (url === '/api/admin/external-registries?orderBy=displayOrder&orderDir=asc&limit=100') {
+          return Promise.resolve(storeEnvelope);
+        }
+        return Promise.resolve([]);
+      });
+
+      const { result } = renderHook(() => useAdminRegistry(), {
+        wrapper: createWrapper(queryClient),
+      });
+
+      await waitFor(() => {
+        expect(mockApiClient.get).toHaveBeenCalledWith(
+          '/api/admin/external-registries?orderBy=displayOrder&orderDir=asc&limit=100'
+        );
+      });
+
+      expect(mockApiClient.get).toHaveBeenCalledWith('/api/registry/items?limit=500');
+      expect(result.current.isLoading).toBe(true);
+      await waitFor(() => {
+        expect(result.current.externalStores).toHaveLength(1);
+      });
+
+      await act(async () => {
+        resolveItems([{ id: 'item-1', name: 'Kettle', displayOrder: 0 }]);
+        await itemsPromise;
+      });
+
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+        expect(result.current.data).toHaveLength(1);
+      });
+
+      mockApiClient.get.mockClear();
+      const disabledQueryClient = new QueryClient({
+        defaultOptions: {
+          queries: { retry: false },
+          mutations: { retry: false },
+        },
+      });
+
+      const { result: disabledResult } = renderHook(
+        () => useAdminRegistry({ enabled: false }),
+        {
+          wrapper: createWrapper(disabledQueryClient),
+        }
+      );
+
+      expect(disabledResult.current.isLoading).toBe(false);
+      expect(disabledResult.current.isLoadingStores).toBe(false);
+      expect(mockApiClient.get).not.toHaveBeenCalled();
+    });
+
     it('useAdminRegistry preserves referential stability of action wrappers across rerenders', async () => {
       mockApiClient.get.mockResolvedValue([]);
       const { result, rerender } = renderHook(() => useAdminRegistry(), {

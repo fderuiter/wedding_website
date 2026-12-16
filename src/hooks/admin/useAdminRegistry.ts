@@ -58,8 +58,7 @@ export function useAdminRegistry(options?: AdminHookOptions) {
     options,
   });
 
-  const storesEnabled =
-    (options?.enabled ?? true) && !orchestration.isLoading && !orchestration.error;
+  const storesEnabled = options?.enabled ?? true;
 
   const storesOrchestration = useAdminEntityOrchestration<ExternalRegistry>({
     queryKey: ADMIN_EXTERNAL_STORES_QUERY_KEY,
