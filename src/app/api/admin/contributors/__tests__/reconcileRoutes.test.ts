@@ -174,5 +174,52 @@ describe('Admin Registry Claim & Contributor Reconciliation API Routes', () => {
       const json = await res.json();
       expect(json.data.deletedId).toBe('c-1');
     });
+
+    it('returns 415 when DELETE sends a non-empty body without Content-Type header', async () => {
+      const req = new Request('http://localhost/api/admin/contributors/c-1', {
+        method: 'DELETE',
+        body: JSON.stringify({ confirmVerifiedPayment: true }),
+      });
+      const res = await contributorDELETE(req as unknown as NextRequest, {
+        params: Promise.resolve({ id: 'c-1' }),
+      });
+      expect(res.status).toBe(415);
+      const json = await res.json();
+      expect(json.success).toBe(false);
+      expect(json.error).toContain('application/json');
+      expect(mockDeleteContributor).not.toHaveBeenCalled();
+    });
+
+    it('returns 415 when DELETE sends a non-JSON Content-Type header', async () => {
+      const req = new Request('http://localhost/api/admin/contributors/c-1', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ confirmVerifiedPayment: true }),
+      });
+      const res = await contributorDELETE(req as unknown as NextRequest, {
+        params: Promise.resolve({ id: 'c-1' }),
+      });
+      expect(res.status).toBe(415);
+      const json = await res.json();
+      expect(json.success).toBe(false);
+      expect(json.error).toContain('application/json');
+      expect(mockDeleteContributor).not.toHaveBeenCalled();
+    });
+
+    it('returns 400 with canonical error when DELETE sends malformed JSON', async () => {
+      const req = new Request('http://localhost/api/admin/contributors/c-1', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{invalid-json',
+      });
+      const res = await contributorDELETE(req as unknown as NextRequest, {
+        params: Promise.resolve({ id: 'c-1' }),
+      });
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.success).toBe(false);
+      expect(json.error).toBe('Invalid JSON payload');
+      expect(mockDeleteContributor).not.toHaveBeenCalled();
+    });
   });
 });

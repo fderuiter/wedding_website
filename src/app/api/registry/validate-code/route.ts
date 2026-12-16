@@ -2,7 +2,7 @@ import { NextResponse, NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import { MAX_PASSWORD_LENGTH } from '@/utils/password';
 import { ValidateInvitationCodeSchema } from '@/utils/validation';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
@@ -94,17 +94,11 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 });
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
-  assertJsonContentType(request);
   const { searchParams } = new URL(request.url);
   const bootstrapParam = searchParams.get('bootstrap');
   const includeBootstrap = isBootstrapFlagEnabled(bootstrapParam);
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON body.');
-  }
+  const rawBody = await parseJsonRequestBody(request);
 
   const parsed = ValidateInvitationCodeSchema.safeParse(rawBody);
   if (!parsed.success) {

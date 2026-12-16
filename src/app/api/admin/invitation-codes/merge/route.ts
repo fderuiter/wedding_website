@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   MergeInvitationCodesSchema,
   type MergeInvitationCodesDTO,
@@ -10,14 +10,7 @@ import {
 import { formatZodError } from '@/utils/validation';
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
-  assertJsonContentType(req);
-
-  let body: unknown;
-  try {
-    body = await req.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON payload.');
-  }
+  const body = await parseJsonRequestBody(req);
 
   const parseResult = MergeInvitationCodesSchema.safeParse(body);
   if (!parseResult.success) {

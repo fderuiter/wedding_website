@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   subEventService,
   AdminInvitationRsvpsQuerySchema,
@@ -28,14 +28,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 });
 
 export const PUT = withApiMiddleware(async (request: NextRequest) => {
-  assertJsonContentType(request);
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON request body.');
-  }
+  const body = await parseJsonRequestBody(request);
 
   const parsed = AdminUpdateInvitationRsvpsSchema.safeParse(body);
   if (!parsed.success) {

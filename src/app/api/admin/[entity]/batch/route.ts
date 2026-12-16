@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getEntityService } from '@/features/admin';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   AdminEntityBatchUpdateSchema,
   AdminEntityBatchDeleteSchema,
@@ -17,14 +17,7 @@ export async function handleBatchUpdate(
   const serviceData = await getEntityService(entity);
   if (!serviceData) throw new ApiError(404, 'Entity not found');
 
-  assertJsonContentType(request);
-
-  let body: any;
-  try {
-    body = await request.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON payload');
-  }
+  const body = await parseJsonRequestBody(request);
 
   const parseResult = AdminEntityBatchUpdateSchema.safeParse(body);
   if (!parseResult.success) {
@@ -67,12 +60,7 @@ export const DELETE = withApiMiddleware(
     const serviceData = await getEntityService(entity);
     if (!serviceData) throw new ApiError(404, 'Entity not found');
 
-    let body: any;
-    try {
-      body = await request.json();
-    } catch {
-      throw new ApiError(400, 'Invalid JSON payload');
-    }
+    const body = await parseJsonRequestBody<{ ids?: unknown }>(request);
 
     if (!body || !Array.isArray(body.ids) || body.ids.length === 0) {
       throw new ApiError(400, 'At least one record identifier is required');

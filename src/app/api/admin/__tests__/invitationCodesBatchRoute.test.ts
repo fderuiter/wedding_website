@@ -60,7 +60,7 @@ describe('POST /api/admin/invitation-codes/batch', () => {
     const res = await POST(req);
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(body.error).toBe('Invalid JSON payload.');
+    expect(body.error).toBe('Invalid JSON payload');
   });
 
   test('returns 400 for invalid body schema', async () => {
@@ -158,6 +158,7 @@ describe('DELETE /api/admin/invitation-codes/batch', () => {
     mockIsAdminRequest.mockResolvedValue(false);
     const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
       method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: ['id-1', 'id-2'] }),
     });
 
@@ -168,6 +169,7 @@ describe('DELETE /api/admin/invitation-codes/batch', () => {
   test('returns 400 for invalid body schema when ids is empty or missing', async () => {
     const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
       method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ids: [] }),
     });
 
@@ -181,13 +183,41 @@ describe('DELETE /api/admin/invitation-codes/batch', () => {
   test('returns 400 for malformed JSON body', async () => {
     const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
       method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
       body: 'invalid-json',
     });
 
     const res = await DELETE(req);
     expect(res.status).toBe(400);
     const body = await res.json();
-    expect(body.error).toBe('Invalid JSON payload.');
+    expect(body.error).toBe('Invalid JSON payload');
+  });
+
+  test('returns 415 when DELETE Content-Type header is missing', async () => {
+    const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
+      method: 'DELETE',
+      body: JSON.stringify({ ids: ['id-1'] }),
+    });
+
+    const res = await DELETE(req);
+    expect(res.status).toBe(415);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('application/json');
+  });
+
+  test('returns 415 when DELETE Content-Type header is non-JSON', async () => {
+    const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({ ids: ['id-1'] }),
+    });
+
+    const res = await DELETE(req);
+    expect(res.status).toBe(415);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+    expect(body.error).toContain('application/json');
   });
 
   test('successfully executes batch deletion and returns 200 with count', async () => {
@@ -197,6 +227,7 @@ describe('DELETE /api/admin/invitation-codes/batch', () => {
     const payload = { ids: ['id-1', 'id-2'] };
     const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
       method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
 

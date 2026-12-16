@@ -15,7 +15,7 @@ import { getAppConfig } from '@/lib/config';
 import { isBootstrapFlagEnabled } from '@/lib/guestPortalBootstrap';
 import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
-import { assertJsonContentType } from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   filterInvitationsByVerifier,
   findMatchingInvitationsByName,
@@ -36,7 +36,6 @@ const NAME_LOOKUP_INCLUDE = {
 };
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
-  assertJsonContentType(request);
   const { searchParams } = new URL(request.url);
   const includeBootstrap = isBootstrapFlagEnabled(searchParams.get('bootstrap'));
 
@@ -73,12 +72,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await request.json();
-  } catch {
-    throw new ApiError(400, 'Invalid JSON body.');
-  }
+  const rawBody = await parseJsonRequestBody(request);
 
   const schemaResult = GuestNameLookupSchema.safeParse(rawBody);
   if (!schemaResult.success) {

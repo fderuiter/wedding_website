@@ -182,6 +182,7 @@ describe('Dedicated Admin [entity]/batch Route', () => {
 
       const req = new NextRequest('http://localhost/api/admin/invitation-codes/batch', {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: ['1', '2'] }),
       });
 
@@ -198,6 +199,7 @@ describe('Dedicated Admin [entity]/batch Route', () => {
 
       const req = new NextRequest('http://localhost/api/admin/attractions/batch', {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: ['1', '2'] }),
       });
 
@@ -211,6 +213,7 @@ describe('Dedicated Admin [entity]/batch Route', () => {
     test('returns 400 when ids array is empty for DELETE', async () => {
       const req = new NextRequest('http://localhost/api/admin/attractions/batch', {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids: [] }),
       });
 
@@ -224,6 +227,7 @@ describe('Dedicated Admin [entity]/batch Route', () => {
       const ids = Array.from({ length: 101 }, (_, i) => `item-${i}`);
       const req = new NextRequest('http://localhost/api/admin/attractions/batch', {
         method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids }),
       });
 
@@ -231,6 +235,33 @@ describe('Dedicated Admin [entity]/batch Route', () => {
       expect(res.status).toBe(400);
       const body = await res.json();
       expect(body.error).toBe('Maximum of 100 record identifiers allowed per batch request');
+    });
+
+    test('returns 415 when DELETE Content-Type header is missing', async () => {
+      const req = new NextRequest('http://localhost/api/admin/attractions/batch', {
+        method: 'DELETE',
+        body: JSON.stringify({ ids: ['1'] }),
+      });
+
+      const res = await DELETE(req, { params: Promise.resolve({ entity: 'attractions' }) });
+      expect(res.status).toBe(415);
+      const body = await res.json();
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('application/json');
+    });
+
+    test('returns 415 when DELETE Content-Type header is non-JSON', async () => {
+      const req = new NextRequest('http://localhost/api/admin/attractions/batch', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({ ids: ['1'] }),
+      });
+
+      const res = await DELETE(req, { params: Promise.resolve({ entity: 'attractions' }) });
+      expect(res.status).toBe(415);
+      const body = await res.json();
+      expect(body.success).toBe(false);
+      expect(body.error).toContain('application/json');
     });
   });
 });
