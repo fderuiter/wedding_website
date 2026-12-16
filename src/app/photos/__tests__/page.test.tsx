@@ -11,6 +11,11 @@ import {
   getGuestInviteSession,
 } from '@/core/auth/guestInviteSession';
 import { getSignedPhotoUploadSession } from '@/core/auth/photoUploadToken';
+import {
+  buildPhotoPollSnapshot,
+  getOrLoadPhotoPollSnapshot,
+  invalidatePhotoPollSnapshotCache,
+} from '@/lib/photoPollSnapshotCache';
 
 const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
@@ -70,6 +75,7 @@ describe('PhotosPage', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidatePhotoPollSnapshotCache();
     delete process.env.STATIC_EXPORT;
     (getAppConfig as unknown as jest.Mock).mockResolvedValue({
       modules: { gallery: true },
@@ -461,6 +467,206 @@ describe('PhotosPage', () => {
           loaded: true,
         },
       });
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('reuses warm cached counts from a polling snapshot or prior render and reloads after invalidation', async () => {
+    const mockGetPublicPhotoCounts = jest
+      .fn()
+      .mockResolvedValue({ curated: 12, guest: 8 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+
+    try {
+      // Seed a warm polling snapshot with counts
+      await getOrLoadPhotoPollSnapshot(async () =>
+        buildPhotoPollSnapshot(['p1'], new Date('2026-06-20T18:00:00.000Z'), {
+          counts: { curated: 5, guest: 3 },
+        })
+      );
+
+      render(await PhotosPage());
+      expect(mockGetPublicPhotoCounts).not.toHaveBeenCalled();
+      expect((PhotoGalleryClient as jest.Mock).mock.calls[0][0].initialCounts).toEqual({
+        curated: 5,
+        guest: 3,
+      });
+
+      // After invalidation, SSR reloads counts once and reuses them on subsequent renders
+      invalidatePhotoPollSnapshotCache();
+      render(await PhotosPage());
+      render(await PhotosPage());
+
+      expect(mockGetPublicPhotoCounts).toHaveBeenCalledTimes(1);
+      expect((PhotoGalleryClient as jest.Mock).mock.calls[1][0].initialCounts).toEqual({
+        curated: 12,
+        guest: 8,
+      });
+      expect((PhotoGalleryClient as jest.Mock).mock.calls[2][0].initialCounts).toEqual({
+        curated: 12,
+        guest: 8,
+      });
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('dispatches getPublicPhotoCounts and getPublicPhotos in parallel when ?tab=guest is set', async () => {
+    let resolveCounts!: (value: { curated: number; guest: number }) => void;
+    let resolvePhotos!: (value: unknown[]) => void;
+
+    const mockGetPublicPhotoCounts = jest.fn(
+      () =>
+        new Promise<{ curated: number; guest: number }>((resolve) => {
+          resolveCounts = resolve;
+        })
+    );
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+    (contentService.getPublicPhotos as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePhotos = resolve;
+        })
+    );
+
+    try {
+      const pagePromise = PhotosPage({
+        searchParams: Promise.resolve({ tab: 'guest' }),
+      });
+
+      // Flush microtasks up to Promise.all dispatch
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // Both queries must be in-flight concurrently before either resolves
+      expect(mockGetPublicPhotoCounts).toHaveBeenCalledTimes(1);
+      expect(contentService.getPublicPhotos).toHaveBeenCalledTimes(1);
+      expect(contentService.getPublicPhotos).toHaveBeenCalledWith({
+        category: 'guest',
+        limit: 24,
+        peekNext: true,
+      });
+
+      resolveCounts({ curated: 10, guest: 4 });
+      resolvePhotos([]);
+
+      const pageElement = await pagePromise;
+      render(pageElement);
+
+      expect(PhotoGalleryClient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultTab: 'guest',
+          initialCounts: { curated: 10, guest: 4 },
+        }),
+        undefined
+      );
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('dispatches getPublicPhotoCounts and getPublicPhotos in parallel for photo-scoped visitors', async () => {
+    (getSignedPhotoUploadSession as jest.Mock).mockResolvedValue({
+      purpose: 'photo_upload_session',
+      v: 1,
+      iat: 1000,
+      exp: 9999999999999,
+    });
+    (getActivePhotoUploadSession as jest.Mock).mockResolvedValue({
+      purpose: 'photo_upload_session',
+      v: 1,
+      iat: 1000,
+      exp: 9999999999999,
+    });
+
+    let resolveCounts!: (value: { curated: number; guest: number }) => void;
+    let resolvePhotos!: (value: unknown[]) => void;
+
+    const mockGetPublicPhotoCounts = jest.fn(
+      () =>
+        new Promise<{ curated: number; guest: number }>((resolve) => {
+          resolveCounts = resolve;
+        })
+    );
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+    (contentService.getPublicPhotos as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePhotos = resolve;
+        })
+    );
+
+    try {
+      const pagePromise = PhotosPage();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(mockGetPublicPhotoCounts).toHaveBeenCalledTimes(1);
+      expect(contentService.getPublicPhotos).toHaveBeenCalledTimes(1);
+      expect(contentService.getPublicPhotos).toHaveBeenCalledWith({
+        category: 'guest',
+        limit: 24,
+        peekNext: true,
+      });
+
+      resolveCounts({ curated: 10, guest: 4 });
+      resolvePhotos([]);
+
+      await pagePromise;
+      expect(contentService.getPublicPhotos).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('optimistically queries curated in parallel and falls back to guest only when curated === 0 and guest > 0', async () => {
+    const mockGetPublicPhotoCounts = jest.fn().mockResolvedValue({ curated: 0, guest: 2 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetPublicPhotoCounts }).getPublicPhotoCounts =
+      mockGetPublicPhotoCounts;
+
+    try {
+      const guestPhoto = {
+        id: 'guest-only-1',
+        type: 'Photo',
+        tags: ['gallery', 'guest-upload'],
+        data: {
+          url: '/uploads/photos/guest-1.jpg',
+          title: 'Guest Photo',
+          status: 'APPROVED',
+          isVisible: true,
+        },
+        createdAt: new Date('2026-06-20T18:00:00.000Z'),
+        updatedAt: new Date('2026-06-20T18:00:00.000Z'),
+      };
+
+      (contentService.getPublicPhotos as jest.Mock)
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([guestPhoto]);
+
+      const pageElement = await PhotosPage();
+      render(pageElement);
+
+      expect(contentService.getPublicPhotos).toHaveBeenNthCalledWith(1, {
+        category: 'curated',
+        limit: 24,
+        peekNext: true,
+      });
+      expect(contentService.getPublicPhotos).toHaveBeenNthCalledWith(2, {
+        category: 'guest',
+        limit: 24,
+        peekNext: true,
+      });
+
+      expect(PhotoGalleryClient).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultTab: 'guest',
+          initialCounts: { curated: 0, guest: 2 },
+          initialPhotos: [expect.objectContaining({ id: 'guest-only-1', category: 'guest' })],
+        }),
+        undefined
+      );
     } finally {
       delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
     }

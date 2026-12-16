@@ -3,6 +3,7 @@
 import {
   buildPhotoPollSnapshot,
   getOrLoadPhotoPollSnapshot,
+  getOrLoadPublicPhotoCounts,
   invalidatePhotoPollSnapshotCache,
 } from '../photoPollSnapshotCache';
 import { contentRepository } from '@/features/content';
@@ -214,5 +215,40 @@ describe('photoPollSnapshotCache invalidation hooks', () => {
     await seedSnapshot('before-reg-delete');
     await service.delete('reg-1');
     await expectCacheInvalidated();
+  });
+
+  it('also invalidates dedicated cached public photo counts on mutation hooks', async () => {
+    const now = new Date('2026-06-20T18:00:00.000Z');
+    const photoRow = {
+      id: 'photo-1',
+      type: 'Photo',
+      tags: ['gallery'],
+      data: { url: '/uploads/photos/1.jpg', status: 'APPROVED', isVisible: true },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const mockClient: Record<string, unknown> = {
+      contentNode: {
+        create: jest.fn().mockResolvedValue(photoRow),
+      },
+      $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>): Promise<unknown> => fn(mockClient)),
+    };
+
+    const ContentRepoCtor = contentRepository.constructor as new (
+      client: unknown
+    ) => typeof contentRepository;
+    const repo = new ContentRepoCtor(mockClient);
+
+    const initialCountsLoader = jest.fn(async () => ({ curated: 3, guest: 2 }));
+    await getOrLoadPublicPhotoCounts(initialCountsLoader, { ttlMs: 60_000 });
+    expect(initialCountsLoader).toHaveBeenCalledTimes(1);
+
+    await repo.createNode({ type: 'Photo', data: photoRow.data });
+
+    const reloadedCountsLoader = jest.fn(async () => ({ curated: 4, guest: 2 }));
+    const reloaded = await getOrLoadPublicPhotoCounts(reloadedCountsLoader, { ttlMs: 60_000 });
+    expect(reloadedCountsLoader).toHaveBeenCalledTimes(1);
+    expect(reloaded).toEqual({ curated: 4, guest: 2 });
   });
 });

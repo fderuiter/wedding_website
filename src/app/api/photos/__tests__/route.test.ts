@@ -560,4 +560,108 @@ describe('GET /api/photos', () => {
       delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
     }
   });
+
+  it('reuses cached counts across repeated paginated requests within TTL and reloads after invalidation', async () => {
+    const mockGetCounts = jest
+      .fn()
+      .mockResolvedValueOnce({ curated: 10, guest: 5 })
+      .mockResolvedValueOnce({ curated: 11, guest: 5 });
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetCounts }).getPublicPhotoCounts =
+      mockGetCounts;
+    mockGetPublicPhotos.mockResolvedValue([]);
+
+    try {
+      for (let i = 0; i < 5; i += 1) {
+        const res = await GET(
+          new NextRequest('http://localhost:3000/api/photos?category=curated&limit=24&includeQr=false')
+        );
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.counts).toEqual({ curated: 10, guest: 5 });
+      }
+
+      expect(mockGetCounts).toHaveBeenCalledTimes(1);
+
+      invalidatePhotoPollSnapshotCache();
+
+      const afterInvalidationRes = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=24&includeQr=false')
+      );
+      expect(afterInvalidationRes.status).toBe(200);
+      const afterInvalidationJson = await afterInvalidationRes.json();
+      expect(afterInvalidationJson.counts).toEqual({ curated: 11, guest: 5 });
+      expect(mockGetCounts).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('coalesces concurrent cold paginated count misses and reuses counts from a warm polling snapshot', async () => {
+    let resolveCounts!: (value: { curated: number; guest: number }) => void;
+    const mockGetCounts = jest.fn(
+      () =>
+        new Promise<{ curated: number; guest: number }>((resolve) => {
+          resolveCounts = resolve;
+        })
+    );
+    (contentService as unknown as { getPublicPhotoCounts?: typeof mockGetCounts }).getPublicPhotoCounts =
+      mockGetCounts;
+    mockGetPublicPhotos.mockResolvedValue([]);
+
+    try {
+      const concurrentRequests = Array.from({ length: 5 }, () =>
+        GET(
+          new NextRequest('http://localhost:3000/api/photos?category=curated&limit=24&includeQr=false')
+        )
+      );
+
+      // Let async middleware reach Promise.all
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(mockGetCounts).toHaveBeenCalledTimes(1);
+
+      resolveCounts({ curated: 20, guest: 7 });
+      const responses = await Promise.all(concurrentRequests);
+      for (const res of responses) {
+        expect(res.status).toBe(200);
+        const json = await res.json();
+        expect(json.counts).toEqual({ curated: 20, guest: 7 });
+      }
+      expect(mockGetCounts).toHaveBeenCalledTimes(1);
+
+      // Now invalidate and warm via polling snapshot with counts
+      invalidatePhotoPollSnapshotCache();
+      mockGetCounts.mockClear();
+
+      const mockGetSnapshot = jest.fn(async () => ({
+        activeIds: ['photo-1', 'photo-2'],
+        maxUpdatedAt: new Date('2026-06-20T18:30:00.000Z'),
+        counts: { curated: 15, guest: 9 },
+      }));
+      (contentService as unknown as { getActivePublicPhotoSnapshot?: typeof mockGetSnapshot }).getActivePublicPhotoSnapshot =
+        mockGetSnapshot;
+
+      try {
+        const pollRes = await GET(
+          new NextRequest(
+            'http://localhost:3000/api/photos?since=2026-06-20T18:30:00.000Z&includeQr=false'
+          )
+        );
+        expect(pollRes.status).toBe(200);
+        expect(mockGetSnapshot).toHaveBeenCalledTimes(1);
+
+        const paginatedRes = await GET(
+          new NextRequest('http://localhost:3000/api/photos?category=guest&limit=24&includeQr=false')
+        );
+        expect(paginatedRes.status).toBe(200);
+        const paginatedJson = await paginatedRes.json();
+        expect(paginatedJson.counts).toEqual({ curated: 15, guest: 9 });
+        expect(mockGetCounts).not.toHaveBeenCalled();
+      } finally {
+        delete (contentService as unknown as { getActivePublicPhotoSnapshot?: unknown })
+          .getActivePublicPhotoSnapshot;
+      }
+    } finally {
+      delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
 });

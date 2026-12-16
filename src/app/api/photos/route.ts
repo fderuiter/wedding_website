@@ -14,6 +14,7 @@ import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import {
   buildPhotoPollSnapshot,
   getOrLoadPhotoPollSnapshot,
+  getOrLoadPublicPhotoCounts,
   type PhotoPollSnapshot,
 } from '@/lib/photoPollSnapshotCache';
 import {
@@ -244,7 +245,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         peekNext: true,
       }),
       typeof serviceWithCounts.getPublicPhotoCounts === 'function'
-        ? serviceWithCounts.getPublicPhotoCounts()
+        ? getOrLoadPublicPhotoCounts(() => serviceWithCounts.getPublicPhotoCounts!())
         : Promise.resolve(undefined),
     ]);
 
