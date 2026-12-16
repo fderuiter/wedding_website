@@ -15,7 +15,10 @@ import { SeatingTableDTO } from '../schemas';
 import { resolveDetailedSeatAssignments } from '../seatLayout';
 import type { AssignSeatOptions } from '../admin.service';
 import {
-  ADDRESS_COLLECTION_TAG,
+  isAddressCollectionTag,
+  stripAddressCollectionTag,
+} from '@/utils/addressCollectionTag';
+import {
   getAttendingPlusOneCount,
   getGuestAttendanceStatus,
   getGuestPartySize,
@@ -472,7 +475,7 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
       if (Array.isArray(guest.partyTags)) {
         for (const rawTag of guest.partyTags) {
           const trimmed = rawTag.trim();
-          if (trimmed && trimmed.toLowerCase() !== ADDRESS_COLLECTION_TAG) {
+          if (trimmed && !isAddressCollectionTag(trimmed)) {
             tags.add(trimmed);
           }
         }
@@ -938,17 +941,14 @@ export const UnassignedGuestPanel = React.memo(function UnassignedGuestPanel({
             </span>
           ))}
 
-          {guest.partyTags &&
-            guest.partyTags
-              .filter((tag) => tag.trim().toLowerCase() !== ADDRESS_COLLECTION_TAG)
-              .map((tag) => (
-                <span
-                  key={tag}
-                  className="text-[9px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-medium"
-                >
-                  #{tag}
-                </span>
-              ))}
+          {stripAddressCollectionTag(guest.partyTags).map((tag) => (
+            <span
+              key={tag}
+              className="text-[9px] px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-800 dark:bg-blue-950 dark:text-blue-200 border border-blue-200 dark:border-blue-800 font-medium"
+            >
+              #{tag}
+            </span>
+          ))}
         </div>
         {mealSelections && (
           <p

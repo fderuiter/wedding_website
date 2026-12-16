@@ -1,3 +1,4 @@
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { splitMemberFullName } from '@/utils/invitationValidation';
 import {
   getOrderedDemoHouseholdMembers,
@@ -1364,11 +1365,7 @@ export async function handleInvitationWorkflowRoutes(
   if (pathname === '/api/admin/sub-events/rsvp-summary' && method === 'GET') {
     const snapshot = store.getSnapshot();
     const invitations = snapshot.invitationCode.filter(
-      (inv) =>
-        !inv.isSample &&
-        !inv.partyTags.some(
-          (tag) => tag.trim().toLowerCase() === 'address-collection',
-        ),
+      (inv) => !inv.isSample && !hasAddressCollectionTag(inv.partyTags),
     );
     const eligibleInviteIds = new Set(invitations.map((inv) => inv.id));
     let attendingHouseholds = 0;

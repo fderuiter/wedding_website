@@ -3,22 +3,8 @@ import {
   isAddressComplete,
   matchDietaryCategory,
 } from '@/features/registry';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import type { BroadcastChannel, BroadcastTargetFilters } from './types';
-
-const ADDRESS_COLLECTION_TAG = 'address-collection';
-
-function hasAddressCollectionTag(tags: unknown): boolean {
-  if (!Array.isArray(tags) || tags.length === 0) {
-    return false;
-  }
-  for (let i = 0; i < tags.length; i += 1) {
-    const tag = tags[i];
-    if (typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG) {
-      return true;
-    }
-  }
-  return false;
-}
 
 function parseGuestExtraFields(extraFields: unknown): Record<string, unknown> {
   if (!extraFields) return {};

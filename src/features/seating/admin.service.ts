@@ -5,12 +5,12 @@ import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { Prisma } from '@prisma/client';
 import { InvitationCodeDTO } from '@/features/registry';
+import { isAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   repackTableSeatNumbers,
   resolveDetailedSeatAssignments,
 } from './seatLayout';
 import {
-  ADDRESS_COLLECTION_TAG,
   ALL_SEATING_TABLE_SHAPES,
   getAttendingHouseholdMembersForSeating,
   getDefaultShapeDimensions,
@@ -95,7 +95,7 @@ function extractNormalizedPartyTags(guest: Record<string, unknown>): string[] {
   for (const raw of guest.partyTags) {
     if (typeof raw !== 'string') continue;
     const normalized = raw.trim().toLowerCase();
-    if (!normalized || normalized === ADDRESS_COLLECTION_TAG) continue;
+    if (!normalized || isAddressCollectionTag(normalized)) continue;
     if (!tags.includes(normalized)) {
       tags.push(normalized);
     }

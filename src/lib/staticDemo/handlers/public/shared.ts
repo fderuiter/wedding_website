@@ -1,6 +1,6 @@
 import { isFeatureEnabled } from '@/lib/modules';
 import type { GuestWorkspaceBootstrapSnapshot } from '@/types/guestBootstrap';
-import { normalizePartyTags } from '@/utils/invitationValidation';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   extractRsvpDraft,
   isPlaceholderPlusOneName,
@@ -13,10 +13,6 @@ import {
 } from '../../dtoMappers';
 import type { DemoInvitationCodeRecord, StaticDemoSnapshot } from '../../types';
 
-export function hasUnpromotedAddressCollectionTag(partyTags: unknown): boolean {
-  return normalizePartyTags(partyTags).includes('address-collection');
-}
-
 export function resolveActiveInvitation(
   snapshot: StaticDemoSnapshot,
 ): DemoInvitationCodeRecord | null {
@@ -25,15 +21,15 @@ export function resolveActiveInvitation(
       (inv) => inv.code.toUpperCase() === snapshot.guestSession?.code.toUpperCase(),
     );
     if (exact) {
-      return hasUnpromotedAddressCollectionTag(exact.partyTags) ? null : exact;
+      return hasAddressCollectionTag(exact.partyTags) ? null : exact;
     }
   }
   return (
     snapshot.invitationCode.find(
-      (inv) => !inv.isSample && !hasUnpromotedAddressCollectionTag(inv.partyTags),
+      (inv) => !inv.isSample && !hasAddressCollectionTag(inv.partyTags),
     ) ??
     snapshot.invitationCode.find(
-      (inv) => !hasUnpromotedAddressCollectionTag(inv.partyTags),
+      (inv) => !hasAddressCollectionTag(inv.partyTags),
     ) ??
     null
   );
@@ -50,7 +46,7 @@ export function resolveAuthenticatedGuestInvitation(
   const exact = snapshot.invitationCode.find(
     (inv) => inv.code.toUpperCase() === code.toUpperCase(),
   );
-  if (!exact || hasUnpromotedAddressCollectionTag(exact.partyTags)) {
+  if (!exact || hasAddressCollectionTag(exact.partyTags)) {
     return null;
   }
   return exact;

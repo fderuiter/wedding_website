@@ -9,6 +9,7 @@ import {
   setHydratedGuestInvitation,
 } from '@/lib/requestContext';
 import type { GuestWorkspaceBootstrapSnapshot } from '@/types/guestBootstrap';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { getSafeCallbackUrl, normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
 import { isStaticExportBuild, redirectWithSeeOther } from './adminPageGuard';
 import { isAdminRequest } from './auth.server';
@@ -70,13 +71,6 @@ interface InvitationLookupRecord extends Record<string, unknown> {
   partyTags?: unknown;
 }
 
-function hasUnpromotedAddressCollectionTag(partyTags: unknown): boolean {
-  if (!Array.isArray(partyTags)) return false;
-  return partyTags.some(
-    (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === 'address-collection'
-  );
-}
-
 interface InvitationCodeLookupDelegate {
   findUnique?: (args: {
     where: { code: string; isSample: boolean };
@@ -121,7 +115,7 @@ async function resolveActiveInvitationSession(
       });
     }
 
-    if (!invite || invite.isSample === true || hasUnpromotedAddressCollectionTag(invite.partyTags)) {
+    if (!invite || invite.isSample === true || hasAddressCollectionTag(invite.partyTags)) {
       return null;
     }
 

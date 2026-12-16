@@ -1,4 +1,5 @@
 import { isBootstrapFlagEnabled } from '@/types/guestBootstrap';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { buildStaticDemoGuestBootstrap } from '../public/shared';
 import type {
   DemoContributorRecord,
@@ -481,12 +482,7 @@ export async function handleRegistryCheckoutAndSessionRoutes(
     const invite = snapshot.invitationCode.find(
       (inv) => inv.code.toUpperCase() === code,
     );
-    if (
-      !invite ||
-      invite.partyTags.some(
-        (tag) => tag.trim().toLowerCase() === 'address-collection',
-      )
-    ) {
+    if (!invite || hasAddressCollectionTag(invite.partyTags)) {
       const envPasscode =
         typeof process !== 'undefined' && typeof process.env?.GUEST_PASSCODE === 'string'
           ? process.env.GUEST_PASSCODE.trim().toUpperCase()
@@ -555,12 +551,7 @@ export async function handleRegistryCheckoutAndSessionRoutes(
           (i) => i.code.toUpperCase() === sessionCode.toUpperCase(),
         )
         : null;
-      if (
-        !invite ||
-        invite.partyTags.some(
-          (tag) => tag.trim().toLowerCase() === 'address-collection',
-        )
-      ) {
+      if (!invite || hasAddressCollectionTag(invite.partyTags)) {
         return wrapMiddlewareJson({
           isVerified: false,
           invitationCode: null,

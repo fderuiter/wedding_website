@@ -1,3 +1,4 @@
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   buildAdminPaginationHeaders,
   parseAdminPaginationParams,
@@ -107,19 +108,13 @@ export async function handleBroadcastWorkflowRoutes(
       !Array.isArray(body.targetFilters)
         ? (body.targetFilters as Record<string, unknown>)
         : null;
-    const requestedTags = Array.isArray(rawFilters?.partyTags)
-      ? rawFilters.partyTags
-        .filter((t): t is string => typeof t === 'string')
-        .map((t) => t.trim().toLowerCase())
-      : [];
-    const explicitlyTargetsAddressCollection =
-      requestedTags.includes('address-collection');
+    const explicitlyTargetsAddressCollection = hasAddressCollectionTag(
+      rawFilters?.partyTags,
+    );
     const eligibleBroadcastGuests = snapshot.invitationCode.filter(
       (g) =>
         explicitlyTargetsAddressCollection ||
-        !g.partyTags.some(
-          (tag) => tag.trim().toLowerCase() === 'address-collection',
-        ),
+        !hasAddressCollectionTag(g.partyTags),
     );
 
     const matchedContacts: Array<{

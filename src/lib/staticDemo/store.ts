@@ -4,7 +4,7 @@ import type { PublicAppConfig } from '@/lib/config';
 import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
 import { evaluateHotelCutoff } from '@/utils/hotelCutoff';
 import { notifyGuestSessionChanged } from '@/utils/guestSessionEvents';
-import { normalizePartyTags } from '@/utils/invitationValidation';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   buildArchetypeSeedSnapshot,
   getDefaultToolbarCollapsed,
@@ -597,7 +597,7 @@ export function createDemoStore(options: CreateDemoStoreOptions = {}): StaticDem
         const matchingGuest = fresh.invitationCode.find(
           (g) =>
             g.code.toUpperCase() === currentCode &&
-            !normalizePartyTags(g.partyTags).includes('address-collection'),
+            !hasAddressCollectionTag(g.partyTags),
         );
         fresh.guestSession = matchingGuest
           ? {

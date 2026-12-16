@@ -139,7 +139,7 @@ const SelectedTableInspector = memo(function SelectedTableInspector({
     for (const guest of table.invitationCodes) {
       const isDeclined = getGuestAttendanceStatus(guest) === 'declined';
       const visibleTags = (guest.partyTags || []).filter(
-        (tag) => tag.trim().toLowerCase() !== ADDRESS_COLLECTION_TAG
+        (tag) => typeof tag === 'string' && tag.trim().toLowerCase() !== ADDRESS_COLLECTION_TAG
       );
       const allMembers = !isDeclined ? getInvitationPartyMembers(guest) : [];
       const tableMembers = !isDeclined ? getInvitationPartyMembers(guest, table.id) : [];

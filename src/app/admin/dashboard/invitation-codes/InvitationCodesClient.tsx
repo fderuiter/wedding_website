@@ -25,6 +25,7 @@ import type { InvitationQRPreviewGuest } from '@/components/admin/InvitationQRPr
 import type { PrintableInvitationCode } from '@/components/admin/InvitationQRPrintLabelsModal';
 import type { EditableSubEvent } from '@/components/admin/SubEventEditorModal';
 import { AdminViewState } from '@/components/admin/AdminViewState';
+import { stripAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   OPEN_PLUS_ONE_PLACEHOLDER,
   deriveHouseholdMembersFromInvitation,
@@ -1552,9 +1553,7 @@ export default function InvitationCodesDashboardPage() {
         if (typeof batchUpdateTags === 'function') {
           await batchUpdateTags([item.id], ['address-collection'], 'remove');
         } else {
-          const remainingTags = (item.partyTags || []).filter(
-            (tag) => tag.trim().toLowerCase() !== 'address-collection'
-          );
+          const remainingTags = stripAddressCollectionTag(item.partyTags);
           await update(item.id, { partyTags: remainingTags });
         }
         void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
@@ -2266,14 +2265,7 @@ export default function InvitationCodesDashboardPage() {
   );
 
   const nonAddressCollectionFilteredCount = useMemo(
-    () =>
-      filteredCodes.filter(
-        (c) =>
-          !Array.isArray(c.partyTags) ||
-          !c.partyTags.some(
-            (t) => typeof t === 'string' && t.trim().toLowerCase() === 'address-collection'
-          )
-      ).length,
+    () => filteredCodes.filter((c) => !hasAddressCollectionTag(c.partyTags)).length,
     [filteredCodes]
   );
 

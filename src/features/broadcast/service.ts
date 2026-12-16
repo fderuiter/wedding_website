@@ -8,6 +8,10 @@ import {
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import {
+  ADDRESS_COLLECTION_TAG,
+  hasAddressCollectionTag,
+} from '@/utils/addressCollectionTag';
+import {
   claimRecoveryCooldown,
   clearClaimedRecoveryCooldown,
   findUnambiguousRecoverableInvitation,
@@ -49,16 +53,6 @@ const BATCH_WRITE_CONCURRENCY = 2;
 const RETRY_FALLBACK_WRITE_CONCURRENCY = 8;
 const DEFAULT_SCHEDULED_DISPATCH_CONCURRENCY = 3;
 const DEFAULT_FALLBACK_ORIGIN = 'http://localhost:3000';
-const ADDRESS_COLLECTION_TAG = 'address-collection';
-
-function hasAddressCollectionFilterTag(tags?: string[]): boolean {
-  if (!Array.isArray(tags) || tags.length === 0) {
-    return false;
-  }
-  return tags.some(
-    (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG
-  );
-}
 
 function hasInMemoryOnlyFilters(filters?: BroadcastTargetFilters): boolean {
   if (!filters) {
@@ -1065,7 +1059,7 @@ export class BroadcastService {
     }
 
     const hasSelectedIds = Boolean(filters?.selectedIds && filters.selectedIds.length > 0);
-    const explicitlyIncludesAddressCollection = hasAddressCollectionFilterTag(filters?.partyTags);
+    const explicitlyIncludesAddressCollection = hasAddressCollectionTag(filters?.partyTags);
     if (!hasSelectedIds && !explicitlyIncludesAddressCollection) {
       where.NOT = { partyTags: { has: ADDRESS_COLLECTION_TAG } };
     }

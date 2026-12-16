@@ -1,8 +1,9 @@
 import type { HouseholdMemberDTO, HouseholdMemberRole } from '../schemas';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { splitMemberFullName } from '@/utils/invitationValidation';
 import { OPEN_PLUS_ONE_PLACEHOLDER, isPlaceholderPlusOneName } from '@/utils/rsvpPrompts';
 
-export { OPEN_PLUS_ONE_PLACEHOLDER, isPlaceholderPlusOneName };
+export { OPEN_PLUS_ONE_PLACEHOLDER, hasAddressCollectionTag, isPlaceholderPlusOneName };
 
 export type AttendanceStatus = 'attending' | 'declined' | 'pending';
 
@@ -588,16 +589,6 @@ export function formatGuestCustomAnswers(item: { extraFields?: unknown }): strin
   }
 
   return '';
-}
-
-/**
- * Checks whether an InvitationCode partyTags list includes the unpromoted 'address-collection' tag (case-insensitive).
- */
-export function hasAddressCollectionTag(partyTags?: unknown): boolean {
-  if (!Array.isArray(partyTags)) return false;
-  return partyTags.some(
-    (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === 'address-collection'
-  );
 }
 
 /**

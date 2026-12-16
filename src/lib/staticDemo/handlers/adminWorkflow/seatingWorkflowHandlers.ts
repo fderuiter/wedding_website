@@ -1,3 +1,4 @@
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { pushAuditVersion, toInvitationCodeDto } from '../../dtoMappers';
 import {
   buildSeatingCsv,
@@ -558,11 +559,7 @@ export async function handleSeatingWorkflowRoutes(
         if (inv.isSample) {
           return false;
         }
-        if (
-          inv.partyTags.some(
-            (tag) => tag.trim().toLowerCase() === 'address-collection',
-          )
-        ) {
+        if (hasAddressCollectionTag(inv.partyTags)) {
           return false;
         }
         const rsvps = draft.subEventRsvp.filter((r) => r.invitationCodeId === inv.id);

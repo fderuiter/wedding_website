@@ -18,6 +18,7 @@ import {
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
+import { stripAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { Prisma } from '@prisma/client';
 import {
@@ -3947,12 +3948,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           const defaultMatchedTarget = survivingMembers.find((km) =>
             areLikelySameHouseholdPerson(km, sm)
           );
-          const cleanedSecTags = Array.isArray(sm.tags)
-            ? sm.tags.filter(
-              (t: unknown): t is string =>
-                typeof t === 'string' && t.trim().toLowerCase() !== 'address-collection'
-            )
-            : [];
+          const cleanedSecTags = stripAddressCollectionTag(sm.tags);
 
           let action: 'keep' | 'pair' | 'drop' = defaultMatchedTarget ? 'pair' : 'keep';
           let matchedTarget: MergeMemberRecord | undefined = defaultMatchedTarget;
@@ -3976,12 +3972,14 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
           }
 
           if (action === 'pair' && matchedTarget && canUpdateMembers) {
-            const mergedMemberTags = Array.from(
-              new Set([
-                ...(Array.isArray(matchedTarget.tags) ? matchedTarget.tags : []),
-                ...cleanedSecTags,
-              ])
-            ).filter((t) => t.trim().toLowerCase() !== 'address-collection');
+            const mergedMemberTags = stripAddressCollectionTag(
+              Array.from(
+                new Set([
+                  ...(Array.isArray(matchedTarget.tags) ? matchedTarget.tags : []),
+                  ...cleanedSecTags,
+                ])
+              )
+            );
             const mergedMemberDietary = mergeDietaryNotes([
               matchedTarget.dietaryNotes,
               sm.dietaryNotes,

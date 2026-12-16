@@ -39,9 +39,9 @@ import type {
   NormalizedDemoRequest,
   StaticDemoStore,
 } from '../../types';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   buildStaticDemoGuestBootstrap,
-  hasUnpromotedAddressCollectionTag,
   resolveActiveInvitation,
 } from './shared';
 
@@ -122,7 +122,7 @@ export async function handleGuestPortalPublicRoutes(
         : null;
 
     if (session.sessionType === 'invite') {
-      if (!matchedInvite || hasUnpromotedAddressCollectionTag(matchedInvite.partyTags)) {
+      if (!matchedInvite || hasAddressCollectionTag(matchedInvite.partyTags)) {
         const hadPasscode = Boolean(session.hasPasscodeSession);
         store.mutate((draft) => {
           if (draft.guestSession?.sessionType === 'invite') {
@@ -187,7 +187,7 @@ export async function handleGuestPortalPublicRoutes(
     );
 
     if (matchedInvite) {
-      if (hasUnpromotedAddressCollectionTag(matchedInvite.partyTags)) {
+      if (hasAddressCollectionTag(matchedInvite.partyTags)) {
         return errorJson(401, 'Invalid passcode or invitation code.');
       }
       store.mutate((draft) => {
@@ -421,7 +421,7 @@ export async function handleGuestPortalPublicRoutes(
     const snapshot = store.getSnapshot();
     const lowered = query.toLowerCase();
     const found = snapshot.invitationCode.find((inv) => {
-      if (hasUnpromotedAddressCollectionTag(inv.partyTags)) return false;
+      if (hasAddressCollectionTag(inv.partyTags)) return false;
       if (
         inv.guestName.toLowerCase().includes(lowered) ||
         (inv.email && inv.email.toLowerCase() === lowered) ||
@@ -496,7 +496,7 @@ export async function handleGuestPortalPublicRoutes(
     }
 
     const eligibleInvitations = snapshot.invitationCode.filter(
-      (inv) => Boolean(inv.code.trim()) && !hasUnpromotedAddressCollectionTag(inv.partyTags),
+      (inv) => Boolean(inv.code.trim()) && !hasAddressCollectionTag(inv.partyTags),
     );
     const candidates = eligibleInvitations.map((inv) => ({
       ...inv,

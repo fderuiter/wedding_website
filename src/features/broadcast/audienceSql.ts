@@ -1,8 +1,10 @@
 import { Prisma } from '@prisma/client';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
+import {
+  ADDRESS_COLLECTION_TAG,
+  hasAddressCollectionTag,
+} from '@/utils/addressCollectionTag';
 import type { BroadcastChannel, BroadcastTargetFilters } from './types';
-
-const ADDRESS_COLLECTION_TAG = 'address-collection';
 
 const STANDARD_DIETARY_TAGS = [
   'gluten-free',
@@ -49,15 +51,6 @@ function getBroadcastSqlTables(): BroadcastSqlTables {
     subEventAccess: Prisma.raw(qualifyPostgresTable('SubEventAccess')),
     subEventRsvp: Prisma.raw(qualifyPostgresTable('SubEventRsvp')),
   };
-}
-
-function hasAddressCollectionFilterTag(tags?: string[]): boolean {
-  if (!Array.isArray(tags) || tags.length === 0) {
-    return false;
-  }
-  return tags.some(
-    (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG
-  );
 }
 
 /**
@@ -437,7 +430,7 @@ function buildBroadcastAudienceWhereSql(
   }
 
   const hasSelectedIds = Boolean(filters?.selectedIds && filters.selectedIds.length > 0);
-  const explicitlyIncludesAddressCollection = hasAddressCollectionFilterTag(filters?.partyTags);
+  const explicitlyIncludesAddressCollection = hasAddressCollectionTag(filters?.partyTags);
 
   if (!hasSelectedIds && !explicitlyIncludesAddressCollection) {
     conditions.push(Prisma.sql`NOT EXISTS (
