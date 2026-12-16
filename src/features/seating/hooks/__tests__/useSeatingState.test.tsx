@@ -2308,5 +2308,297 @@ describe('useSeatingState & seatingReducer', () => {
       expect(chen.members?.find((m) => m.id === 'm-leo')?.tableId).toBeNull();
       expect(chen.members?.find((m) => m.id === 'm-elena')?.tableId).toBe('tbl-main');
     });
+
+    it('records fresh seat assignments in undoStack so vacating a chair, seating a new guest there, and clicking Undo twice restores both guests', async () => {
+      const seatedGuest: InvitationCodeDTO = {
+        id: 'g-elena',
+        code: 'ELENA1',
+        guestName: 'Elena Rivera',
+        used: true,
+        isSample: false,
+        tableId: 'tbl-main',
+        seatNumber: 1,
+        plusOneAllocations: 0,
+        partyTags: [],
+        plusOneSeatNumbers: [],
+        members: [
+          {
+            id: 'm-elena',
+            invitationCodeId: 'g-elena',
+            fullName: 'Elena Rivera',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: 'tbl-main',
+            seatNumber: 1,
+          },
+        ],
+      };
+
+      const unassignedGuest: InvitationCodeDTO = {
+        id: 'g-marco',
+        code: 'MARCO1',
+        guestName: 'Marco Silva',
+        used: true,
+        isSample: false,
+        tableId: null,
+        seatNumber: null,
+        plusOneAllocations: 0,
+        partyTags: [],
+        plusOneSeatNumbers: [],
+        members: [
+          {
+            id: 'm-marco',
+            invitationCodeId: 'g-marco',
+            fullName: 'Marco Silva',
+            role: 'PRIMARY',
+            tags: [],
+            displayOrder: 0,
+            tableId: null,
+            seatNumber: null,
+          },
+        ],
+      };
+
+      const undoBodies: Array<{ assignments: unknown[]; action: string }> = [];
+
+      const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/admin/seating-tables')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [mainTable] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [seatedGuest, unassignedGuest] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/seating/assign')) {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (Array.isArray(body.assignments)) {
+            undoBodies.push(body);
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                data: {
+                  updatedGuests: body.assignments.map((a: any) => ({
+                    id: a.invitationCodeId,
+                    tableId: a.tableId,
+                    seatNumber: a.seatNumber,
+                    plusOneSeatNumbers: a.plusOneSeatNumbers ?? [],
+                    members: (a.memberAssignments ?? []).map((ma: any) => ({
+                      id: ma.memberId,
+                      invitationCodeId: a.invitationCodeId,
+                      tableId: ma.tableId,
+                      seatNumber: ma.seatNumber,
+                    })),
+                  })),
+                },
+              }),
+            } as Response;
+          }
+          const target = body.invitationCodeId === 'g-elena' ? seatedGuest : unassignedGuest;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: {
+                ...target,
+                tableId: body.tableId,
+                seatNumber: body.seatNumber ?? null,
+                members: target.members?.map((m) => ({
+                  ...m,
+                  tableId: body.tableId,
+                  seatNumber: body.seatNumber ?? null,
+                })),
+              },
+            }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result } = renderHook(() => useSeatingState({ autoFetch: true }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(result.current.canUndo).toBe(false);
+
+      // 1. Vacate Elena's seat at tbl-main seat 1
+      await act(async () => {
+        await result.current.unassignGuest('g-elena');
+      });
+      expect(result.current.canUndo).toBe(true);
+      expect(result.current.undoLabel).toBe('Unassign Elena Rivera');
+
+      // 2. Seat unassigned Marco in the vacated chair (tbl-main seat 1)
+      await act(async () => {
+        await result.current.assignGuestToTable('g-marco', 'tbl-main', 1);
+      });
+      expect(result.current.canUndo).toBe(true);
+      expect(result.current.undoLabel).toBe('Assign Marco Silva');
+      expect(result.current.allGuests.find((g) => g.id === 'g-marco')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+
+      // 3. First Undo returns Marco to unassigned list
+      let firstUndoOk = false;
+      await act(async () => {
+        firstUndoOk = await result.current.undoLastBatchAction();
+      });
+      expect(firstUndoOk).toBe(true);
+      expect(result.current.allGuests.find((g) => g.id === 'g-marco')).toEqual(
+        expect.objectContaining({ tableId: null, seatNumber: null })
+      );
+      expect(result.current.canUndo).toBe(true);
+      expect(result.current.undoLabel).toBe('Unassign Elena Rivera');
+
+      // 4. Second Undo restores Elena to tbl-main seat 1
+      let secondUndoOk = false;
+      await act(async () => {
+        secondUndoOk = await result.current.undoLastBatchAction();
+      });
+      expect(secondUndoOk).toBe(true);
+      expect(result.current.allGuests.find((g) => g.id === 'g-elena')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-main', seatNumber: 1 })
+      );
+      expect(result.current.canUndo).toBe(false);
+      expect(undoBodies).toHaveLength(2);
+    });
+
+    it('drops unrecoverable HTTP 400 undo snapshots so earlier undoStack entries remain usable while preserving 5xx retry', async () => {
+      const guestA: InvitationCodeDTO = {
+        id: 'g-a',
+        code: 'A1',
+        guestName: 'Guest A',
+        used: true,
+        isSample: false,
+        tableId: null,
+        seatNumber: null,
+        plusOneAllocations: 0,
+        partyTags: [],
+        plusOneSeatNumbers: [],
+      };
+      const guestB: InvitationCodeDTO = {
+        id: 'g-b',
+        code: 'B1',
+        guestName: 'Guest B',
+        used: true,
+        isSample: false,
+        tableId: null,
+        seatNumber: null,
+        plusOneAllocations: 0,
+        partyTags: [],
+        plusOneSeatNumbers: [],
+      };
+
+      let undoAttempt = 0;
+      const fetchMock = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/admin/seating-tables')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [mainTable, kidsTable] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return {
+            ok: true,
+            json: async () => ({ data: [guestA, guestB] }),
+          } as Response;
+        }
+        if (url.includes('/api/admin/seating/assign')) {
+          const body = JSON.parse(String(init?.body || '{}'));
+          if (Array.isArray(body.assignments)) {
+            undoAttempt += 1;
+            if (undoAttempt === 1) {
+              return {
+                ok: false,
+                status: 400,
+                json: async () => ({
+                  error: 'Validation Error: Seat 5 exceeds capacity 4 for table "Kids Table".',
+                }),
+              } as Response;
+            }
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                data: {
+                  updatedGuests: body.assignments.map((a: any) => ({
+                    id: a.invitationCodeId,
+                    tableId: a.tableId,
+                    seatNumber: a.seatNumber,
+                  })),
+                },
+              }),
+            } as Response;
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              data: {
+                id: body.invitationCodeId,
+                tableId: body.tableId,
+                seatNumber: body.seatNumber ?? null,
+              },
+            }),
+          } as Response;
+        }
+        return { ok: true, json: async () => ({}) } as Response;
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const { result } = renderHook(() => useSeatingState({ autoFetch: true }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Push two snapshots: first Assign Guest A, then Assign Guest B
+      await act(async () => {
+        await result.current.assignGuestToTable('g-a', 'tbl-main', 1);
+      });
+      await act(async () => {
+        await result.current.assignGuestToTable('g-b', 'tbl-kids', 2);
+      });
+      expect(result.current.undoLabel).toBe('Assign Guest B');
+
+      mockAddToast.mockClear();
+
+      // First Undo fails with HTTP 400 -> reverts Guest B optimistically, drops stale snapshot, shows toast
+      let firstUndoOk = true;
+      await act(async () => {
+        firstUndoOk = await result.current.undoLastBatchAction();
+      });
+      expect(firstUndoOk).toBe(false);
+      expect(result.current.allGuests.find((g) => g.id === 'g-b')).toEqual(
+        expect.objectContaining({ tableId: 'tbl-kids', seatNumber: 2 })
+      );
+      expect(mockAddToast).toHaveBeenCalledWith(
+        'Validation Error: Seat 5 exceeds capacity 4 for table "Kids Table".',
+        'error'
+      );
+      // Earlier snapshot for Guest A is now at top of undoStack
+      expect(result.current.canUndo).toBe(true);
+      expect(result.current.undoLabel).toBe('Assign Guest A');
+
+      // Second Undo executes Guest A's snapshot cleanly
+      let secondUndoOk = false;
+      await act(async () => {
+        secondUndoOk = await result.current.undoLastBatchAction();
+      });
+      expect(secondUndoOk).toBe(true);
+      expect(result.current.allGuests.find((g) => g.id === 'g-a')).toEqual(
+        expect.objectContaining({ tableId: null, seatNumber: null })
+      );
+      expect(result.current.canUndo).toBe(false);
+    });
   });
 });
