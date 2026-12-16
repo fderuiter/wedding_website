@@ -1,4 +1,7 @@
 import React from 'react';
+import fs from 'fs';
+import path from 'path';
+import ts from 'typescript';
 import { render as tlRender, screen, waitFor, fireEvent, act, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe } from 'jest-axe';
@@ -178,7 +181,7 @@ describe('AdminRegistryPage', () => {
     const { unmount } = renderWithProviders(<AdminRegistryPage />);
 
     expect(await screen.findByRole('button', { name: 'Add New Item' })).toBeInTheDocument();
-    expect(screen.getByRole('table', { name: 'Wedding registry items' })).toBeInTheDocument();
+    expect(await screen.findByRole('table', { name: 'Wedding registry items' })).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Scrollable table' })).not.toBeInTheDocument();
     expect(
       (await screen.findAllByRole('button', { name: 'Edit registry item: Sample Item' })).length
@@ -191,20 +194,26 @@ describe('AdminRegistryPage', () => {
   });
 
   it('renders loading state while fetching items', async () => {
-    let resolveFetch: (value: unknown) => void;
-    mockFetch.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveFetch = resolve;
-        })
-    );
+    let resolveItemsFetch: ((_value: unknown) => void) | null = null;
+    mockFetch.mockImplementation((url: string) => {
+      if (url === '/api/registry/items?limit=500') {
+        return new Promise((resolve) => {
+          resolveItemsFetch = resolve;
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: async () => [],
+      });
+    });
 
     renderWithProviders(<AdminRegistryPage />);
     expect(screen.getByText('Loading items...')).toBeInTheDocument();
-    await waitFor(() => expect(mockFetch).toHaveBeenCalled());
+    await waitFor(() => expect(resolveItemsFetch).not.toBeNull());
+    expect(capturedDragEndHandlers).toHaveLength(0);
 
     await act(async () => {
-      resolveFetch({
+      resolveItemsFetch?.({
         ok: true,
         json: async () => [mockItem],
       });
@@ -1853,5 +1862,84 @@ describe('AdminRegistryPage', () => {
     expect(screen.getByText('Stand Mixer')).toBeInTheDocument();
     expect(screen.queryByText('Toaster Oven')).not.toBeInTheDocument();
     expect(screen.getByTestId('registry-reorder-disabled-hint')).toBeInTheDocument();
+  });
+
+  it('skips mounting DragDropContext when the registry is empty', async () => {
+    mockFetch.mockImplementation(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => [],
+      })
+    );
+
+    renderWithProviders(<AdminRegistryPage />);
+
+    expect(await screen.findByRole('button', { name: 'Add New Item' })).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Wedding registry items' })).toBeInTheDocument();
+    expect(capturedDragEndHandlers).toHaveLength(0);
+    expect(draggableRenderCount).toBe(0);
+  });
+
+  it('does not statically import runtime symbols from @hello-pangea/dnd in AdminRegistryClient.tsx', () => {
+    const clientFilePath = path.join(
+      process.cwd(),
+      'src/app/admin/dashboard/registry/AdminRegistryClient.tsx'
+    );
+    const sourceText = fs.readFileSync(clientFilePath, 'utf8');
+    const sourceFile = ts.createSourceFile(
+      clientFilePath,
+      sourceText,
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX
+    );
+    const staticDndImports: string[] = [];
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+        const specifier = node.moduleSpecifier.text;
+        if (specifier === '@hello-pangea/dnd' || specifier.startsWith('@hello-pangea/dnd/')) {
+          const clause = node.importClause;
+          const isRuntimeImport =
+            !clause ||
+            (!clause.isTypeOnly &&
+              (Boolean(clause.name) ||
+                Boolean(clause.namedBindings && ts.isNamespaceImport(clause.namedBindings)) ||
+                Boolean(
+                  clause.namedBindings &&
+                    ts.isNamedImports(clause.namedBindings) &&
+                    clause.namedBindings.elements.some((el) => !el.isTypeOnly)
+                )));
+          if (isRuntimeImport) {
+            staticDndImports.push(specifier);
+          }
+        }
+      } else if (
+        ts.isExportDeclaration(node) &&
+        node.moduleSpecifier &&
+        ts.isStringLiteral(node.moduleSpecifier) &&
+        !node.isTypeOnly
+      ) {
+        const specifier = node.moduleSpecifier.text;
+        if (specifier === '@hello-pangea/dnd' || specifier.startsWith('@hello-pangea/dnd/')) {
+          staticDndImports.push(specifier);
+        }
+      } else if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'require' &&
+        node.arguments.length === 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        const specifier = node.arguments[0].text;
+        if (specifier === '@hello-pangea/dnd' || specifier.startsWith('@hello-pangea/dnd/')) {
+          staticDndImports.push(specifier);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+
+    visit(sourceFile);
+    expect(staticDndImports).toEqual([]);
   });
 });
