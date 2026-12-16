@@ -89,8 +89,10 @@ export { InvitationCodeAdminService } from './invitation-code.admin.service';
 export { reconcileSubEventRsvpsFromMembersInTx } from './invitation-code.admin.service';
 export { useRegistryCapabilities } from './hooks/useRegistryCapabilities';
 export { AdminLinkedStoreRegistries } from './components/AdminLinkedStoreRegistries';
+/** @public Backwards-compatible barrel re-export (public `/guest/claim` imports from `./guestClaimClient`). */
 export { ClaimFulfillmentHub } from './components/ClaimFulfillmentHub';
 export { ContributorLifecycleBadge } from './components/ContributorLifecycleBadge';
+/** @public Backwards-compatible barrel re-export (public `/guest/claim` imports from `./guestClaimClient`). */
 export { GuestSessionProvider } from './context/GuestSessionContext';
 export type { InitialGuestSession } from './context/GuestSessionContext';
 export { default as AddItemPage } from './pages/add-item';

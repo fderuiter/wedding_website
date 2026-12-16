@@ -128,6 +128,7 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockConfirmPayment.mockReset();
     capturedElementsOptionsHistory.length = 0;
     latestElementsOptions = undefined;
     getSpy = jest.spyOn(apiClient, 'get').mockResolvedValue({ isVerified: false });
@@ -178,7 +179,7 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     expect(
       screen.getByRole('link', { name: /Open Link for Venmo \(opens in a new tab\)/i })
     ).toBeInTheDocument();
-    expect(screen.getByLabelText(/QR code to pay via Venmo/i)).toBeInTheDocument();
+    expect(await screen.findByLabelText(/QR code to pay via Venmo/i)).toBeInTheDocument();
 
     // No mode selector, no Stripe payment notice, and no card inputs
     expect(screen.queryByTestId('payment-mode-selector')).not.toBeInTheDocument();
@@ -307,7 +308,7 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     expect(screen.getByText('Standard Fee: 2.5%')).toBeInTheDocument();
     expect(screen.getByText('-$5.00')).toBeInTheDocument();
     expect(screen.getByText('$195.00')).toBeInTheDocument();
-    expect(screen.getByTestId('stripe-payment-element')).toBeInTheDocument();
+    expect(await screen.findByTestId('stripe-payment-element')).toBeInTheDocument();
 
     // Toggle coverFee option -> $200 + $5.00 = $205.00 total charged, $200.00 net payout
     const coverFeeCheckbox = screen.getByLabelText(/Cover transaction processing fee/i);
@@ -553,7 +554,7 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     }
   });
 
-  it('reactively updates Stripe Elements options.amount in cents on amount and fee coverage edits', () => {
+  it('reactively updates Stripe Elements options.amount in cents on amount and fee coverage edits', async () => {
     render(
       <Overlay isOpen={true} onClose={mockOnClose}>
         <RegistryItemCard
@@ -567,11 +568,11 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     );
 
     // Fallback when baseContributionAmount is 0 -> initialElementsAmount ($100) = 10000 cents
-    expect(latestElementsOptions?.amount).toBe(10000);
-    expect(screen.getByTestId('stripe-elements-container')).toHaveAttribute(
+    expect(await screen.findByTestId('stripe-elements-container')).toHaveAttribute(
       'data-elements-amount',
       '10000'
     );
+    expect(latestElementsOptions?.amount).toBe(10000);
 
     // Enter $200 -> 20000 cents
     const amountInput = screen.getByLabelText(/Contribution Amount/i);
@@ -711,7 +712,7 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
     });
   });
 
-  it("selects Stripe Appearance theme 'night' in dark mode and 'stripe' in light mode", () => {
+  it("selects Stripe Appearance theme 'night' in dark mode and 'stripe' in light mode", async () => {
     const { rerender } = render(
       <ThemeProvider initialThemeMode="dark">
         <Overlay isOpen={true} onClose={mockOnClose}>
@@ -726,11 +727,11 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
       </ThemeProvider>
     );
 
-    expect(latestElementsOptions?.appearance).toEqual({ theme: 'night' });
-    expect(screen.getByTestId('stripe-elements-container')).toHaveAttribute(
+    expect(await screen.findByTestId('stripe-elements-container')).toHaveAttribute(
       'data-elements-theme',
       'night'
     );
+    expect(latestElementsOptions?.appearance).toEqual({ theme: 'night' });
 
     rerender(
       <ThemeProvider initialThemeMode="light">
@@ -818,6 +819,8 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
         />
       </Overlay>
     );
+
+    await screen.findByTestId('stripe-elements-container');
 
     fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Taylor Guest' } });
     fireEvent.change(screen.getByLabelText(/Email Address/i), {
@@ -949,6 +952,8 @@ describe('Capability-Aware Dual-Mode Fund Checkout UI', () => {
         </Overlay>
       </GuestSessionProvider>
     );
+
+    await screen.findByTestId('stripe-elements-container');
 
     fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Jordan Lee' } });
     fireEvent.change(screen.getByLabelText(/Email Address/i), {

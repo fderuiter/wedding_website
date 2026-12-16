@@ -1,13 +1,13 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
-import {
+import type {
   RegistryItem,
   OrderTrackingDetails,
   ContributorAddressDetails,
   GuestClaimActions,
 } from '../types';
-import { ContributionSchema } from '../schemas';
+import { validateContributionInput } from '@/utils/contributionValidation';
 import { apiClient } from '@/lib/apiClient';
 import {
   findStaticDemoGuestByCode,
@@ -796,7 +796,7 @@ export function useRegistryContributionMachine({
       const isMissingRequiredEmail =
         requireEmailWhenUnverified && !isIdentityVerified && !effectiveEmail.trim();
 
-      const result = ContributionSchema.safeParse({
+      const result = validateContributionInput({
         itemId: item.id,
         name: effectiveName,
         email: effectiveEmail || undefined,
@@ -980,7 +980,7 @@ export function useRegistryContributionMachine({
       const effectiveCoverFee =
         options?.coverFeeOverride !== undefined ? options.coverFeeOverride : coverFee;
 
-      const result = ContributionSchema.safeParse({
+      const result = validateContributionInput({
         itemId: item.id,
         name: resolvedIdentity.contributorName,
         email: resolvedIdentity.email || undefined,

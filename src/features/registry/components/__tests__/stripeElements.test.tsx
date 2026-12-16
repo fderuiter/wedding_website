@@ -69,7 +69,7 @@ describe('Stripe Elements Embedded Checkout Flow', () => {
     jest.clearAllMocks();
   });
 
-  it('Criterion 1: displays embedded Stripe Elements when guest initiates a contribution', () => {
+  it('Criterion 1: displays embedded Stripe Elements when guest initiates a contribution', async () => {
     render(
       <Overlay isOpen={true} onClose={mockOnClose}>
         <RegistryItemCard
@@ -84,7 +84,7 @@ describe('Stripe Elements Embedded Checkout Flow', () => {
     expect(screen.getByText('Paris Honeymoon Dining')).toBeInTheDocument();
 
     // Verify embedded Stripe Elements container & payment element are present
-    expect(screen.getByTestId('stripe-elements-container')).toBeInTheDocument();
+    expect(await screen.findByTestId('stripe-elements-container')).toBeInTheDocument();
     expect(screen.getByTestId('stripe-payment-element')).toBeInTheDocument();
     expect(screen.getByText(/Cards, Apple Pay, Google Pay/i)).toBeInTheDocument();
 
@@ -143,6 +143,8 @@ describe('Stripe Elements Embedded Checkout Flow', () => {
       </Overlay>
     );
 
+    await screen.findByTestId('stripe-elements-container');
+
     const nameInput = screen.getByLabelText(/Your Name/i);
     const emailInput = screen.getByLabelText(/Email Address/i);
     const messageInput = screen.getByLabelText(/Personal Message/i);
@@ -190,6 +192,8 @@ describe('Stripe Elements Embedded Checkout Flow', () => {
         />
       </Overlay>
     );
+
+    await screen.findByTestId('stripe-elements-container');
 
     fireEvent.change(screen.getByLabelText(/Your Name/i), { target: { value: 'Jane Donor' } });
     fireEvent.change(screen.getByLabelText(/Email Address/i), { target: { value: 'jane@example.com' } });
