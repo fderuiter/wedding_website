@@ -24,6 +24,7 @@ jest.mock('@/lib/prisma', () => ({
       findUnique: jest.fn(),
       findFirst: jest.fn(),
       create: jest.fn(),
+      updateMany: jest.fn(),
       upsert: jest.fn(),
     },
     snapshotVersion: {
@@ -1450,15 +1451,13 @@ describe('Setup API Route (/api/admin/setup)', () => {
       expect(json2.bootstrapMode).toBe(false);
     });
 
-    test('POST /api/admin/setup accepts valid setupToken + newPassword, persists scrypt adminPasswordHash, and sets admin_auth cookie', async () => {
+    test('POST /api/admin/setup accepts valid setupToken + newPassword, persists scrypt adminPasswordHash atomically, and sets admin_auth cookie', async () => {
       (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
         ...uninitializedConfig,
+        setupCompleted: false,
         adminPasswordHash: null,
       });
-      (mockPrisma.appConfig.upsert as jest.Mock).mockResolvedValue({
-        ...uninitializedConfig,
-        adminPasswordHash: 'scrypt:mock:hash',
-      });
+      (mockPrisma.appConfig.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
 
       const req = new NextRequest('http://localhost/api/admin/setup', {
         method: 'POST',
@@ -1475,17 +1474,95 @@ describe('Setup API Route (/api/admin/setup)', () => {
       expect(json.success).toBe(true);
       expect(res.cookies.get('admin_auth')?.value).toBeTruthy();
 
-      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'global' },
-          update: expect.objectContaining({
-            adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
-          }),
-          create: expect.objectContaining({
-            adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
-          }),
+      expect(mockPrisma.appConfig.updateMany).toHaveBeenCalledWith({
+        where: {
+          id: 'global',
+          adminPasswordHash: null,
+          setupCompleted: false,
+        },
+        data: {
+          adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
+          setupCompleted: false,
+        },
+      });
+      expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+    });
+
+    test('POST /api/admin/setup creates AppConfig row when empty and rejects concurrent P2002 race with 403', async () => {
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue(null);
+      (mockPrisma.appConfig.create as jest.Mock).mockRejectedValueOnce({ code: 'P2002' });
+
+      const raceReq = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'MyStrongAdminPassword2026!',
         }),
-      );
+      });
+
+      const raceRes = await POST(raceReq);
+      expect(raceRes.status).toBe(403);
+      expect(mockPrisma.appConfig.create).toHaveBeenCalledWith({
+        data: {
+          id: 'global',
+          adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
+          setupCompleted: false,
+        },
+      });
+    });
+
+    test('POST /api/admin/setup rejects concurrent TOCTOU race with 403 when updateMany affects 0 rows', async () => {
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...uninitializedConfig,
+        setupCompleted: false,
+        adminPasswordHash: null,
+      });
+      (mockPrisma.appConfig.updateMany as jest.Mock).mockResolvedValue({ count: 0 });
+
+      const req = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'MyStrongAdminPassword2026!',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(403);
+    });
+
+    test('POST /api/admin/setup bypasses stale AppConfig cache when setupToken is provided', async () => {
+      // Simulate getAppConfig returning a stale uninitialized row (adminPasswordHash: null)
+      // while the direct DB read (cache bypass) returns the committed row with adminPasswordHash set.
+      (mockPrisma.appConfig.findUnique as jest.Mock)
+        .mockResolvedValueOnce({
+          ...uninitializedConfig,
+          setupCompleted: false,
+          adminPasswordHash: null,
+        })
+        .mockResolvedValueOnce({
+          ...uninitializedConfig,
+          setupCompleted: false,
+          adminPasswordHash:
+            'scrypt:8R6mvU36W2Cqp3C8vq+r1g==:XlhFCFplIJUauzo9FzPUPVgA5458RRwbTpQtFCRWjoLN4AI6VCH76jOksMQdQX/5f45ALowp67Xxo58mFrcb3g==',
+        });
+
+      const req = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'AttackerPassword2026!',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(403);
+      expect(mockPrisma.appConfig.findUnique).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.appConfig.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.appConfig.create).not.toHaveBeenCalled();
     });
 
     test('POST /api/admin/setup rejects setupToken replay with 403 once adminPasswordHash is already set or setupCompleted is true', async () => {

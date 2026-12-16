@@ -501,6 +501,7 @@ const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
       { name: 'registryGiftAccessTier', kind: 'text', defaultValue: 'PASSCODE_GUESTS' },
       { name: 'shippingDisclosureTier', kind: 'text', defaultValue: 'PASSCODE_GUESTS' },
       { name: 'maxPendingReservations', kind: 'integer', defaultValue: 5 },
+      { name: 'adminPasswordHash', kind: 'text' },
       { name: 'setupCompleted', kind: 'boolean', defaultValue: true },
       { name: 'createdAt', kind: 'timestamp' },
       { name: 'updatedAt', kind: 'timestamp', alwaysInclude: true },

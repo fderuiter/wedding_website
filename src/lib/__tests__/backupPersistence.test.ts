@@ -266,4 +266,35 @@ describe('backupPersistence helpers', () => {
     const tier4Json = JSON.parse(plans[3].params[0]);
     expect(typeof tier4Json[0].updatedAt).toBe('string');
   });
+
+  it('preserves adminPasswordHash in AppConfig restore queries after merging existing secrets', () => {
+    const existingHash =
+      'scrypt:8R6mvU36W2Cqp3C8vq+r1g==:XlhFCFplIJUauzo9FzPUPVgA5458RRwbTpQtFCRWjoLN4AI6VCH76jOksMQdQX/5f45ALowp67Xxo58mFrcb3g==';
+    const mergedSecrets = mergeAppConfigSecrets(
+      { smtpPass: undefined, adminPasswordHash: undefined },
+      { adminPasswordHash: existingHash },
+    );
+    expect(mergedSecrets.adminPasswordHash).toBe(existingHash);
+
+    const plans = buildTieredBackupInsertQueries(
+      {
+        appConfig: [
+          {
+            id: 'global',
+            partner1Name: 'Alex',
+            ...mergedSecrets,
+            createdAt: new Date('2026-09-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-09-01T00:00:00.000Z'),
+          },
+        ],
+      },
+      'postgresql://wedding:secret@localhost:5432/wedding_db?schema=public',
+    );
+
+    expect(plans).toHaveLength(1);
+    const tier1Sql = plans[0].segments.join('$PARAM');
+    expect(tier1Sql).toContain('"adminPasswordHash"');
+    const appConfigJson = JSON.parse(plans[0].params[0]);
+    expect(appConfigJson[0].adminPasswordHash).toBe(existingHash);
+  });
 });

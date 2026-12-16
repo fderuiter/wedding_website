@@ -194,7 +194,7 @@ function validateDocumentedPostgresUrlsInRunbook(
     .join('|');
   const assignmentRegex = envKeyPattern
     ? new RegExp(
-      `(?:^|[\\s"'(])(${envKeyPattern})=(?:\\\\"([^"]*)\\\\"|"([^"]*)"|'([^']*)'|([^\\s"',;)]*))`,
+      `(?:^|[\\s"'(])(${envKeyPattern})=(\\\\"([^"]*)\\\\"|"([^"]*)"|'([^']*)'|([^\\s"',;)]*))`,
       'g'
     )
     : null;
@@ -212,15 +212,15 @@ function validateDocumentedPostgresUrlsInRunbook(
       let assignMatch: RegExpExecArray | null;
       while ((assignMatch = assignmentRegex.exec(snippet)) !== null) {
         const envKey = assignMatch[1];
-        const fullRhs = assignMatch[2] ?? assignMatch[3] ?? assignMatch[4] ?? assignMatch[5] ?? '';
+        const fullRhs = assignMatch[2] ?? '';
         const unquotedValue =
-          assignMatch[2] !== undefined
-            ? assignMatch[2].replace(/\\$/, '')
-            : assignMatch[3] !== undefined
-              ? assignMatch[3]
-              : assignMatch[4] !== undefined
-                ? assignMatch[4]
-                : (assignMatch[5] ?? '');
+          assignMatch[3] !== undefined
+            ? assignMatch[3].replace(/\\$/, '')
+            : assignMatch[4] !== undefined
+              ? assignMatch[4]
+              : assignMatch[5] !== undefined
+                ? assignMatch[5]
+                : (assignMatch[6] ?? '');
 
         // Prose reference to `DATABASE_URL=` prefix without a value (as opposed to `DATABASE_URL=""`)
         if (fullRhs === '' && (snippet === `${envKey}=` || !isFencedBlock)) {

@@ -1705,7 +1705,7 @@ export function verifySetupGuides(
   }
 
   const setupSectionMatch = readmeRaw.match(
-    /^## Setup & Installation\r?\n([\s\S]*?)(?=^##\s+|\Z)/m
+    /^## Setup & Installation\r?\n([\s\S]*?)(?=^##\s+|(?![\s\S]))/m
   );
   const setupSectionBody = setupSectionMatch ? setupSectionMatch[1] : '';
   const visibleSetupSection = setupSectionBody.replace(/<details>[\s\S]*?<\/details>/gi, '');

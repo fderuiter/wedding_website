@@ -123,6 +123,38 @@ function isReservedBaseUrl(url: string): boolean {
   }
 }
 
+function isPrismaUniqueConstraintError(err: unknown): boolean {
+  return (
+    (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') ||
+    (typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: unknown }).code === 'P2002')
+  );
+}
+
+function buildBootstrapAppConfigWhere(
+  targetId: string,
+  freshRow: { setupCompleted?: boolean | null } | null,
+): Prisma.AppConfigWhereInput {
+  if (freshRow && freshRow.setupCompleted !== false) {
+    return {
+      id: targetId,
+      adminPasswordHash: null,
+      OR: [
+        { setupCompleted: false },
+        { baseUrl: '' },
+        { baseUrl: { contains: 'wedding.example' } },
+      ],
+    };
+  }
+  return {
+    id: targetId,
+    adminPasswordHash: null,
+    setupCompleted: false,
+  };
+}
+
 export const GET = withApiMiddleware(async () => {
   const config = await getAppConfig();
   const initialized = isSiteInitialized(config);
@@ -143,8 +175,9 @@ export const GET = withApiMiddleware(async () => {
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
   const config = await getAppConfig();
-  const initialized = isSiteInitialized(config);
-  const setupCompleted = isSetupCompleted(config);
+  const targetId = config.id || 'global';
+  let initialized = isSiteInitialized(config);
+  let setupCompleted = isSetupCompleted(config);
   const isAdmin = await isAdminRequest(req);
 
   const rawBody: unknown = await parseJsonRequestBody(req, { allowEmpty: true });
@@ -155,9 +188,29 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   const rawSetupToken = bodyRecord?.setupToken;
   const hasSetupTokenInput = rawSetupToken !== undefined && rawSetupToken !== null && rawSetupToken !== '';
 
+  let freshConfigRow: Awaited<ReturnType<typeof prisma.appConfig.findUnique>> = null;
+  let effectiveAdminPasswordHash: string | null | undefined = config.adminPasswordHash;
+
+  if (hasSetupTokenInput) {
+    // Bypass the 15s per-instance TTL cache so replay protection always sees committed DB state.
+    freshConfigRow = await prisma.appConfig.findUnique({
+      where: { id: targetId },
+    });
+    if (freshConfigRow) {
+      const freshConfigForCheck = freshConfigRow as unknown as Parameters<typeof isSiteInitialized>[0];
+      initialized = isSiteInitialized(freshConfigForCheck);
+      setupCompleted = isSetupCompleted(freshConfigForCheck);
+      effectiveAdminPasswordHash = freshConfigRow.adminPasswordHash;
+    } else {
+      initialized = false;
+      setupCompleted = false;
+      effectiveAdminPasswordHash = null;
+    }
+  }
+
   // Replay protection: once adminPasswordHash is persisted and setupCompleted is true (or adminPasswordHash is already set),
   // strictly reject ADMIN_SETUP_TOKEN on /api/admin/setup even if the caller has a cookie or omits it.
-  if (hasSetupTokenInput && (Boolean(config.adminPasswordHash) || (initialized && setupCompleted))) {
+  if (hasSetupTokenInput && (Boolean(effectiveAdminPasswordHash) || (initialized && setupCompleted))) {
     throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
   }
 
@@ -367,18 +420,35 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       return response;
     }
 
-    // Auth-only check for step 1 (persists bootstrapped adminPasswordHash if created via ADMIN_SETUP_TOKEN)
+    // Auth-only check for step 1 (atomically persists bootstrapped adminPasswordHash if created via ADMIN_SETUP_TOKEN)
     if (bootstrappedPasswordHash) {
-      const targetId = config.id || 'global';
-      await prisma.appConfig.upsert({
-        where: { id: targetId },
-        update: { adminPasswordHash: bootstrappedPasswordHash },
-        create: {
-          id: targetId,
-          adminPasswordHash: bootstrappedPasswordHash,
-          setupCompleted: false,
-        },
-      });
+      if (freshConfigRow) {
+        const updated = await prisma.appConfig.updateMany({
+          where: buildBootstrapAppConfigWhere(targetId, freshConfigRow),
+          data: {
+            adminPasswordHash: bootstrappedPasswordHash,
+            setupCompleted: false,
+          },
+        });
+        if (updated.count === 0) {
+          throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
+        }
+      } else {
+        try {
+          await prisma.appConfig.create({
+            data: {
+              id: targetId,
+              adminPasswordHash: bootstrappedPasswordHash,
+              setupCompleted: false,
+            },
+          });
+        } catch (err) {
+          if (isPrismaUniqueConstraintError(err)) {
+            throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
+          }
+          throw err;
+        }
+      }
       invalidateAppConfigCache({
         id: targetId,
         subdomain: config.subdomain,
@@ -589,7 +659,6 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     }
   }
 
-  const targetId = config.id || 'global';
   const existingScene3d = normalizeScene3dConfig(config.scene3dConfig);
   const incoming3dFromTokens = extractScene3dConfigFromTokens(
     resolvedSetupData.themeTokens,
@@ -672,18 +741,52 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     }
     : fullDbPayload;
 
-  const updatedConfig = await prisma.appConfig.upsert({
-    where: { id: targetId },
-    update: {
-      ...updatePayload,
-      ...(bootstrappedPasswordHash ? { adminPasswordHash: bootstrappedPasswordHash } : {}),
-    },
-    create: {
-      id: targetId,
-      ...fullDbPayload,
-      ...(bootstrappedPasswordHash ? { adminPasswordHash: bootstrappedPasswordHash } : {}),
-    },
-  });
+  let updatedConfig: Awaited<ReturnType<typeof prisma.appConfig.upsert>>;
+  if (bootstrappedPasswordHash) {
+    if (freshConfigRow) {
+      const updated = await prisma.appConfig.updateMany({
+        where: buildBootstrapAppConfigWhere(targetId, freshConfigRow),
+        data: {
+          ...(updatePayload as Prisma.AppConfigUpdateManyMutationInput),
+          adminPasswordHash: bootstrappedPasswordHash,
+        },
+      });
+      if (updated.count === 0) {
+        throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
+      }
+      const reloaded = await prisma.appConfig.findUnique({
+        where: { id: targetId },
+      });
+      if (!reloaded) {
+        throw new ApiError(500, 'Failed to reload AppConfig after setup.');
+      }
+      updatedConfig = reloaded;
+    } else {
+      try {
+        updatedConfig = await prisma.appConfig.create({
+          data: {
+            id: targetId,
+            ...fullDbPayload,
+            adminPasswordHash: bootstrappedPasswordHash,
+          },
+        });
+      } catch (err) {
+        if (isPrismaUniqueConstraintError(err)) {
+          throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
+        }
+        throw err;
+      }
+    }
+  } else {
+    updatedConfig = await prisma.appConfig.upsert({
+      where: { id: targetId },
+      update: updatePayload,
+      create: {
+        id: targetId,
+        ...fullDbPayload,
+      },
+    });
+  }
 
   const parsedUpdatedConfig = AppConfigSchema.parse(updatedConfig);
 

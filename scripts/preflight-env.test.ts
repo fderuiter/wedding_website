@@ -595,4 +595,78 @@ describe('scripts/preflight-env.ts', () => {
     expect(cleanResult.warnings).toHaveLength(0);
     expect(formatPreflightReport(cleanResult)).not.toContain('Warnings');
   });
+
+  it('rejects placeholder and matching ADMIN_SETUP_TOKEN / ADMIN_SESSION_SECRET in production mode', () => {
+    const baseLines = [
+      'DATABASE_URL="postgresql://wedding_user:9a8b7c6d5e4f3a2b1c0d@db.example.com:5432/wedding_db?schema=public&sslmode=verify-full"',
+      'GUEST_PASSCODE="autumn-orchard-celebration-2027-long-passcode"',
+      'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+      'E2E_TEST=false',
+    ];
+
+    // Placeholder ADMIN_SETUP_TOKEN and placeholder ADMIN_SESSION_SECRET (including guest session placeholder)
+    const placeholderEntries = parseDotenvContent(
+      [
+        ...baseLines,
+        'ADMIN_SETUP_TOKEN="your-admin-setup-token"',
+        'ADMIN_SESSION_SECRET="your-dedicated-guest-session-secret"',
+      ].join('\n')
+    );
+    const placeholderRes = validateOperatorEnv(placeholderEntries, {
+      target: 'host',
+      mode: 'production',
+    });
+    expect(placeholderRes.issues.map((i) => `${i.key}:${i.rule}`)).toEqual(
+      expect.arrayContaining([
+        'ADMIN_SETUP_TOKEN:blocked-admin-setup-token',
+        'ADMIN_SESSION_SECRET:blocked-admin-session-secret',
+      ])
+    );
+
+    // Matching ADMIN_SESSION_SECRET === ADMIN_SETUP_TOKEN
+    const matchingTokenEntries = parseDotenvContent(
+      [
+        ...baseLines,
+        'ADMIN_SETUP_TOKEN="shared-secret-value-at-least-32-characters-long"',
+        'ADMIN_SESSION_SECRET="shared-secret-value-at-least-32-characters-long"',
+      ].join('\n')
+    );
+    const matchingTokenRes = validateOperatorEnv(matchingTokenEntries, {
+      target: 'host',
+      mode: 'production',
+    });
+    expect(matchingTokenRes.issues.map((i) => `${i.key}:${i.rule}`)).toContain(
+      'ADMIN_SESSION_SECRET:matching-admin-session-secret'
+    );
+
+    // Matching ADMIN_SESSION_SECRET === GUEST_PASSCODE
+    const matchingPasscodeEntries = parseDotenvContent(
+      [
+        ...baseLines,
+        'ADMIN_SETUP_TOKEN="unique-admin-setup-token-16-chars-min"',
+        'ADMIN_SESSION_SECRET="autumn-orchard-celebration-2027-long-passcode"',
+      ].join('\n')
+    );
+    const matchingPasscodeRes = validateOperatorEnv(matchingPasscodeEntries, {
+      target: 'host',
+      mode: 'production',
+    });
+    expect(matchingPasscodeRes.issues.map((i) => `${i.key}:${i.rule}`)).toContain(
+      'ADMIN_SESSION_SECRET:matching-admin-session-secret'
+    );
+
+    // Valid distinct bootstrap credentials pass in production
+    const validEntries = parseDotenvContent(
+      [
+        ...baseLines,
+        'ADMIN_SETUP_TOKEN="unique-admin-setup-token-16-chars-min"',
+        'ADMIN_SESSION_SECRET="1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"',
+      ].join('\n')
+    );
+    const validRes = validateOperatorEnv(validEntries, {
+      target: 'host',
+      mode: 'production',
+    });
+    expect(validRes.issues).toHaveLength(0);
+  });
 });
