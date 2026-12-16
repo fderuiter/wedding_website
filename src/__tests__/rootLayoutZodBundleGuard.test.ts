@@ -189,6 +189,7 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
       'src/utils/contactValidation.ts',
       'src/utils/contributionValidation.ts',
       'src/utils/publicAddressValidation.ts',
+      'src/utils/addressCollectionTag.ts',
     ];
 
     for (const leafModule of leafModules) {

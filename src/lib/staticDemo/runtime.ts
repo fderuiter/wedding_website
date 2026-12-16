@@ -12,7 +12,7 @@ import type { ContentNodeDTO } from '@/features/content';
 import type { AttractionDTO } from '@/features/attractions';
 import type { InvitationCodeDTO } from '@/features/registry';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
-import { normalizePartyTags } from '@/utils/invitationValidation';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { createDemoStore } from './store';
 import { createStaticDemoRouter } from './router';
 import { resolveCanonicalApiPathname } from './url';
@@ -488,7 +488,7 @@ export function findStaticDemoGuestByCode(rawCode: string): InvitationCodeDTO | 
   const matched = snapshot.invitationCode.find(
     (inv) =>
       inv.code.toUpperCase() === normalized &&
-      !normalizePartyTags(inv.partyTags).includes('address-collection'),
+      !hasAddressCollectionTag(inv.partyTags),
   );
   if (!matched) {
     return null;

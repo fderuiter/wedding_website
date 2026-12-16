@@ -1,3 +1,4 @@
+import { hasAddressCollectionTag } from './addressCollectionTag';
 import { isAllowedSmtpPort } from './smtpPorts';
 
 const RECOVERY_EMAIL_PATTERN =
@@ -263,13 +264,6 @@ export interface RecoverableInvitationRecord {
   members?: RecoverableMemberRecord[] | null;
 }
 
-function isAddressCollectionOnlyRecord(partyTags: unknown): boolean {
-  if (!Array.isArray(partyTags)) return false;
-  return partyTags.some(
-    (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === 'address-collection',
-  );
-}
-
 function collectCandidateNameForms(invite: RecoverableInvitationRecord): Set<string> {
   const candidates = new Set<string>();
   const addCandidate = (raw: string | null | undefined) => {
@@ -436,7 +430,7 @@ export function findMatchingInvitationsByName<T extends RecoverableInvitationRec
   for (const invite of invitations) {
     if (!invite || invite.isSample === true) continue;
     if (!invite.code || !invite.code.trim()) continue;
-    if (isAddressCollectionOnlyRecord(invite.partyTags)) continue;
+    if (hasAddressCollectionTag(invite.partyTags)) continue;
 
     const candidates = collectCandidateNameForms(invite);
     if (
@@ -593,7 +587,7 @@ export function findUnambiguousRecoverableInvitation<T extends RecoverableInvita
   for (const invite of invitations) {
     if (!invite || invite.isSample === true) continue;
     if (!invite.code || !invite.code.trim()) continue;
-    if (isAddressCollectionOnlyRecord(invite.partyTags)) continue;
+    if (hasAddressCollectionTag(invite.partyTags)) continue;
 
     if (parsed.kind === 'email') {
       const targetEmail = parsed.email;

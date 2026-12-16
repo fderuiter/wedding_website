@@ -15,6 +15,7 @@ import {
   syncUnmodifiedStarterCopy,
   synthesizeSetupStarterCopy,
 } from '@/lib/setupCopy';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
 import {
   getActiveAppConfig,
@@ -461,11 +462,7 @@ export async function handleSetupAndSettingsWorkflowRoutes(
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
     const guestCount = snapshot.invitationCode.filter(
-      (i) =>
-        !i.isSample &&
-        !i.partyTags.some(
-          (tag) => tag.trim().toLowerCase() === 'address-collection',
-        ),
+      (i) => !i.isSample && !hasAddressCollectionTag(i.partyTags),
     ).length;
     const registryItemCount = snapshot.registryItem.filter(
       (r) => !r.isSample,
@@ -500,10 +497,7 @@ export async function handleSetupAndSettingsWorkflowRoutes(
     const registryEnabled = isFeatureEnabled('registry', config.modules);
 
     const eligibleInvitations = snapshot.invitationCode.filter(
-      (i) =>
-        !i.partyTags.some(
-          (tag) => tag.trim().toLowerCase() === 'address-collection',
-        ),
+      (i) => !hasAddressCollectionTag(i.partyTags),
     );
     const rsvpsByInvite = new Map<string, typeof snapshot.subEventRsvp>();
     for (const rsvp of snapshot.subEventRsvp) {

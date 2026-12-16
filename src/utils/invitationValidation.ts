@@ -1,3 +1,8 @@
+import {
+  hasAddressCollectionTag,
+  isAddressCollectionTag,
+} from './addressCollectionTag';
+
 export const INVITATION_CODE_MAX_LENGTH = 50;
 export const GUEST_NAME_MAX_LENGTH = 100;
 export const ADDRESS_LINE_MAX_LENGTH = 150;
@@ -570,22 +575,11 @@ interface ExistingGuestMatchCandidate {
   partyTags?: string[] | null;
 }
 
-const ADDRESS_COLLECTION_PARTY_TAG = 'address-collection';
-
-function hasAddressCollectionPartyTag(tags: unknown): boolean {
-  return (
-    Array.isArray(tags) &&
-    tags.some(
-      (t) => typeof t === 'string' && t.trim().toLowerCase() === ADDRESS_COLLECTION_PARTY_TAG
-    )
-  );
-}
-
 function disambiguateInvitedCandidate(
   candidates: ReadonlyArray<ExistingGuestMatchCandidate>
 ): ExistingGuestMatchCandidate | null {
   if (candidates.length <= 1) return candidates[0] ?? null;
-  const invitedOnly = candidates.filter((c) => !hasAddressCollectionPartyTag(c.partyTags));
+  const invitedOnly = candidates.filter((c) => !hasAddressCollectionTag(c.partyTags));
   return invitedOnly.length === 1 ? invitedOnly[0] : null;
 }
 
@@ -832,7 +826,7 @@ export function resolveAddressCollectionMatches<
 
   for (const rec of records) {
     if (!rec || !rec.id) continue;
-    if (hasAddressCollectionPartyTag(rec.partyTags)) {
+    if (hasAddressCollectionTag(rec.partyTags)) {
       submissions.push(rec);
     } else if (rec.code && rec.code.trim()) {
       invitedRecords.push(rec);
@@ -984,12 +978,12 @@ export function computeMergedInvitationPreview(
     return count > max ? count : max;
   }, 0);
 
-  const hasInvitedRecord = all.some((rec) => !hasAddressCollectionPartyTag(rec.partyTags));
+  const hasInvitedRecord = all.some((rec) => !hasAddressCollectionTag(rec.partyTags));
   const mergedTags = normalizePartyTags(
     all.flatMap((rec) => (Array.isArray(rec.partyTags) ? rec.partyTags : [])),
     { dedupe: true }
   ).filter(
-    (tag) => !hasInvitedRecord || tag.trim().toLowerCase() !== ADDRESS_COLLECTION_PARTY_TAG
+    (tag) => !hasInvitedRecord || !isAddressCollectionTag(tag)
   );
 
   const mergedDietary = mergeDietaryNotes(all.map((rec) => rec.dietaryNotes));

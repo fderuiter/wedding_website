@@ -4,8 +4,12 @@ import {
   matchDietaryCategory,
   type AttendanceStatus,
 } from '@/features/registry';
+import {
+  ADDRESS_COLLECTION_TAG,
+  hasAddressCollectionTag,
+} from '@/utils/addressCollectionTag';
 
-export const ADDRESS_COLLECTION_TAG = 'address-collection';
+export { ADDRESS_COLLECTION_TAG };
 
 const GUEST_TABLE_SHAPES = [
   'round',
@@ -155,18 +159,6 @@ function normalizeExtraFields(extraFields: unknown): Record<string, unknown> | n
     return extraFields as Record<string, unknown>;
   }
   return null;
-}
-
-/**
- * Checks whether a guest record carries the public `address-collection` tag.
- */
-function hasAddressCollectionTag(partyTags: unknown): boolean {
-  return (
-    Array.isArray(partyTags) &&
-    partyTags.some(
-      (tag) => typeof tag === 'string' && tag.trim().toLowerCase() === ADDRESS_COLLECTION_TAG
-    )
-  );
 }
 
 /**
