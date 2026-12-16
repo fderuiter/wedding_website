@@ -1,8 +1,11 @@
 import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import PhotosSlideshowPage from '../page';
+import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import { contentService } from '@/features/content';
+import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
+import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { verifyPhotoQrLinkToken } from '@/core/auth/photoUploadToken';
 
@@ -74,6 +77,17 @@ describe('PhotosSlideshowPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     delete process.env.STATIC_EXPORT;
+    (enforceActiveGuestPageSession as jest.Mock).mockResolvedValue(undefined);
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      baseUrl: 'https://wedding.example.com',
+      modules: { gallery: true },
+      guestPhotoQrTokenVersion: 3,
+    });
+    (isFeatureEnabled as unknown as jest.Mock).mockReturnValue(true);
+    (headers as unknown as jest.Mock).mockResolvedValue(
+      new Map([['host', 'wedding.example.com']])
+    );
+    (contentService.getPublicPhotos as jest.Mock).mockResolvedValue([]);
   });
 
   afterAll(() => {
@@ -147,10 +161,99 @@ describe('PhotosSlideshowPage', () => {
     );
   });
 
-  it('calls notFound when gallery feature module is disabled', async () => {
-    (isFeatureEnabled as unknown as jest.Mock).mockReturnValue(false);
+  it('calls notFound when gallery feature module is disabled without running Stage 2 queries', async () => {
+    (isFeatureEnabled as unknown as jest.Mock).mockReturnValueOnce(false);
 
     await PhotosSlideshowPage();
-    expect(notFound).toHaveBeenCalled();
+    expect(notFound).toHaveBeenCalledTimes(1);
+    expect(contentService.getPublicPhotos).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it('runs Stage 1 (session + config) concurrently and Stage 2 (getPublicPhotos + headers/QR signing) concurrently after Stage 1 passes', async () => {
+    let resolveSession!: () => void;
+    let resolveConfig!: (value: Record<string, unknown>) => void;
+    let resolvePhotos!: (value: unknown[]) => void;
+    let resolveHeaders!: (value: Map<string, string>) => void;
+
+    const stage1Started: string[] = [];
+    const stage2Started: string[] = [];
+
+    (enforceActiveGuestPageSession as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          stage1Started.push('enforceActiveGuestPageSession');
+          resolveSession = resolve;
+        })
+    );
+    (getAppConfig as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stage1Started.push('getAppConfig');
+          resolveConfig = resolve;
+        })
+    );
+
+    let markStage2Entry!: () => void;
+    const stage2AllEntered = new Promise<void>((resolve) => {
+      markStage2Entry = () => {
+        if (stage2Started.length === 2) {
+          resolve();
+        }
+      };
+    });
+
+    (contentService.getPublicPhotos as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stage2Started.push('getPublicPhotos');
+          resolvePhotos = resolve;
+          markStage2Entry();
+        })
+    );
+    (headers as unknown as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<Map<string, string>>((resolve) => {
+          stage2Started.push('headers');
+          resolveHeaders = resolve;
+          markStage2Entry();
+        })
+    );
+
+    const pagePromise = PhotosSlideshowPage();
+
+    // Both Stage 1 calls start in the same tick before either resolves, and Stage 2 has not started
+    expect(stage1Started).toEqual(['enforceActiveGuestPageSession', 'getAppConfig']);
+    expect(stage2Started).toEqual([]);
+
+    resolveSession();
+    resolveConfig({
+      baseUrl: 'https://wedding.example.com',
+      modules: { gallery: true },
+      guestPhotoQrTokenVersion: 3,
+    });
+
+    await stage2AllEntered;
+
+    // Both Stage 2 calls are in flight concurrently before either resolves
+    expect(stage2Started).toEqual(['getPublicPhotos', 'headers']);
+
+    resolvePhotos([]);
+    resolveHeaders(new Map([['host', 'wedding.example.com']]));
+
+    const pageElement = await pagePromise;
+    render(pageElement);
+    expect(screen.getByTestId('reception-slideshow-client')).toBeInTheDocument();
+  });
+
+  it('propagates HTTP 303 NEXT_REDIRECT from enforceActiveGuestPageSession without running Stage 2 queries', async () => {
+    const redirectError = Object.assign(new Error('NEXT_REDIRECT'), {
+      digest: 'NEXT_REDIRECT;replace;/guest/login?callbackUrl=%2Fphotos%2Fslideshow;303;',
+    });
+    (enforceActiveGuestPageSession as jest.Mock).mockRejectedValueOnce(redirectError);
+
+    await expect(PhotosSlideshowPage()).rejects.toBe(redirectError);
+    expect(contentService.getPublicPhotos).not.toHaveBeenCalled();
+    expect(headers).not.toHaveBeenCalled();
   });
 });

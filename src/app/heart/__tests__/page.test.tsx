@@ -14,6 +14,7 @@ import { RigidBodyType } from '@dimforge/rapier3d-compat';
 import { notFound } from 'next/navigation';
 import { getAppConfig } from '@/lib/config';
 import { isAdminRequest } from '@/core/auth/auth.server';
+import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
 
 let dynamicMountCount = 0;
 
@@ -238,6 +239,10 @@ jest.mock('@/core/auth/auth.server', () => ({
   isAdminRequest: jest.fn(),
 }));
 
+jest.mock('@/core/auth/guestInviteSession', () => ({
+  enforceActiveGuestPageSession: jest.fn().mockResolvedValue(undefined),
+}));
+
 jest.mock('next/navigation', () => ({
   notFound: jest.fn(() => {
     throw new Error('NEXT_NOT_FOUND');
@@ -285,6 +290,7 @@ const HeartPage = () => <HeartClient partner1Name="Abbi" partner2Name="Fred" bri
 describe('HeartPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (enforceActiveGuestPageSession as jest.Mock).mockResolvedValue(undefined);
     canvasMountCount = 0;
     dynamicMountCount = 0;
     mockThreeTracking.extrudeGeometries.length = 0;
@@ -469,6 +475,72 @@ describe('HeartPage', () => {
 
     expect(isAdminRequest).not.toHaveBeenCalled();
     expect(notFound).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls enforceActiveGuestPageSession, getAppConfig, and searchParams concurrently in Stage 1', async () => {
+    let resolveSession!: () => void;
+    let resolveConfig!: (value: Record<string, unknown>) => void;
+    let resolveSearchParams!: (value: { preview?: string }) => void;
+    const stage1Started: string[] = [];
+
+    (enforceActiveGuestPageSession as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          stage1Started.push('enforceActiveGuestPageSession');
+          resolveSession = resolve;
+        })
+    );
+    (getAppConfig as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stage1Started.push('getAppConfig');
+          resolveConfig = resolve;
+        })
+    );
+    const searchParamsPromise = new Promise<{ preview?: string }>((resolve) => {
+      resolveSearchParams = resolve;
+    });
+
+    const HeartPageModule = await import('../page');
+    const ServerHeartPage = HeartPageModule.default;
+
+    const pagePromise = ServerHeartPage({ searchParams: searchParamsPromise });
+
+    expect(stage1Started).toEqual(['enforceActiveGuestPageSession', 'getAppConfig']);
+    expect(isAdminRequest).not.toHaveBeenCalled();
+
+    resolveSession();
+    resolveConfig({
+      partner1Name: 'Clara',
+      partner2Name: 'Daniel',
+      modules: { interactive3D: true },
+    });
+    resolveSearchParams({});
+
+    render(await pagePromise);
+    expect(screen.getAllByText('Clara').length).toBeGreaterThan(0);
+    expect(isAdminRequest).not.toHaveBeenCalled();
+  });
+
+  it('propagates HTTP 303 NEXT_REDIRECT from enforceActiveGuestPageSession without calling isAdminRequest', async () => {
+    const redirectError = Object.assign(new Error('NEXT_REDIRECT'), {
+      digest: 'NEXT_REDIRECT;replace;/guest/login?callbackUrl=%2Fheart;303;',
+    });
+    (enforceActiveGuestPageSession as jest.Mock).mockRejectedValueOnce(redirectError);
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      partner1Name: 'Clara',
+      partner2Name: 'Daniel',
+      modules: { interactive3D: false },
+    });
+
+    const HeartPageModule = await import('../page');
+    const ServerHeartPage = HeartPageModule.default;
+
+    await expect(
+      ServerHeartPage({ searchParams: Promise.resolve({ preview: 'true' }) }),
+    ).rejects.toBe(redirectError);
+    expect(isAdminRequest).not.toHaveBeenCalled();
+    expect(notFound).not.toHaveBeenCalled();
   });
 
   it('renders 2D vector fallback when WebGL support is missing/disabled with accessible markup', async () => {

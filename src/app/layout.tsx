@@ -106,12 +106,15 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const config = await getAppConfig();
-  const isUninitialized = !isSiteInitialized(config);
-
   const isStaticExport = process.env.STATIC_EXPORT === 'true' ||
                          process.env.STATIC_EXPORT === '1' ||
                          process.env.npm_lifecycle_event === 'build:export';
+
+  const [config, enforcedSession] = await Promise.all([
+    getAppConfig(),
+    isStaticExport ? Promise.resolve(null) : resolveEnforcedGuestPageSession(),
+  ]);
+  const isUninitialized = !isSiteInitialized(config);
 
   let initialThemeMode: ThemeMode = 'system';
   let isAdminSession = false;
@@ -119,8 +122,7 @@ export default async function RootLayout({
   let initialGuestSessionStatus: GuestPortalSessionStatus | undefined;
   let cspNonce: string | undefined;
   let requestPathname: string | null = null;
-  if (!isStaticExport) {
-    const enforcedSession = await resolveEnforcedGuestPageSession();
+  if (!isStaticExport && enforcedSession) {
 
     try {
       isAdminSession =

@@ -30,12 +30,12 @@ interface HeartPageProps {
 }
 
 export default async function HeartPage(props?: HeartPageProps) {
-  await enforceActiveGuestPageSession();
   const isStaticExport =
     process.env.STATIC_EXPORT === 'true' ||
     process.env.STATIC_EXPORT === '1' ||
     process.env.npm_lifecycle_event === 'build:export';
-  const [config, resolvedSearchParams] = await Promise.all([
+  const [, config, resolvedSearchParams] = await Promise.all([
+    enforceActiveGuestPageSession(),
     getAppConfig(),
     isStaticExport || !props?.searchParams
       ? Promise.resolve(undefined)
