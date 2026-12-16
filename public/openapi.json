@@ -17640,9 +17640,9 @@
                     "archetype": {
                       "type": "string",
                       "enum": [
-                        "destination",
                         "classic",
-                        "romantic"
+                        "romantic",
+                        "destination"
                       ]
                     },
                     "createdCounts": {
