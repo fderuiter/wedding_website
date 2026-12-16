@@ -27,8 +27,18 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const { password } = parseResult.data;
-  
-  const adminPassword = env.ADMIN_PASSWORD;
+
+  let requiresSetup = false;
+  let resolvedConfig: { id?: string; subdomain?: string | null; adminPasswordHash?: string | null } | undefined;
+  try {
+    const config = await getAppConfig();
+    resolvedConfig = config;
+    requiresSetup = !isSetupCompleted(config);
+  } catch {
+    requiresSetup = false;
+  }
+
+  const adminPassword = env.ADMIN_PASSWORD || resolvedConfig?.adminPasswordHash || undefined;
 
   if (!adminPassword) {
     throw new ApiError(500, 'Admin password not set.');
@@ -38,16 +48,6 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   if (!isMatch) {
     throw new ApiError(401, 'Invalid password.');
-  }
-
-  let requiresSetup = false;
-  let resolvedConfig: { id?: string; subdomain?: string | null } | undefined;
-  try {
-    const config = await getAppConfig();
-    resolvedConfig = config;
-    requiresSetup = !isSetupCompleted(config);
-  } catch {
-    requiresSetup = false;
   }
 
   let token: string | null = null;

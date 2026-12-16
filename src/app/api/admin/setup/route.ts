@@ -36,7 +36,8 @@ import {
   signAdminToken,
 } from '@/core/auth/auth.server';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
-import { MAX_PASSWORD_LENGTH, verifyPassword } from '@/utils/password';
+import { MAX_PASSWORD_LENGTH, hashPassword, verifyPassword } from '@/utils/password';
+import { timingSafeEqualJS } from '@/utils/crypto';
 import { env } from '@/env';
 
 import { generateSampleData } from '@/lib/sampleData/generator';
@@ -126,11 +127,17 @@ export const GET = withApiMiddleware(async () => {
   const config = await getAppConfig();
   const initialized = isSiteInitialized(config);
   const setupCompleted = isSetupCompleted(config);
+  const bootstrapMode =
+    !env.ADMIN_PASSWORD &&
+    Boolean(env.ADMIN_SETUP_TOKEN) &&
+    !config.adminPasswordHash &&
+    !setupCompleted;
   return NextResponse.json({
     success: true,
     initialized,
     setupCompleted,
     requiresSetup: !initialized || !setupCompleted,
+    bootstrapMode,
   });
 });
 
@@ -141,39 +148,88 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   const isAdmin = await isAdminRequest(req);
 
   const rawBody: unknown = await parseJsonRequestBody(req, { allowEmpty: true });
+  const bodyRecord =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>)
+      : undefined;
+  const rawSetupToken = bodyRecord?.setupToken;
+  const hasSetupTokenInput = rawSetupToken !== undefined && rawSetupToken !== null && rawSetupToken !== '';
+
+  // Replay protection: once adminPasswordHash is persisted and setupCompleted is true (or adminPasswordHash is already set),
+  // strictly reject ADMIN_SETUP_TOKEN on /api/admin/setup even if the caller has a cookie or omits it.
+  if (hasSetupTokenInput && (Boolean(config.adminPasswordHash) || (initialized && setupCompleted))) {
+    throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
+  }
 
   // Replay protection: if already initialized and not authenticated as admin, reject
   if (initialized && !isAdmin) {
     throw new ApiError(403, 'Site is already initialized.');
   }
 
+  let bootstrappedPasswordHash: string | undefined;
+
   // First-run setup authorization check
   if (!initialized && !isAdmin) {
-    const rawPassword =
-      rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
-        ? (rawBody as Record<string, unknown>).password
-        : undefined;
-    if (!rawPassword || typeof rawPassword !== 'string') {
-      throw new ApiError(
-        401,
-        !rawPassword
-          ? 'Admin password is required for setup.'
-          : 'Invalid admin password.',
+    if (hasSetupTokenInput) {
+      if (typeof rawSetupToken !== 'string') {
+        throw new ApiError(401, 'Invalid setup token.');
+      }
+      if (rawSetupToken.length > MAX_PASSWORD_LENGTH) {
+        throw new ApiError(
+          400,
+          `Validation Error: Setup token must be at most ${MAX_PASSWORD_LENGTH} characters`,
+        );
+      }
+      const configuredSetupToken = env.ADMIN_SETUP_TOKEN;
+      if (!configuredSetupToken) {
+        throw new ApiError(403, 'Setup token bootstrap is not enabled.');
+      }
+      const encoder = new TextEncoder();
+      const tokenMatches = timingSafeEqualJS(
+        encoder.encode(rawSetupToken.trim()),
+        encoder.encode(configuredSetupToken),
       );
-    }
-    if (rawPassword.length > MAX_PASSWORD_LENGTH) {
-      throw new ApiError(
-        400,
-        `Validation Error: Password must be at most ${MAX_PASSWORD_LENGTH} characters`,
-      );
-    }
-    const adminPassword = env.ADMIN_PASSWORD;
-    if (!adminPassword) {
-      throw new ApiError(500, 'Admin password not configured in environment.');
-    }
-    const isMatch = await verifyPassword(rawPassword, adminPassword);
-    if (!isMatch) {
-      throw new ApiError(401, 'Invalid admin password.');
+      if (!tokenMatches) {
+        throw new ApiError(401, 'Invalid setup token.');
+      }
+      const rawNewPassword = bodyRecord?.newPassword;
+      if (!rawNewPassword || typeof rawNewPassword !== 'string') {
+        throw new ApiError(400, 'Validation Error: New admin password is required.');
+      }
+      if (rawNewPassword.length < 8) {
+        throw new ApiError(400, 'Validation Error: New admin password must be at least 8 characters.');
+      }
+      if (rawNewPassword.length > MAX_PASSWORD_LENGTH) {
+        throw new ApiError(
+          400,
+          `Validation Error: Password must be at most ${MAX_PASSWORD_LENGTH} characters`,
+        );
+      }
+      bootstrappedPasswordHash = await hashPassword(rawNewPassword);
+    } else {
+      const rawPassword = bodyRecord?.password;
+      if (!rawPassword || typeof rawPassword !== 'string') {
+        throw new ApiError(
+          401,
+          !rawPassword
+            ? 'Admin password is required for setup.'
+            : 'Invalid admin password.',
+        );
+      }
+      if (rawPassword.length > MAX_PASSWORD_LENGTH) {
+        throw new ApiError(
+          400,
+          `Validation Error: Password must be at most ${MAX_PASSWORD_LENGTH} characters`,
+        );
+      }
+      const effectiveAdminHash = env.ADMIN_PASSWORD || config.adminPasswordHash || undefined;
+      if (!effectiveAdminHash) {
+        throw new ApiError(500, 'Admin password not configured in environment.');
+      }
+      const isMatch = await verifyPassword(rawPassword, effectiveAdminHash);
+      if (!isMatch) {
+        throw new ApiError(401, 'Invalid admin password.');
+      }
     }
   }
 
@@ -311,7 +367,23 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       return response;
     }
 
-    // Auth-only check for step 1
+    // Auth-only check for step 1 (persists bootstrapped adminPasswordHash if created via ADMIN_SETUP_TOKEN)
+    if (bootstrappedPasswordHash) {
+      const targetId = config.id || 'global';
+      await prisma.appConfig.upsert({
+        where: { id: targetId },
+        update: { adminPasswordHash: bootstrappedPasswordHash },
+        create: {
+          id: targetId,
+          adminPasswordHash: bootstrappedPasswordHash,
+          setupCompleted: false,
+        },
+      });
+      invalidateAppConfigCache({
+        id: targetId,
+        subdomain: config.subdomain,
+      });
+    }
     const tenantClaims = await resolveTenantClaimsForSigning(req, config);
     const iat = Date.now();
     const exp = iat + 60 * 60 * 8 * 1000;
@@ -322,6 +394,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       initialized,
       setupCompleted: completed,
       requiresSetup: !initialized || !completed,
+      bootstrapMode: false,
     });
     setAdminAuthCookie(response, token, undefined, req);
     return response;
@@ -601,10 +674,14 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   const updatedConfig = await prisma.appConfig.upsert({
     where: { id: targetId },
-    update: updatePayload,
+    update: {
+      ...updatePayload,
+      ...(bootstrappedPasswordHash ? { adminPasswordHash: bootstrappedPasswordHash } : {}),
+    },
     create: {
       id: targetId,
       ...fullDbPayload,
+      ...(bootstrappedPasswordHash ? { adminPasswordHash: bootstrappedPasswordHash } : {}),
     },
   });
 

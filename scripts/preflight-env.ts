@@ -537,35 +537,56 @@ export function validateOperatorEnv(
     }
   }
 
-  // 4. ADMIN_PASSWORD (64-byte scrypt format & blocked production hashes)
+  // 4. ADMIN_PASSWORD (64-byte scrypt format & blocked production hashes) or ADMIN_SETUP_TOKEN + ADMIN_SESSION_SECRET
   const adminPassword = getVal('ADMIN_PASSWORD')?.trim() ?? '';
-  if (!adminPassword) {
+  const adminSetupToken = getVal('ADMIN_SETUP_TOKEN')?.trim() ?? '';
+  const adminSessionSecret = getVal('ADMIN_SESSION_SECRET')?.trim() ?? '';
+  const hasBootstrapPair = Boolean(adminSetupToken && adminSessionSecret);
+
+  if (!adminPassword && !hasBootstrapPair) {
     issues.push({
       key: 'ADMIN_PASSWORD',
       rule: 'missing-admin-password',
-      message: 'ADMIN_PASSWORD is required.',
-      remediation: 'Generate a 16-byte salt / 64-byte scrypt hash via: node scripts/generate-password-hash.mjs "<your-strong-password>"',
+      message: 'ADMIN_PASSWORD (or both ADMIN_SETUP_TOKEN and ADMIN_SESSION_SECRET) is required.',
+      remediation: 'Generate a 16-byte salt / 64-byte scrypt hash via: node scripts/generate-password-hash.mjs "<your-strong-password>", or configure ADMIN_SETUP_TOKEN (16+ chars) and ADMIN_SESSION_SECRET (32+ chars).',
     });
-  } else if (!isValidProductionScryptHash(adminPassword)) {
+  } else if (adminPassword && !isValidProductionScryptHash(adminPassword)) {
     issues.push({
       key: 'ADMIN_PASSWORD',
       rule: 'invalid-scrypt-format',
       message: 'ADMIN_PASSWORD must be in scrypt:[16-byte saltBase64]:[64-byte keyBase64] format (plaintext passwords and legacy non-64-byte scrypt hashes are rejected).',
       remediation: 'Regenerate ADMIN_PASSWORD with: node scripts/generate-password-hash.mjs "<your-strong-password>"',
     });
-  } else if (effectiveMode === 'production' && BLOCKED_PROD_ADMIN_HASHES.has(adminPassword)) {
+  } else if (adminPassword && effectiveMode === 'production' && BLOCKED_PROD_ADMIN_HASHES.has(adminPassword)) {
     issues.push({
       key: 'ADMIN_PASSWORD',
       rule: 'blocked-admin-hash',
       message: 'ADMIN_PASSWORD must not use a repository placeholder, build fallback, or E2E test hash in production.',
       remediation: 'Generate a unique production hash via: node scripts/generate-password-hash.mjs "<your-strong-password>"',
     });
-  } else if (effectiveMode === 'development' && BLOCKED_PROD_ADMIN_HASHES.has(adminPassword)) {
+  } else if (adminPassword && effectiveMode === 'development' && BLOCKED_PROD_ADMIN_HASHES.has(adminPassword)) {
     warnings.push({
       key: 'ADMIN_PASSWORD',
       rule: 'placeholder-admin-hash-dev',
       message: 'ADMIN_PASSWORD uses a placeholder hash that blocks First-Run Setup Wizard and admin login.',
       remediation: 'Run "npm run setup:local" or generate a hash via: node scripts/generate-password-hash.mjs "<your-password>"',
+    });
+  }
+
+  if (adminSetupToken && effectiveMode === 'production' && adminSetupToken.length < 16) {
+    issues.push({
+      key: 'ADMIN_SETUP_TOKEN',
+      rule: 'short-admin-setup-token',
+      message: `ADMIN_SETUP_TOKEN must be at least 16 characters long in production (current length: ${adminSetupToken.length}).`,
+      remediation: 'Generate a random setup token via: openssl rand -hex 16',
+    });
+  }
+  if (adminSessionSecret && effectiveMode === 'production' && adminSessionSecret.length < 32) {
+    issues.push({
+      key: 'ADMIN_SESSION_SECRET',
+      rule: 'short-admin-session-secret',
+      message: `ADMIN_SESSION_SECRET must be at least 32 characters long in production (current length: ${adminSessionSecret.length}).`,
+      remediation: 'Generate a 64-character hex signing secret via: openssl rand -hex 32',
     });
   }
 

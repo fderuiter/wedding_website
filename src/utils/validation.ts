@@ -273,6 +273,8 @@ export const MediaExportSchema = z.object({
 
 export const AdminSetupSchema = z.object({
   password: z.string().max(MAX_PASSWORD_LENGTH, `Password must be at most ${MAX_PASSWORD_LENGTH} characters`).optional(),
+  setupToken: z.string().max(MAX_PASSWORD_LENGTH, `Setup token must be at most ${MAX_PASSWORD_LENGTH} characters`).optional(),
+  newPassword: z.string().min(8, 'New admin password must be at least 8 characters').max(MAX_PASSWORD_LENGTH, `Password must be at most ${MAX_PASSWORD_LENGTH} characters`).optional(),
   sampleArchetype: z.enum(['classic', 'destination', 'romantic']).optional(),
   sampleModules: z.array(z.string()).optional(),
   partner1Name: z.string().optional(),

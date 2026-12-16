@@ -16,6 +16,7 @@ export const APP_CONFIG_SECRET_KEYS = [
   'resendApiKey',
   'sendgridApiKey',
   'twilioAuthToken',
+  'adminPasswordHash',
 ] as const;
 
 export type AppConfigSecretKey = (typeof APP_CONFIG_SECRET_KEYS)[number];

@@ -473,5 +473,149 @@ describe('Production Boot Guest Session Secret Validation', () => {
         expect(res.status).toBe(0);
       }
     });
+
+    it('accepts ADMIN_SETUP_TOKEN + ADMIN_SESSION_SECRET without ADMIN_PASSWORD in production', () => {
+      const res = runEnvBoot({
+        NODE_ENV: 'production',
+        ADMIN_SETUP_TOKEN: 'setup-bootstrap-token-16-chars-min',
+        ADMIN_SESSION_SECRET: 'a-dedicated-admin-session-secret-32-chars-min!',
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      });
+      expect(res.status).toBe(0);
+    });
+
+    it('rejects partial or weak ADMIN_SETUP_TOKEN / ADMIN_SESSION_SECRET and plaintext ADMIN_PASSWORD in production', () => {
+      // Missing ADMIN_SESSION_SECRET when ADMIN_PASSWORD is unset
+      const missingSessionSecret = runEnvBoot({
+        NODE_ENV: 'production',
+        ADMIN_SETUP_TOKEN: 'setup-bootstrap-token-16-chars-min',
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      });
+      expect(missingSessionSecret.status).not.toBe(0);
+
+      // Missing ADMIN_SETUP_TOKEN when ADMIN_PASSWORD is unset
+      const missingSetupToken = runEnvBoot({
+        NODE_ENV: 'production',
+        ADMIN_SESSION_SECRET: 'a-dedicated-admin-session-secret-32-chars-min!',
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      });
+      expect(missingSetupToken.status).not.toBe(0);
+
+      // Short ADMIN_SETUP_TOKEN (<16 chars)
+      const shortSetupToken = runEnvBoot({
+        NODE_ENV: 'production',
+        ADMIN_SETUP_TOKEN: 'too-short',
+        ADMIN_SESSION_SECRET: 'a-dedicated-admin-session-secret-32-chars-min!',
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      });
+      expect(shortSetupToken.status).not.toBe(0);
+      expect(shortSetupToken.stderr).toContain('ADMIN_SETUP_TOKEN must be at least 16 characters');
+
+      // Short ADMIN_SESSION_SECRET (<32 chars)
+      const shortSessionSecret = runEnvBoot({
+        NODE_ENV: 'production',
+        ADMIN_SETUP_TOKEN: 'setup-bootstrap-token-16-chars-min',
+        ADMIN_SESSION_SECRET: 'too-short-admin-secret',
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      });
+      expect(shortSessionSecret.status).not.toBe(0);
+      expect(shortSessionSecret.stderr).toContain('ADMIN_SESSION_SECRET must be at least 32 characters');
+
+      // Plaintext ADMIN_PASSWORD is still rejected even if bootstrap vars are present
+      const plaintextAdmin = runEnvBoot({
+        NODE_ENV: 'production',
+        ADMIN_PASSWORD: 'plaintext-password',
+        ADMIN_SETUP_TOKEN: 'setup-bootstrap-token-16-chars-min',
+        ADMIN_SESSION_SECRET: 'a-dedicated-admin-session-secret-32-chars-min!',
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      });
+      expect(plaintextAdmin.status).not.toBe(0);
+      expect(plaintextAdmin.stderr).toContain('scrypt:[16-byte saltBase64]:[64-byte keyBase64]');
+    });
+
+    it('defaults TRUST_PROXY to 1 and ALLOWED_HOSTS to exact injected hostnames on Render, Railway, and Vercel while honoring explicit overrides', () => {
+      function inspectPlatformEnv(envOverrides: Record<string, string | undefined>) {
+        const cleanEnv: Record<string, string> = { PATH: process.env.PATH || '' };
+        for (const [key, val] of Object.entries(envOverrides)) {
+          if (val !== undefined) cleanEnv[key] = val;
+        }
+        return spawnSync(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            'import { env } from "./src/env.ts"; console.log(JSON.stringify({ trustProxy: env.TRUST_PROXY, allowedHosts: env.ALLOWED_HOSTS }));',
+          ],
+          { cwd: rootDir, env: cleanEnv as unknown as NodeJS.ProcessEnv, encoding: 'utf-8' }
+        );
+      }
+
+      const baseProd = {
+        NODE_ENV: 'production',
+        ADMIN_PASSWORD: validAdminPassword,
+        DATABASE_URL: validDatabaseUrl,
+        GUEST_PASSCODE: validGuestPasscode,
+        GUEST_SESSION_SECRET: valid32Secret,
+      };
+
+      const renderRes = inspectPlatformEnv({
+        ...baseProd,
+        RENDER: 'true',
+        RENDER_EXTERNAL_HOSTNAME: 'my-wedding-abc.onrender.com',
+      });
+      expect(renderRes.status).toBe(0);
+      const renderParsed = JSON.parse(renderRes.stdout.trim());
+      expect(renderParsed.trustProxy).toBe(1);
+      expect(renderParsed.allowedHosts).toContain('my-wedding-abc.onrender.com');
+      expect(renderParsed.allowedHosts).not.toContain('*.onrender.com');
+
+      const railwayRes = inspectPlatformEnv({
+        ...baseProd,
+        RAILWAY_PUBLIC_DOMAIN: 'wedding-prod.up.railway.app',
+      });
+      expect(railwayRes.status).toBe(0);
+      const railwayParsed = JSON.parse(railwayRes.stdout.trim());
+      expect(railwayParsed.trustProxy).toBe(1);
+      expect(railwayParsed.allowedHosts).toContain('wedding-prod.up.railway.app');
+      expect(railwayParsed.allowedHosts).not.toContain('*.up.railway.app');
+
+      const vercelRes = inspectPlatformEnv({
+        ...baseProd,
+        VERCEL: '1',
+        VERCEL_PROJECT_PRODUCTION_URL: 'our-wedding.vercel.app',
+        VERCEL_URL: 'our-wedding-git-main.vercel.app',
+      });
+      expect(vercelRes.status).toBe(0);
+      const vercelParsed = JSON.parse(vercelRes.stdout.trim());
+      expect(vercelParsed.trustProxy).toBe(1);
+      expect(vercelParsed.allowedHosts).toContain('our-wedding.vercel.app');
+      expect(vercelParsed.allowedHosts).toContain('our-wedding-git-main.vercel.app');
+      expect(vercelParsed.allowedHosts).not.toContain('*.vercel.app');
+
+      // Explicit overrides always win
+      const overrideRes = inspectPlatformEnv({
+        ...baseProd,
+        RENDER: 'true',
+        RENDER_EXTERNAL_HOSTNAME: 'my-wedding-abc.onrender.com',
+        TRUST_PROXY: '2',
+        ALLOWED_HOSTS: 'wedding.custom.example',
+      });
+      expect(overrideRes.status).toBe(0);
+      const overrideParsed = JSON.parse(overrideRes.stdout.trim());
+      expect(overrideParsed.trustProxy).toBe(2);
+      expect(overrideParsed.allowedHosts).toBe('wedding.custom.example');
+    });
   });
 });

@@ -35,6 +35,7 @@ import type { GuestPortalSessionStatus } from '@/types/guestBootstrap';
 import { logisticsService } from '@/features/logistics';
 import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
+import { env } from '@/env';
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -245,7 +246,11 @@ export default async function RootLayout({
         <a href="#main-content" className="skip-link">Skip to main content</a>
         <ThemeProvider config={layoutConfig} initialThemeMode={initialThemeMode} hasServerStylesheet>
           {isUninitialized ? (
-            <SetupWizard />
+            <SetupWizard
+              {...(!env.ADMIN_PASSWORD && env.ADMIN_SETUP_TOKEN && !config.adminPasswordHash
+                ? { bootstrapMode: true }
+                : {})}
+            />
           ) : (
             <ToastProvider>
               <RootLayoutClient

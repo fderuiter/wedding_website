@@ -9,6 +9,7 @@ import { resolveModuleConfig } from '@/lib/modules';
 import { normalizeScene3dConfig, stripAll3DThemeTokens } from '@/lib/scene3d';
 import { isNonPlaceholderVenueText } from '@/utils/maps';
 import { extractVenueDateAndTime } from '@/utils/venueDateTime';
+import { env } from '@/env';
 
 export const metadata: Metadata = createPageMetadata({
   title: 'Initial Site Setup',
@@ -89,5 +90,14 @@ export default async function AdminSetupPage() {
     };
   }
 
-  return <SetupWizard initialSavedConfig={initialSavedConfig} />;
+  const isBootstrapMode = Boolean(
+    !env.ADMIN_PASSWORD && env.ADMIN_SETUP_TOKEN && !config.adminPasswordHash
+  );
+
+  return (
+    <SetupWizard
+      initialSavedConfig={initialSavedConfig}
+      {...(isBootstrapMode ? { bootstrapMode: true } : {})}
+    />
+  );
 }

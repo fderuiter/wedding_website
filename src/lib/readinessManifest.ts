@@ -110,4 +110,5 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261213000000_add_broadcast_recipient_status_guest_name_created_at_index',
   '20261214000000_add_invitation_code_search_name_keys',
   '20261214000100_add_invitation_code_search_name_keys_index',
+  '20261214000200_add_appconfig_admin_password_hash',
 ] as const;

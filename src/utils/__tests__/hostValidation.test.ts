@@ -63,9 +63,59 @@ describe('Host Validation Utility', () => {
   });
 
   describe('isHostAllowed with environment configuration', () => {
+    const savedEnv: Record<string, string | undefined> = {};
+    const trackedKeys = [
+      'ALLOWED_HOSTS',
+      'RENDER',
+      'RENDER_EXTERNAL_HOSTNAME',
+      'RAILWAY_PUBLIC_DOMAIN',
+      'VERCEL',
+      'VERCEL_PROJECT_PRODUCTION_URL',
+      'VERCEL_URL',
+    ];
+
+    beforeEach(() => {
+      for (const key of trackedKeys) {
+        savedEnv[key] = process.env[key];
+        delete process.env[key];
+      }
+    });
+
+    afterEach(() => {
+      for (const key of trackedKeys) {
+        if (savedEnv[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = savedEnv[key];
+        }
+      }
+    });
+
     it('evaluates host against environment allowed hosts when custom rules are omitted', () => {
       // isHostAllowed without customAllowedHosts uses internal getAllowedHosts()
       expect(typeof isHostAllowed('localhost')).toBe('boolean');
+    });
+
+    it('auto-allows exact platform hostnames when ALLOWED_HOSTS is unset without enabling broad wildcards', () => {
+      process.env.RENDER_EXTERNAL_HOSTNAME = 'my-wedding-render.onrender.com';
+      process.env.RAILWAY_PUBLIC_DOMAIN = 'my-wedding-railway.up.railway.app';
+      process.env.VERCEL_PROJECT_PRODUCTION_URL = 'my-wedding.vercel.app';
+      process.env.VERCEL_URL = 'my-wedding-preview.vercel.app';
+
+      expect(isHostAllowed('my-wedding-render.onrender.com')).toBe(true);
+      expect(isHostAllowed('my-wedding-railway.up.railway.app')).toBe(true);
+      expect(isHostAllowed('my-wedding.vercel.app')).toBe(true);
+      expect(isHostAllowed('my-wedding-preview.vercel.app')).toBe(true);
+
+      // No broad wildcards for sibling tenants
+      expect(isHostAllowed('other-tenant.onrender.com')).toBe(false);
+      expect(isHostAllowed('other-tenant.up.railway.app')).toBe(false);
+      expect(isHostAllowed('other-tenant.vercel.app')).toBe(false);
+
+      // Explicit ALLOWED_HOSTS overrides platform defaults
+      process.env.ALLOWED_HOSTS = 'custom.wedding.org';
+      expect(isHostAllowed('custom.wedding.org')).toBe(true);
+      expect(isHostAllowed('my-wedding-render.onrender.com')).toBe(false);
     });
   });
 

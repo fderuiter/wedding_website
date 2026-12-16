@@ -11,6 +11,21 @@ const SCRYPT_PARAMS = {
 
 export { MAX_PASSWORD_LENGTH };
 
+export async function hashPassword(password: string): Promise<string> {
+  if (typeof password !== 'string' || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
+    throw new Error(`Password must be between 1 and ${MAX_PASSWORD_LENGTH} characters.`);
+  }
+
+  const salt = crypto.randomBytes(16);
+
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, KEY_LENGTH, SCRYPT_PARAMS, (err, derivedKey) => {
+      if (err) return reject(err);
+      resolve(`scrypt:${salt.toString('base64')}:${derivedKey.toString('base64')}`);
+    });
+  });
+}
+
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
   if (typeof password !== 'string' || password.length === 0 || password.length > MAX_PASSWORD_LENGTH) {
     return false;

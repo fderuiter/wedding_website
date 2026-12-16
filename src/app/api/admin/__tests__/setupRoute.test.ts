@@ -1397,4 +1397,137 @@ describe('Setup API Route (/api/admin/setup)', () => {
       );
     });
   });
+
+  describe('Browser Admin Password Bootstrap (ADMIN_SETUP_TOKEN + ADMIN_SESSION_SECRET)', () => {
+    const savedAdminPassword = process.env.ADMIN_PASSWORD;
+    const savedSetupToken = process.env.ADMIN_SETUP_TOKEN;
+    const savedSessionSecret = process.env.ADMIN_SESSION_SECRET;
+
+    beforeEach(() => {
+      delete process.env.ADMIN_PASSWORD;
+      process.env.ADMIN_SETUP_TOKEN = 'bootstrap-setup-token-16-chars-min';
+      process.env.ADMIN_SESSION_SECRET = 'bootstrap-admin-session-secret-32-chars-min!';
+    });
+
+    afterEach(() => {
+      if (savedAdminPassword === undefined) {
+        delete process.env.ADMIN_PASSWORD;
+      } else {
+        process.env.ADMIN_PASSWORD = savedAdminPassword;
+      }
+      if (savedSetupToken === undefined) {
+        delete process.env.ADMIN_SETUP_TOKEN;
+      } else {
+        process.env.ADMIN_SETUP_TOKEN = savedSetupToken;
+      }
+      if (savedSessionSecret === undefined) {
+        delete process.env.ADMIN_SESSION_SECRET;
+      } else {
+        process.env.ADMIN_SESSION_SECRET = savedSessionSecret;
+      }
+    });
+
+    test('GET /api/admin/setup reports bootstrapMode true only before adminPasswordHash is persisted', async () => {
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...uninitializedConfig,
+        adminPasswordHash: null,
+      });
+
+      const res1 = await GET();
+      expect(res1.status).toBe(200);
+      const json1 = await res1.json();
+      expect(json1.bootstrapMode).toBe(true);
+
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...uninitializedConfig,
+        adminPasswordHash:
+          'scrypt:8R6mvU36W2Cqp3C8vq+r1g==:XlhFCFplIJUauzo9FzPUPVgA5458RRwbTpQtFCRWjoLN4AI6VCH76jOksMQdQX/5f45ALowp67Xxo58mFrcb3g==',
+      });
+
+      const res2 = await GET();
+      expect(res2.status).toBe(200);
+      const json2 = await res2.json();
+      expect(json2.bootstrapMode).toBe(false);
+    });
+
+    test('POST /api/admin/setup accepts valid setupToken + newPassword, persists scrypt adminPasswordHash, and sets admin_auth cookie', async () => {
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...uninitializedConfig,
+        adminPasswordHash: null,
+      });
+      (mockPrisma.appConfig.upsert as jest.Mock).mockResolvedValue({
+        ...uninitializedConfig,
+        adminPasswordHash: 'scrypt:mock:hash',
+      });
+
+      const req = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'MyStrongAdminPassword2026!',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      const json = await res.json();
+      expect(json.success).toBe(true);
+      expect(res.cookies.get('admin_auth')?.value).toBeTruthy();
+
+      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'global' },
+          update: expect.objectContaining({
+            adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
+          }),
+          create: expect.objectContaining({
+            adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
+          }),
+        }),
+      );
+    });
+
+    test('POST /api/admin/setup rejects setupToken replay with 403 once adminPasswordHash is already set or setupCompleted is true', async () => {
+      // Replay rejected once adminPasswordHash is set
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...uninitializedConfig,
+        adminPasswordHash:
+          'scrypt:8R6mvU36W2Cqp3C8vq+r1g==:XlhFCFplIJUauzo9FzPUPVgA5458RRwbTpQtFCRWjoLN4AI6VCH76jOksMQdQX/5f45ALowp67Xxo58mFrcb3g==',
+      });
+
+      const replayAfterHashReq = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'AttackerPassword2026!',
+        }),
+      });
+
+      const replayAfterHashRes = await POST(replayAfterHashReq);
+      expect(replayAfterHashRes.status).toBe(403);
+      expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+
+      // Replay rejected once initialized && setupCompleted is true
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue({
+        ...initializedConfig,
+        setupCompleted: true,
+        adminPasswordHash: null,
+      });
+
+      const replayAfterCompleteReq = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'AttackerPassword2026!',
+        }),
+      });
+
+      const replayAfterCompleteRes = await POST(replayAfterCompleteReq);
+      expect(replayAfterCompleteRes.status).toBe(403);
+      expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+    });
+  });
 });

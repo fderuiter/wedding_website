@@ -1410,6 +1410,7 @@ export const AppConfigSchema = z.object({
     .max(100)
     .default(5)
     .describe('Maximum concurrent RESERVED physical gift holds allowed per household or email before requiring confirmation or release; omitted from public DTOs.'),
+  adminPasswordHash: z.string().nullable().optional().describe('Internal-only 64-byte scrypt admin password hash created during First-Run Setup Wizard bootstrap; omitted from public, admin, and backup DTOs.'),
   setupCompleted: z.boolean().default(true).describe('Admin-only flag tracking whether the five-step onboarding setup wizard has been completed; omitted from public DTOs.'),
   modules: z.any().optional().transform((val): z.input<typeof ModuleConfigSchema> => resolveModuleConfig(val)).pipe(ModuleConfigSchema).default(DEFAULT_MODULE_CONFIG).describe('Persisted feature module enablement map validated against ModuleConfigSchema with dependency resolution.'),
   features: z.union([

@@ -208,6 +208,25 @@ describe('src/utils/crypto', () => {
         importKeySpy.mockRestore();
       }
     });
+
+    test('derives stateless HMAC signing key from ADMIN_SESSION_SECRET (32+ chars in prod) and rejects short secrets in prod', async () => {
+      const validSessionSecret = 'a-dedicated-admin-session-secret-32-chars-min!';
+      (process.env as { NODE_ENV?: string }).NODE_ENV = 'production';
+
+      // Valid 32+ char ADMIN_SESSION_SECRET succeeds in production even without ADMIN_PASSWORD
+      const derivedFromSession = await deriveAdminSigningKey(undefined, validSessionSecret);
+      expect(derivedFromSession).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+      // Distinct from a key derived solely from a valid scrypt ADMIN_PASSWORD
+      const scryptHash =
+        'scrypt:dW5pdC10ZXN0LXNhbHQxNg==:PxxxlLtwOUqVGvw72ACcfwWGGFau07MUM+msUoc1D7VCuwBRorFQiYrVmcl29ZeTYQoAfO/azRoQ1cQKvm9Tmw==';
+      const derivedFromPassword = await deriveAdminSigningKey(scryptHash, undefined);
+      expect(derivedFromPassword).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(derivedFromSession).not.toBe(derivedFromPassword);
+
+      // Short (<32 chars) ADMIN_SESSION_SECRET is rejected in production
+      await expect(deriveAdminSigningKey(undefined, 'too-short-secret')).resolves.toBe('');
+    });
   });
 
   describe('timingSafeEqualJS', () => {

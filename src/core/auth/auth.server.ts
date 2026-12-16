@@ -55,7 +55,7 @@ export function setAdminAuthCookie(
 }
 
 async function getSecret(): Promise<string> {
-  return deriveAdminSigningKey(env.ADMIN_PASSWORD);
+  return deriveAdminSigningKey(env.ADMIN_PASSWORD, env.ADMIN_SESSION_SECRET);
 }
 
 interface AdminTokenPayload {
@@ -140,7 +140,7 @@ export async function verifyCachedAdminCookieCandidate(
   req?: NextRequest
 ): Promise<AdminTokenPayload | null> {
   if (req && typeof req === 'object') {
-    const cacheKey = `${process.env.NODE_ENV ?? ''}\0${env.ADMIN_PASSWORD}\0${cookieValue}`;
+    const cacheKey = `${process.env.NODE_ENV ?? ''}\0${env.ADMIN_SESSION_SECRET ?? ''}\0${env.ADMIN_PASSWORD ?? ''}\0${cookieValue}`;
     let byCookie = requestVerifiedAdminTokenCache.get(req);
     let cached = byCookie?.get(cacheKey);
     if (!cached) {
