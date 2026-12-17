@@ -4,8 +4,10 @@ import path from 'node:path';
 import {
   buildPagesBundle,
   formatPagesBasePathsOutput,
+  mergeShowcaseSitemap,
   normalizePagesBasePath,
   normalizePagesOrigin,
+  normalizeStorybookHtml,
   parseCliArgs,
   resolveDemoBasePath,
   resolveDemoSiteBaseUrl,
@@ -387,6 +389,132 @@ describe('build-pages-bundle', () => {
       ).toThrow(/VitePress build did not produce index\.html/);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes Storybook HTML head tags, canonical/OG URLs, and idempotent noscript fallback links', () => {
+    const rawHtml = [
+      '<!DOCTYPE html>',
+      '<html>',
+      '<head>',
+      '  <meta charset="utf-8" />',
+      '  <title>storybook - Storybook</title>',
+      '  <link rel="canonical" href="https://fderuiter.github.io/wedding_website/storybook/" />',
+      '  <meta property="og:url" content="https://fderuiter.github.io/wedding_website/storybook/" />',
+      '  <meta property="og:image" content="https://fderuiter.github.io/wedding_website/docs/assets/social-preview.png" />',
+      '  <meta name="twitter:image" content="https://fderuiter.github.io/wedding_website/docs/assets/social-preview.png" />',
+      '  <title>Wedding Platform Storybook</title>',
+      '</head>',
+      '<body>',
+      '  <div id="root"></div>',
+      '</body>',
+      '</html>',
+    ].join('\n');
+
+    const normalized = normalizeStorybookHtml(rawHtml, {
+      portalBasePath: '/custom-repo/',
+      origin: 'https://example.org',
+    });
+
+    expect(normalized.match(/<title\b[^>]*>[\s\S]*?<\/title>/gi)).toEqual([
+      '<title>Wedding Platform Storybook</title>',
+    ]);
+    expect(normalized).not.toContain('storybook - Storybook');
+    expect(normalized).toContain(
+      '<link rel="canonical" href="https://example.org/custom-repo/storybook/" />'
+    );
+    expect(normalized).toContain(
+      'property="og:url" content="https://example.org/custom-repo/storybook/"'
+    );
+    expect(normalized).toContain(
+      'property="og:image" content="https://example.org/custom-repo/docs/assets/social-preview.png"'
+    );
+    expect(normalized).toContain(
+      'name="twitter:image" content="https://example.org/custom-repo/docs/assets/social-preview.png"'
+    );
+    expect(normalized).toContain('<a href="/custom-repo/">Documentation Portal</a>');
+    expect(normalized).toContain('<a href="/custom-repo/demo/">Interactive Live Demo</a>');
+    expect(normalized).toContain('<a href="/custom-repo/api/">API Explorer</a>');
+    expect(normalized).toContain('<div id="root"></div>');
+
+    // Idempotent on second pass
+    expect(
+      normalizeStorybookHtml(normalized, {
+        portalBasePath: '/custom-repo/',
+        origin: 'https://example.org',
+      })
+    ).toBe(normalized);
+  });
+
+  it('merges public /demo/ routes and /storybook/ into sitemap.xml while excluding noindex and admin routes', () => {
+    const tmpDist = fs.mkdtempSync(path.join(os.tmpdir(), 'pages-sitemap-test-'));
+    try {
+      const initialSitemap =
+        '<?xml version="1.0" encoding="UTF-8"?>' +
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' +
+        '<url><loc>https://fderuiter.github.io/wedding_website/</loc></url>' +
+        '<url><loc>https://fderuiter.github.io/wedding_website/architecture/architecture.html</loc></url>' +
+        '</urlset>';
+      fs.writeFileSync(path.join(tmpDist, 'sitemap.xml'), initialSitemap, 'utf8');
+
+      // Public demo routes
+      for (const rel of ['demo/index.html', 'demo/registry/index.html', 'demo/heart/index.html']) {
+        const target = path.join(tmpDist, rel);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, '<html><head><title>Public</title></head><body></body></html>');
+      }
+      // Private/noindex demo routes
+      for (const rel of [
+        'demo/admin/dashboard/index.html',
+        'demo/guest/login/index.html',
+        'demo/404/index.html',
+      ]) {
+        const target = path.join(tmpDist, rel);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(
+          target,
+          '<html><head><meta name="robots" content="noindex, nofollow" /></head><body></body></html>'
+        );
+      }
+      // Storybook
+      fs.mkdirSync(path.join(tmpDist, 'storybook'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDist, 'storybook', 'index.html'),
+        '<html><head><title>storybook - Storybook</title></head><body><div id="root"></div></body></html>'
+      );
+
+      const firstPass = mergeShowcaseSitemap(tmpDist, {
+        portalBasePath: '/wedding_website/',
+        origin: 'https://fderuiter.github.io',
+      });
+      expect(firstPass.added).toBe(4);
+      expect(firstPass.urls).toEqual([
+        'https://fderuiter.github.io/wedding_website/demo/',
+        'https://fderuiter.github.io/wedding_website/demo/heart/',
+        'https://fderuiter.github.io/wedding_website/demo/registry/',
+        'https://fderuiter.github.io/wedding_website/storybook/',
+      ]);
+
+      const mergedXml = fs.readFileSync(path.join(tmpDist, 'sitemap.xml'), 'utf8');
+      expect(mergedXml).toContain('<loc>https://fderuiter.github.io/wedding_website/demo/</loc>');
+      expect(mergedXml).toContain(
+        '<loc>https://fderuiter.github.io/wedding_website/demo/registry/</loc>'
+      );
+      expect(mergedXml).toContain(
+        '<loc>https://fderuiter.github.io/wedding_website/storybook/</loc>'
+      );
+      expect(mergedXml).not.toContain('/demo/admin/');
+      expect(mergedXml).not.toContain('/demo/guest/login/');
+      expect(mergedXml).not.toContain('/demo/404/');
+
+      // Second pass deduplicates cleanly
+      const secondPass = mergeShowcaseSitemap(tmpDist, {
+        portalBasePath: '/wedding_website/',
+        origin: 'https://fderuiter.github.io',
+      });
+      expect(secondPass.added).toBe(0);
+    } finally {
+      fs.rmSync(tmpDist, { recursive: true, force: true });
     }
   });
 });

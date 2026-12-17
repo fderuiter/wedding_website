@@ -57,3 +57,14 @@ To publish the unified documentation portal (`/`), interactive static demo (`/de
 3. **Workflow Permissions**:
    - The `.github/workflows/ci.yml` workflow scopes `contents: read` on `prepare-docs` and `contents: read`, `pages: write`, and `id-token: write` on the checkout-free `deploy-docs` job.
    - Ensure repository settings under **Settings** > **Actions** > **General** > **Workflow permissions** permit workflows to read and write tokens.
+4. **Origin-Root `robots.txt` for Search Discovery**:
+   - `scripts/generate-portal.ts` (`stageRobotsTxt`) automatically generates `docs-portal/public/robots.txt` for both subpath deployments (`/<repo>/robots.txt`) and custom-domain (`CNAME`) root deployments (`/robots.txt`).
+   - Because GitHub Pages project sites under `fderuiter/wedding_website` can only publish files under `/wedding_website/`, crawlers requesting the origin root (`https://fderuiter.github.io/robots.txt`) require either a custom domain (`CNAME`) or a `robots.txt` file at the root of the user-site repository (`fderuiter/fderuiter.github.io`):
+
+   ```txt
+   User-agent: *
+   Allow: /
+
+   Sitemap: https://fderuiter.github.io/wedding_website/sitemap.xml
+   ```
+

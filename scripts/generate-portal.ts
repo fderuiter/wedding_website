@@ -45,6 +45,79 @@ for (const doc of ARCHITECTURAL_DOCS) {
 
 const headingsCache = new Map<string, MarkdownHeading[]>();
 
+function resolvePortalLinkTarget(
+  rawTarget: string,
+  srcFileAbs: string,
+  srcDir: string,
+  rootDir: string
+): string | null {
+  const trimmedTarget = rawTarget.trim();
+
+  if (
+    !trimmedTarget ||
+    trimmedTarget.startsWith('http://') ||
+    trimmedTarget.startsWith('https://') ||
+    trimmedTarget.startsWith('mailto:') ||
+    trimmedTarget.startsWith('tel:') ||
+    trimmedTarget.startsWith('javascript:')
+  ) {
+    return null;
+  }
+
+  if (trimmedTarget.startsWith('#')) {
+    const intraHash = trimmedTarget.slice(1);
+    if (intraHash && fs.existsSync(srcFileAbs)) {
+      const mappedIntra = resolveVitePressHeadingSlug(
+        srcFileAbs,
+        intraHash,
+        headingsCache
+      );
+      return `#${mappedIntra}`;
+    }
+    return null;
+  }
+
+  const hashIndex = trimmedTarget.indexOf('#');
+  const beforeHash =
+    hashIndex === -1 ? trimmedTarget : trimmedTarget.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? '' : trimmedTarget.slice(hashIndex + 1);
+
+  const queryIndex = beforeHash.indexOf('?');
+  const rawPathPart =
+    queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const queryPart = queryIndex === -1 ? '' : beforeHash.slice(queryIndex);
+
+  if (!rawPathPart) {
+    return null;
+  }
+
+  const decodedPathPart = safeDecodeURIComponent(rawPathPart);
+  const resolvedFile = decodedPathPart.startsWith('/')
+    ? path.resolve(rootDir, decodedPathPart.slice(1))
+    : path.resolve(srcDir, decodedPathPart);
+  const resolvedRel = path
+    .relative(rootDir, resolvedFile)
+    .replace(/\\/g, '/')
+    .replace(/\/+$/, '');
+
+  if (DOC_LOOKUP.has(resolvedRel)) {
+    const targetDoc = DOC_LOOKUP.get(resolvedRel)!;
+    const vitepressRoute = '/' + targetDoc.dest.replace(/\.md$/, '');
+    const mappedHash = hash
+      ? resolveVitePressHeadingSlug(resolvedFile, hash, headingsCache)
+      : '';
+    return `${vitepressRoute}${queryPart}${mappedHash ? '#' + mappedHash : ''}`;
+  }
+
+  if (fs.existsSync(resolvedFile)) {
+    const isDir = fs.statSync(resolvedFile).isDirectory();
+    const refKind = isDir ? 'tree' : 'blob';
+    return `https://github.com/fderuiter/wedding_website/${refKind}/main/${resolvedRel}${queryPart}${hash ? '#' + hash : ''}`;
+  }
+
+  return null;
+}
+
 export function rewriteMarkdownLinks(
   content: string,
   srcRelPath: string,
@@ -65,88 +138,120 @@ export function rewriteMarkdownLinks(
     for (const link of links) {
       rebuilt += line.slice(cursor, link.startIndex);
       const fullMatch = line.slice(link.startIndex, link.endIndex);
-      const text = link.linkText;
-      const trimmedTarget = link.rawTarget.trim();
+      const rewrittenTarget = resolvePortalLinkTarget(
+        link.rawTarget,
+        srcFileAbs,
+        srcDir,
+        rootDir
+      );
 
-      if (
-        trimmedTarget.startsWith('http://') ||
-        trimmedTarget.startsWith('https://') ||
-        trimmedTarget.startsWith('mailto:') ||
-        trimmedTarget.startsWith('tel:')
-      ) {
-        rebuilt += fullMatch;
-        cursor = link.endIndex;
-        continue;
-      }
-
-      if (trimmedTarget.startsWith('#')) {
-        const intraHash = trimmedTarget.slice(1);
-        if (intraHash && fs.existsSync(srcFileAbs)) {
-          const mappedIntra = resolveVitePressHeadingSlug(
-            srcFileAbs,
-            intraHash,
-            headingsCache
-          );
-          rebuilt += `[${text}](#${mappedIntra})`;
-        } else {
-          rebuilt += fullMatch;
-        }
-        cursor = link.endIndex;
-        continue;
-      }
-
-      const hashIndex = trimmedTarget.indexOf('#');
-      const beforeHash =
-        hashIndex === -1 ? trimmedTarget : trimmedTarget.slice(0, hashIndex);
-      const hash = hashIndex === -1 ? '' : trimmedTarget.slice(hashIndex + 1);
-
-      const queryIndex = beforeHash.indexOf('?');
-      const rawPathPart =
-        queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
-      const queryPart = queryIndex === -1 ? '' : beforeHash.slice(queryIndex);
-
-      if (!rawPathPart) {
-        rebuilt += fullMatch;
-        cursor = link.endIndex;
-        continue;
-      }
-
-      const decodedPathPart = safeDecodeURIComponent(rawPathPart);
-      const resolvedFile = decodedPathPart.startsWith('/')
-        ? path.resolve(rootDir, decodedPathPart.slice(1))
-        : path.resolve(srcDir, decodedPathPart);
-      const resolvedRel = path
-        .relative(rootDir, resolvedFile)
-        .replace(/\\/g, '/')
-        .replace(/\/+$/, '');
-
-      if (DOC_LOOKUP.has(resolvedRel)) {
-        const targetDoc = DOC_LOOKUP.get(resolvedRel)!;
-        const vitepressRoute = '/' + targetDoc.dest.replace(/\.md$/, '');
-        const mappedHash = hash
-          ? resolveVitePressHeadingSlug(resolvedFile, hash, headingsCache)
-          : '';
-        const newTarget = `${vitepressRoute}${queryPart}${mappedHash ? '#' + mappedHash : ''}`;
-        rebuilt += `[${text}](${newTarget})`;
-        cursor = link.endIndex;
-        continue;
-      }
-
-      if (fs.existsSync(resolvedFile)) {
-        const isDir = fs.statSync(resolvedFile).isDirectory();
-        const refKind = isDir ? 'tree' : 'blob';
-        const githubUrl = `https://github.com/fderuiter/wedding_website/${refKind}/main/${resolvedRel}${queryPart}${hash ? '#' + hash : ''}`;
-        rebuilt += `[${text}](${githubUrl})`;
-        cursor = link.endIndex;
-        continue;
-      }
-
-      rebuilt += fullMatch;
+      rebuilt += rewrittenTarget !== null ? `[${link.linkText}](${rewrittenTarget})` : fullMatch;
       cursor = link.endIndex;
     }
 
     rebuilt += line.slice(cursor);
     return rebuilt;
+  });
+}
+
+function applyPortalBaseToHtmlHref(
+  rewrittenTarget: string,
+  portalBasePath: string
+): string {
+  if (portalBasePath === '/' || !rewrittenTarget.startsWith('/')) {
+    return rewrittenTarget;
+  }
+  const hashIndex = rewrittenTarget.indexOf('#');
+  const beforeHash = hashIndex === -1 ? rewrittenTarget : rewrittenTarget.slice(0, hashIndex);
+  const hashPart = hashIndex === -1 ? '' : rewrittenTarget.slice(hashIndex);
+  const queryIndex = beforeHash.indexOf('?');
+  const pathPart = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const queryPart = queryIndex === -1 ? '' : beforeHash.slice(queryIndex);
+
+  const normalizedPath = pathPart.replace(/^\/+/, '');
+  const withHtmlExt =
+    normalizedPath && !normalizedPath.endsWith('/') && !/\.[a-z0-9]+$/i.test(normalizedPath)
+      ? `${normalizedPath}.html`
+      : normalizedPath;
+  return `${portalBasePath}${withHtmlExt}${queryPart}${hashPart}`;
+}
+
+function rewriteAnchorHrefsInSegment(
+  segment: string,
+  srcFileAbs: string,
+  srcDir: string,
+  rootDir: string,
+  portalBasePath: string
+): string {
+  return segment.replace(
+    /(<a\b[^>]*?\bhref\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,
+    (fullMatch, prefix: string, doubleQuoted?: string, singleQuoted?: string) => {
+      const quote = doubleQuoted !== undefined ? '"' : "'";
+      const rawHref = doubleQuoted ?? singleQuoted ?? '';
+      const rewrittenTarget = resolvePortalLinkTarget(rawHref, srcFileAbs, srcDir, rootDir);
+      if (rewrittenTarget === null) {
+        return fullMatch;
+      }
+      const finalHref = applyPortalBaseToHtmlHref(rewrittenTarget, portalBasePath);
+      return `${prefix}${quote}${finalHref}${quote}`;
+    }
+  );
+}
+
+export function rewriteHtmlAnchorLinks(
+  content: string,
+  srcRelPath: string,
+  rootDir: string = ROOT_DIR,
+  env: Record<string, string | undefined> = process.env
+): string {
+  const srcFileAbs = path.join(rootDir, srcRelPath);
+  const srcDir = path.dirname(srcFileAbs);
+  const portalBasePath = normalizePortalBasePath(env.VITEPRESS_BASE);
+
+  return transformNonFencedMarkdownLines(content, line => {
+    if (!/<a\b/i.test(line)) {
+      return line;
+    }
+
+    let out = '';
+    let plainStart = 0;
+    let i = 0;
+
+    while (i < line.length) {
+      if (line[i] === '`') {
+        const { tickLen, closeEnd } = findInlineCodeEnd(line, i);
+        if (closeEnd !== null) {
+          if (i > plainStart) {
+            out += rewriteAnchorHrefsInSegment(
+              line.slice(plainStart, i),
+              srcFileAbs,
+              srcDir,
+              rootDir,
+              portalBasePath
+            );
+          }
+          out += line.slice(i, closeEnd);
+          i = closeEnd;
+          plainStart = i;
+          continue;
+        }
+        i += tickLen;
+        continue;
+      }
+      i++;
+    }
+
+    if (plainStart < line.length) {
+      out += rewriteAnchorHrefsInSegment(
+        line.slice(plainStart),
+        srcFileAbs,
+        srcDir,
+        rootDir,
+        portalBasePath
+      );
+    }
+
+    return out;
   });
 }
 
@@ -313,6 +418,7 @@ export function stagePortalDoc(
 
   let content = fs.readFileSync(srcPath, 'utf8');
   content = rewriteMarkdownLinks(content, doc.src, rootDir);
+  content = rewriteHtmlAnchorLinks(content, doc.src, rootDir);
   content = rewriteHtmlDocAssetPaths(content);
   content = escapeVueMustache(content);
   content = prependGeneratedPortalComment(prependPortalFrontmatterTitle(content, doc.title), doc.src);

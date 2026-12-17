@@ -1316,7 +1316,10 @@ jobs:
       - name: Verify Storybook Static Showcase Checksums
         run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
       - name: Assemble and verify unified Pages bundle files
+        env:
+          PAGES_BASE_PATH: ${{ needs.changes.outputs.portal_base_path }}
         run: |
+          node scripts/build-pages-bundle.mjs --finalize-bundle --base-path "$PAGES_BASE_PATH"
           touch docs-portal/.vitepress/dist/.nojekyll
           for required_file in \
             docs-portal/.vitepress/dist/index.html \
@@ -1725,16 +1728,22 @@ jobs:
             cp -R storybook-static/. docs-portal/.vitepress/dist/storybook/
             rm -rf storybook-static
           fi
+      - name: Verify Fallback Storybook Checksums & Finalize Pages Bundle
+        if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        env:
+          EXPECTED_PORTAL_BASE: ${{ steps.base-check.outputs.expected_portal_base }}
+        run: |
+          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
+          node scripts/build-pages-bundle.mjs --finalize-bundle --base-path "$EXPECTED_PORTAL_BASE"
       - name: Verify fallback unified GitHub Pages showcase bundle
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         timeout-minutes: 10
         env:
           PAGES_BASE_PATH: ${{ steps.base-check.outputs.expected_portal_base }}
         run: npm run pages:verify
-      - name: Verify Fallback Storybook Checksums & Generate Pages Bundle Checksums
+      - name: Generate Fallback Pages Bundle Checksums
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         run: |
-          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
           touch docs-portal/.vitepress/dist/.nojekyll
           bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist
       - name: Add .nojekyll and verify unified Pages bundle

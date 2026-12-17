@@ -1,10 +1,19 @@
 import { Metadata } from 'next';
 import HomePageClient from '@/components/home/HomePageClient';
+import {
+  resolveShowcaseSocialPreviewUrl,
+  SHOWCASE_DESCRIPTION,
+  SHOWCASE_OG_IMAGE_ALT,
+  SHOWCASE_OG_IMAGE_HEIGHT,
+  SHOWCASE_OG_IMAGE_WIDTH,
+  SHOWCASE_SITE_NAME,
+  SHOWCASE_TITLE,
+} from '@/app/metadata';
 import { resolveAbsoluteUrl, resolveSiteBaseUrl } from '@/lib/basePath';
 import { getAppConfig, toPublicAppConfig } from '@/lib/config';
 import { attractionsRepository, type AttractionDTO } from '@/features/attractions';
 import { subEventService } from '@/features/sub-events';
-import { ContentNodeSchema, isPrivateContentNode, type ContentNodeDTO } from '@/features/content';
+import { ContentNodeSchema, isPrivateContentNode, type AppConfigDTO, type ContentNodeDTO } from '@/features/content';
 import { enforceActiveGuestPageSession, getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
@@ -16,6 +25,9 @@ import {
   resolveVenueLocationFromConfig,
 } from '@/lib/travelLogistics';
 
+const REPO_URL = 'https://github.com/fderuiter/wedding_website';
+const LICENSE_URL = 'https://www.gnu.org/licenses/agpl-3.0.html';
+
 function cleanVenueField(value: string | null | undefined): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -25,13 +37,29 @@ function cleanVenueField(value: string | null | undefined): string | undefined {
   return trimmed;
 }
 
-/**
- * Build homepage metadata and embedded schema.org JSON-LD from application configuration.
- *
- * @returns A `Metadata` object for the homepage containing a page title and description, `alternates.canonical`, Open Graph and Twitter card fields (including image and URL), and an `application/ld+json` entry with an Event schema. 
- */
-export async function generateMetadata(): Promise<Metadata> {
-  const config = await getAppConfig();
+function buildHomePageJsonLd(config: AppConfigDTO, isStaticExport: boolean): Record<string, unknown> {
+  const baseUrl = resolveSiteBaseUrl(config.baseUrl || 'http://localhost:3000');
+
+  if (isStaticExport) {
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'SoftwareApplication',
+      name: SHOWCASE_SITE_NAME,
+      applicationCategory: 'WebApplication',
+      operatingSystem: 'Web, Docker, Node.js',
+      description: SHOWCASE_DESCRIPTION,
+      url: baseUrl,
+      image: resolveShowcaseSocialPreviewUrl(baseUrl),
+      license: LICENSE_URL,
+      codeRepository: REPO_URL,
+      offers: {
+        '@type': 'Offer',
+        price: '0',
+        priceCurrency: 'USD',
+      },
+    };
+  }
+
   const partner1 = config.partner1Name || config.brideName || '';
   const partner2 = config.partner2Name || config.groomName || '';
   const cleanVenueName = cleanVenueField(config.venueName);
@@ -43,15 +71,11 @@ export async function generateMetadata(): Promise<Metadata> {
   const title = partner1 && partner2
     ? `${partner1} & ${partner2}'s Wedding`
     : 'Wedding Website';
-  const siteTitle = config.seoTitle || title;
   const description = config.seoDescription || (
     partner1 && partner2
       ? `Join ${partner1} and ${partner2} for their wedding celebration${cleanVenueName ? ` at ${cleanVenueName}` : ''}.`
       : 'Welcome to our wedding website.'
   );
-  const baseUrl = resolveSiteBaseUrl(config.baseUrl || 'http://localhost:3000');
-  const ogImageUrl = config.ogImageUrl || '/images/placeholder.png';
-  const imageUrl = resolveAbsoluteUrl(baseUrl, ogImageUrl);
 
   const addressFields: Record<string, string> = {};
   if (cleanStreetAddress) addressFields.streetAddress = cleanStreetAddress;
@@ -77,7 +101,7 @@ export async function generateMetadata(): Promise<Metadata> {
       }
       : undefined;
 
-  const jsonLd = {
+  return {
     '@context': 'https://schema.org',
     '@type': 'Event',
     name: title,
@@ -87,6 +111,67 @@ export async function generateMetadata(): Promise<Metadata> {
     ...(location ? { location } : {}),
     description,
   };
+}
+
+/**
+ * Build homepage metadata from application configuration or open-source showcase defaults in STATIC_EXPORT mode.
+ *
+ * @returns A `Metadata` object for the homepage containing a page title and description, `alternates.canonical`, and Open Graph and Twitter card fields.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const isStaticExport = isStaticExportBuild();
+  const config = await getAppConfig();
+  const baseUrl = resolveSiteBaseUrl(config.baseUrl || 'http://localhost:3000');
+
+  if (isStaticExport) {
+    const socialPreviewUrl = resolveShowcaseSocialPreviewUrl(baseUrl);
+    return {
+      title: {
+        absolute: SHOWCASE_TITLE,
+      },
+      description: SHOWCASE_DESCRIPTION,
+      alternates: {
+        canonical: baseUrl,
+      },
+      openGraph: {
+        title: SHOWCASE_TITLE,
+        description: SHOWCASE_DESCRIPTION,
+        url: baseUrl,
+        type: 'website',
+        siteName: SHOWCASE_SITE_NAME,
+        images: [
+          {
+            url: socialPreviewUrl,
+            width: SHOWCASE_OG_IMAGE_WIDTH,
+            height: SHOWCASE_OG_IMAGE_HEIGHT,
+            alt: SHOWCASE_OG_IMAGE_ALT,
+          },
+        ],
+      },
+      twitter: {
+        card: 'summary_large_image',
+        title: SHOWCASE_TITLE,
+        description: SHOWCASE_DESCRIPTION,
+        images: [socialPreviewUrl],
+      },
+    };
+  }
+
+  const partner1 = config.partner1Name || config.brideName || '';
+  const partner2 = config.partner2Name || config.groomName || '';
+  const cleanVenueName = cleanVenueField(config.venueName);
+
+  const title = partner1 && partner2
+    ? `${partner1} & ${partner2}'s Wedding`
+    : 'Wedding Website';
+  const siteTitle = config.seoTitle || title;
+  const description = config.seoDescription || (
+    partner1 && partner2
+      ? `Join ${partner1} and ${partner2} for their wedding celebration${cleanVenueName ? ` at ${cleanVenueName}` : ''}.`
+      : 'Welcome to our wedding website.'
+  );
+  const ogImageUrl = config.ogImageUrl || '/images/placeholder.png';
+  const imageUrl = resolveAbsoluteUrl(baseUrl, ogImageUrl);
 
   return {
     title: `Home | ${siteTitle}`,
@@ -106,9 +191,6 @@ export async function generateMetadata(): Promise<Metadata> {
       title,
       description,
       images: [imageUrl],
-    },
-    other: {
-      'application/ld+json': JSON.stringify(jsonLd),
     },
   };
 }
@@ -248,13 +330,22 @@ export default async function HomePage() {
     };
   }
 
+  const jsonLd = buildHomePageJsonLd(config, isStaticExport);
+  const serializedJsonLd = JSON.stringify(jsonLd).replace(/</g, '\\u003c');
+
   return (
-    <HomePageClient
-      config={publicConfig}
-      contentNodes={contentNodes}
-      attractions={attractions}
-      venueCoords={venueCoords}
-      initialScheduleMeta={initialScheduleMeta}
-    />
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializedJsonLd }}
+      />
+      <HomePageClient
+        config={publicConfig}
+        contentNodes={contentNodes}
+        attractions={attractions}
+        venueCoords={venueCoords}
+        initialScheduleMeta={initialScheduleMeta}
+      />
+    </>
   );
 }

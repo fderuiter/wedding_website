@@ -11,6 +11,7 @@ import {
   type GeneratePortalOptions,
   prependGeneratedPortalComment,
   prependPortalFrontmatterTitle,
+  rewriteHtmlAnchorLinks,
   rewriteMarkdownLinks,
   stagePortalDoc,
   watchPortalDocs,
@@ -374,6 +375,39 @@ describe('Portal Documentation Generator & Development Section', () => {
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('rewriteHtmlAnchorLinks', () => {
+    it('rewrites relative HTML anchor hrefs via DOC_LOOKUP and GitHub blob/tree fallback while skipping code blocks', () => {
+      const md = [
+        '<td>(<a href="./.github/TESTING.md">.github/TESTING.md</a>)</td>',
+        '<td><a class="ref" href="./src/features/">Features</a> and <a href=\'./package.json\'>pkg</a></td>',
+        'Inline code `<a href="./.github/TESTING.md">ignored</a>` stays intact.',
+        '```html',
+        '<a href="./.github/TESTING.md">fenced-ignored</a>',
+        '```',
+        '<a href="https://example.com">external</a>',
+      ].join('\n');
+
+      const rootResult = rewriteHtmlAnchorLinks(md, 'README.md', rootDir, {});
+      expect(rootResult).toContain('<a href="/development/testing">.github/TESTING.md</a>');
+      expect(rootResult).toContain(
+        '<a class="ref" href="https://github.com/fderuiter/wedding_website/tree/main/src/features">Features</a>'
+      );
+      expect(rootResult).toContain(
+        "<a href='https://github.com/fderuiter/wedding_website/blob/main/package.json'>pkg</a>"
+      );
+      expect(rootResult).toContain('`<a href="./.github/TESTING.md">ignored</a>`');
+      expect(rootResult).toContain('<a href="./.github/TESTING.md">fenced-ignored</a>');
+      expect(rootResult).toContain('<a href="https://example.com">external</a>');
+
+      const subpathResult = rewriteHtmlAnchorLinks(md, 'README.md', rootDir, {
+        VITEPRESS_BASE: '/wedding_website/',
+      });
+      expect(subpathResult).toContain(
+        '<a href="/wedding_website/development/testing.html">.github/TESTING.md</a>'
+      );
     });
   });
 

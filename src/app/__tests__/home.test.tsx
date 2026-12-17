@@ -576,14 +576,16 @@ describe('Home Page', () => {
     mockGetHomepageLogistics.mockResolvedValue([]);
 
     const metadata = await generateMetadata();
-    const rawJsonLd = metadata.other?.['application/ld+json'];
-    expect(rawJsonLd).toBeDefined();
-    const parsedJsonLd = JSON.parse(rawJsonLd as string);
-    expect(parsedJsonLd['@type']).toBe('Event');
-    expect(parsedJsonLd.location).toBeUndefined();
+    expect(metadata.other?.['application/ld+json']).toBeUndefined();
 
     const Component = await HomePage();
     const { container } = render(Component);
+
+    const jsonLdScript = container.querySelector('script[type="application/ld+json"]');
+    expect(jsonLdScript).not.toBeNull();
+    const parsedJsonLd = JSON.parse(jsonLdScript!.textContent || '{}');
+    expect(parsedJsonLd['@type']).toBe('Event');
+    expect(parsedJsonLd.location).toBeUndefined();
 
     expect(screen.getByRole('heading', { name: 'Bride & Groom' })).toBeInTheDocument();
     expect(container.textContent).not.toContain('We Tied the Knot!');
@@ -601,7 +603,13 @@ describe('Home Page', () => {
     });
 
     const metadata = await generateMetadata();
-    const parsedJsonLd = JSON.parse(metadata.other['application/ld+json'] as string);
+    expect(metadata.other?.['application/ld+json']).toBeUndefined();
+
+    const Component = await HomePage();
+    const { container } = render(Component);
+    const jsonLdScript = container.querySelector('script[type="application/ld+json"]');
+    expect(jsonLdScript).not.toBeNull();
+    const parsedJsonLd = JSON.parse(jsonLdScript!.textContent || '{}');
     expect(parsedJsonLd.location).toEqual({
       '@type': 'Place',
       name: 'Conservatory Hall',
@@ -614,6 +622,63 @@ describe('Home Page', () => {
         addressCountry: 'US',
       },
     });
+  });
+
+  it('emits open-source showcase metadata and SoftwareApplication JSON-LD script in STATIC_EXPORT mode with < escaped', async () => {
+    const prevStaticExport = process.env.STATIC_EXPORT;
+    const prevBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+    process.env.STATIC_EXPORT = 'true';
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+
+    (getAppConfig as jest.Mock).mockResolvedValue({
+      ...defaultMockConfig,
+      baseUrl: 'https://fderuiter.github.io/wedding_website/demo',
+      seoDescription: 'Contains <script> unsafe chars',
+    });
+
+    try {
+      const metadata = await generateMetadata();
+      expect(metadata.other?.['application/ld+json']).toBeUndefined();
+      expect(metadata.title).toEqual({
+        absolute: 'Wedding Website & Custom Registry — Live Demo',
+      });
+      expect(metadata.openGraph?.title).toBe('Wedding Website & Custom Registry — Live Demo');
+      expect(metadata.twitter?.images).toEqual([
+        'https://fderuiter.github.io/wedding_website/docs/assets/social-preview.png',
+      ]);
+
+      const Component = await HomePage();
+      const { container } = render(Component);
+      const jsonLdScript = container.querySelector('script[type="application/ld+json"]');
+      expect(jsonLdScript).not.toBeNull();
+      const parsedJsonLd = JSON.parse(jsonLdScript!.textContent || '{}');
+      expect(parsedJsonLd['@type']).toBe('SoftwareApplication');
+      expect(parsedJsonLd.name).toBe('Wedding Website & Custom Registry');
+      expect(parsedJsonLd.image).toBe(
+        'https://fderuiter.github.io/wedding_website/docs/assets/social-preview.png'
+      );
+
+      // Verify < escaping in self-hosted Event JSON-LD as well
+      delete process.env.STATIC_EXPORT;
+      const SelfHostedComponent = await HomePage();
+      const { container: selfHostedContainer } = render(SelfHostedComponent);
+      const selfHostedScript = selfHostedContainer.querySelector(
+        'script[type="application/ld+json"]'
+      );
+      expect(selfHostedScript?.innerHTML).not.toContain('<script>');
+      expect(selfHostedScript?.innerHTML).toContain('\\u003cscript>');
+    } finally {
+      if (prevStaticExport === undefined) {
+        delete process.env.STATIC_EXPORT;
+      } else {
+        process.env.STATIC_EXPORT = prevStaticExport;
+      }
+      if (prevBasePath === undefined) {
+        delete process.env.NEXT_PUBLIC_BASE_PATH;
+      } else {
+        process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath;
+      }
+    }
   });
 
   it('propagates HTTP 303 NEXT_REDIRECT from enforceActiveGuestPageSession without running data queries', async () => {
@@ -857,7 +922,11 @@ describe('Home Page', () => {
       ]);
 
       const Component = await HomePage();
-      expect(Component.props.initialScheduleMeta).toEqual({
+      const children = React.Children.toArray(Component.props.children) as React.ReactElement<{
+        initialScheduleMeta?: unknown;
+      }>[];
+      const homeClientEl = children.find((child) => child.props && 'initialScheduleMeta' in child.props);
+      expect(homeClientEl?.props.initialScheduleMeta).toEqual({
         isGuest: true,
         rsvpOpen: true,
         rsvpDeadlineDate: '2099-08-15',
