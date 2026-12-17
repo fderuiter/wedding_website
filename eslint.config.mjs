@@ -104,7 +104,7 @@ const scopeNextCoreWebVitals = (configs) =>
 
 const escapeGlobPath = (filePath) => filePath.replace(/([[\]])/g, '\\$1');
 
-// Shrink-only legacy baseline (capped at <= 98 unique files across all legacy groups).
+// Shrink-only legacy baseline (capped at <= 89 unique files across all legacy groups).
 // Do not add new files here; remove entries as legacy modules are refactored.
 const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/app/admin/dashboard/history/HistoryTimelineClient.tsx',
@@ -112,7 +112,6 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/app/admin/dashboard/media/MediaDashboardClient.tsx',
   'src/app/admin/dashboard/site-manager/components/DragDropContainer.tsx',
   'src/app/admin/dashboard/thank-you-notes/ThankYouNotesClient.tsx',
-  'src/app/admin/login/AdminLoginClient.tsx',
   'src/app/api/admin/[entity]/[id]/route.ts',
   'src/app/api/admin/[entity]/batch/route.ts',
   'src/app/api/admin/[entity]/route.ts',
@@ -126,18 +125,14 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/app/api/admin/versions/route.ts',
   'src/app/api/cron/broadcasts/route.ts',
   'src/app/api/guest/address/public/route.ts',
-  'src/app/api/guest/photos/upload/route.ts',
   'src/app/api/media/export/route.ts',
   'src/app/api/og/route.tsx',
   'src/app/guest/collect/GuestAddressCollectClient.tsx',
-  'src/app/heart/HeartClient.tsx',
-  'src/app/heart/hooks/useHeartPhysics.ts',
   'src/app/metadata.ts',
   'src/app/page.tsx',
   'src/components/Dropzone.tsx',
   'src/components/admin/AdminPreviewLayout.tsx',
   'src/components/admin/InvitationQRPreviewModal.tsx',
-  'src/components/admin/SampleDataBanner.tsx',
   'src/components/home/HomePageClient.tsx',
   'src/components/layout/RootLayoutClient.tsx',
   'src/components/schedule/InteractiveTimeline.stories.tsx',
@@ -161,10 +156,7 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/features/media/repository.ts',
   'src/features/registry/admin.service.ts',
   'src/features/registry/api/batch-scrape.ts',
-  'src/features/registry/api/contribute.ts',
-  'src/features/registry/api/get-items.ts',
   'src/features/registry/api/item-by-id.ts',
-  'src/features/registry/api/payment-intent.ts',
   'src/features/registry/api/scrape.ts',
   'src/features/registry/api/webhook.ts',
   'src/features/registry/components/BatchUrlScraper.tsx',
@@ -201,7 +193,6 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/utils/ApiError.ts',
   'src/utils/backupValidation.ts',
   'src/utils/createValidatedRoute.ts',
-  'src/utils/ssrf.ts',
   'src/utils/validation.ts',
   'src/utils/validationPrimitives.ts',
   'src/utils/withApiMiddleware.ts',

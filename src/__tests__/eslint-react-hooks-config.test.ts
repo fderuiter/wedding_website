@@ -468,7 +468,7 @@ describe('eslint-plugin-react-hooks configuration and rule enforcement', () => {
       }
     });
 
-    it('caps shrink-only legacy baseline overrides at <= 98 existing files without wildcards', () => {
+    const parseLegacyBaselineGroups = () => {
       const arrayRegex = /const\s+(LEGACY_[A-Z0-9_]+_BASELINE_FILES)\s*=\s*\[([\s\S]*?)\];/g;
       const baselineGroups = new Map<string, string[]>();
       let match: RegExpExecArray | null;
@@ -479,9 +479,15 @@ describe('eslint-plugin-react-hooks configuration and rule enforcement', () => {
         baselineGroups.set(groupName, entries);
       }
 
+      return baselineGroups;
+    };
+
+    it('caps shrink-only legacy baseline overrides at <= 89 existing files without wildcards', () => {
+      const baselineGroups = parseLegacyBaselineGroups();
+
       expect(Array.from(baselineGroups.keys())).toEqual(['LEGACY_EXPLICIT_ANY_BASELINE_FILES']);
       const anyBaseline = baselineGroups.get('LEGACY_EXPLICIT_ANY_BASELINE_FILES') ?? [];
-      expect(anyBaseline.length).toBeLessThanOrEqual(98);
+      expect(anyBaseline.length).toBeLessThanOrEqual(89);
 
       const allBaselineFiles = new Set<string>();
       for (const files of baselineGroups.values()) {
@@ -492,16 +498,71 @@ describe('eslint-plugin-react-hooks configuration and rule enforcement', () => {
         }
       }
 
+      expect(anyBaseline.length).toBe(allBaselineFiles.size);
+
       for (const ratchetedFile of [
         'src/components/ui/__tests__/Overlay.test.tsx',
         'src/app/api/admin/broadcast/history/route.ts',
         'src/app/api/admin/seating/export/route.ts',
         'src/app/api/ready/route.ts',
         'src/mocks/handlers.ts',
+        'src/app/admin/login/AdminLoginClient.tsx',
+        'src/app/api/guest/photos/upload/route.ts',
+        'src/app/heart/HeartClient.tsx',
+        'src/app/heart/hooks/useHeartPhysics.ts',
+        'src/components/admin/SampleDataBanner.tsx',
+        'src/features/registry/api/contribute.ts',
+        'src/features/registry/api/get-items.ts',
+        'src/features/registry/api/payment-intent.ts',
+        'src/utils/ssrf.ts',
       ]) {
         expect(allBaselineFiles.has(ratchetedFile)).toBe(false);
       }
-      expect(allBaselineFiles.size).toBeLessThanOrEqual(98);
+      expect(allBaselineFiles.size).toBeLessThanOrEqual(89);
+    });
+
+    it('fails if any file in LEGACY_EXPLICIT_ANY_BASELINE_FILES has zero @typescript-eslint/no-explicit-any errors', () => {
+      const baselineGroups = parseLegacyBaselineGroups();
+      const anyBaseline = baselineGroups.get('LEGACY_EXPLICIT_ANY_BASELINE_FILES') ?? [];
+      expect(anyBaseline.length).toBeGreaterThan(0);
+
+      const explicitAnyLinter = new Linter({ configType: 'flat' });
+      const explicitAnyConfig: Linter.Config[] = [
+        {
+          files: ['**/*.ts', '**/*.tsx', '**/*.mts', '**/*.cts'],
+          languageOptions: {
+            ecmaVersion: 2022,
+            sourceType: 'module',
+            parser: tseslint.parser as Linter.Parser,
+            parserOptions: {
+              ecmaFeatures: { jsx: true },
+            },
+          },
+          plugins: {
+            '@typescript-eslint': tsEslintPlugin as unknown as ESLint.Plugin,
+          },
+          rules: {
+            '@typescript-eslint/no-explicit-any': 'error',
+          },
+        },
+      ];
+
+      const staleExemptions: string[] = [];
+      for (const relFile of anyBaseline) {
+        const absPath = path.resolve(process.cwd(), relFile);
+        const source = fs.readFileSync(absPath, 'utf8');
+        const messages = explicitAnyLinter.verify(source, explicitAnyConfig, {
+          filename: relFile,
+        });
+        const explicitAnyErrors = messages.filter(
+          (m) => m.ruleId === '@typescript-eslint/no-explicit-any' && m.severity === 2
+        );
+        if (explicitAnyErrors.length === 0) {
+          staleExemptions.push(relFile);
+        }
+      }
+
+      expect(staleExemptions).toEqual([]);
     });
 
     it('emits 0 unused-imports/no-unused-vars warnings on TypeScript signatures, catch bindings, and rest siblings', () => {
