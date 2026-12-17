@@ -1314,10 +1314,13 @@ jobs:
           name: storybook-static
           path: docs-portal/.vitepress/dist/storybook
       - name: Verify Storybook Static Showcase Checksums
+        timeout-minutes: 3
         run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
       - name: Assemble and verify unified Pages bundle files
+        timeout-minutes: 5
         env:
           PAGES_BASE_PATH: ${{ needs.changes.outputs.portal_base_path }}
+          SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}
         run: |
           node scripts/build-pages-bundle.mjs --finalize-bundle --base-path "$PAGES_BASE_PATH"
           touch docs-portal/.vitepress/dist/.nojekyll
@@ -1368,7 +1371,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Generate and verify unified Pages bundle checksums
+        timeout-minutes: 3
         run: |
+          bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist/storybook
+          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
           bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
       - name: Upload Unified Pages Bundle Artifact
@@ -1730,8 +1736,11 @@ jobs:
           fi
       - name: Verify Fallback Storybook Checksums & Finalize Pages Bundle
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        timeout-minutes: 5
         env:
           EXPECTED_PORTAL_BASE: ${{ steps.base-check.outputs.expected_portal_base }}
+          PAGES_ORIGIN: ${{ steps.pages.outputs.origin || steps.pages.outputs.base_url }}
+          SITE_BASE_URL: ${{ steps.base-check.outputs.expected_demo_site_base_url }}
         run: |
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
           node scripts/build-pages-bundle.mjs --finalize-bundle --base-path "$EXPECTED_PORTAL_BASE"
@@ -1743,11 +1752,15 @@ jobs:
         run: npm run pages:verify
       - name: Generate Fallback Pages Bundle Checksums
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
+        timeout-minutes: 3
         run: |
           touch docs-portal/.vitepress/dist/.nojekyll
+          bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist/storybook
+          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
           bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist
       - name: Add .nojekyll and verify unified Pages bundle
         if: steps.freshness.outputs.is_latest == 'true'
+        timeout-minutes: 3
         run: |
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
           for required_file in \
