@@ -341,16 +341,6 @@ cmd_mirror_promoted_digests() {
 
   printf '%s\n' "$amd64_digest" > "${digests_dir}/amd64.digest"
   printf '%s\n' "$arm64_digest" > "${digests_dir}/arm64.digest"
-
-  if [ -n "${DOCKERHUB_REPOSITORY:-}" ]; then
-    local required_arch arch_digest
-    for required_arch in amd64 arm64; do
-      arch_digest=$(tr -d '[:space:]' < "${digests_dir}/${required_arch}.digest")
-      skopeo copy --preserve-digests \
-        "docker://${image_repo}@${arch_digest}" \
-        "docker://docker.io/${DOCKERHUB_REPOSITORY}@${arch_digest}"
-    done
-  fi
 }
 
 cmd_extract_release_sboms() {

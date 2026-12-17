@@ -833,7 +833,6 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
             MOCK_STATE_FILE: harness.stateFile,
             DIGESTS_DIR: digestsDir,
             IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-            DOCKERHUB_REPOSITORY: 'fderuiter/wedding-website',
             PROMOTED_INDEX_DIGEST: INDEX_DIGEST,
             PROMOTED_AMD64_DIGEST: AMD64_DIGEST,
             PROMOTED_ARM64_DIGEST: ARM64_DIGEST,
@@ -849,20 +848,7 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
         expect(fs.readFileSync(path.join(digestsDir, 'arm64.digest'), 'utf8').trim()).toBe(
           ARM64_DIGEST
         );
-        expect(harness.readState().skopeoCalls).toEqual([
-          [
-            'copy',
-            '--preserve-digests',
-            `docker://ghcr.io/fderuiter/wedding_website@${AMD64_DIGEST}`,
-            `docker://docker.io/fderuiter/wedding-website@${AMD64_DIGEST}`,
-          ],
-          [
-            'copy',
-            '--preserve-digests',
-            `docker://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`,
-            `docker://docker.io/fderuiter/wedding-website@${ARM64_DIGEST}`,
-          ],
-        ]);
+        expect(harness.readState().skopeoCalls).toEqual([]);
       } finally {
         harness.cleanup();
       }
