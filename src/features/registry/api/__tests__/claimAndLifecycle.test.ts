@@ -193,14 +193,18 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
           },
         });
 
-        // 1. Email security scanner prefetches GET /api/registry/claim -> zero mutations, zero PII
-        const getRes = await claimGET(
-          new NextRequest(
-            `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`
-          )
+        // 1. Token preview via POST { action: 'preview', token } -> zero mutations, zero PII, private no-store headers
+        const previewRes = await claimPOST(
+          new NextRequest('http://localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'preview', token: confirmToken }),
+          })
         );
-        expect(getRes.status).toBe(200);
-        const previewJson = await getRes.json();
+        expect(previewRes.status).toBe(200);
+        expect(previewRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(previewRes.headers.get('vary')).toContain('Cookie');
+        const previewJson = await previewRes.json();
         expect(previewJson.data).toEqual({
           action: 'confirm',
           status: 'RESERVED',
@@ -222,6 +226,38 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
         expect(registryService.confirmContribution).not.toHaveBeenCalled();
         expect(registryService.cancelReservedContribution).not.toHaveBeenCalled();
         expect(sendEmailSpy).not.toHaveBeenCalled();
+
+        // 1b. Query-string bearer tokens on GET /api/registry/claim must be rejected with 400 and never cached
+        const rejectedGetTokenRes = await claimGET(
+          new NextRequest(
+            `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`
+          )
+        );
+        expect(rejectedGetTokenRes.status).toBe(400);
+        expect(rejectedGetTokenRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(rejectedGetTokenRes.headers.get('vary')).toContain('Cookie');
+
+        const rejectedGetHubTokensRes = await claimGET(
+          new NextRequest(
+            `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmToken)}&tokens=${encodeURIComponent(cancelToken)}`
+          )
+        );
+        expect(rejectedGetHubTokensRes.status).toBe(400);
+        expect(rejectedGetHubTokensRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(rejectedGetHubTokensRes.headers.get('vary')).toContain('Cookie');
+
+        // 1c. Unknown POST action must be rejected with 400 without mutating DB
+        const unknownActionRes = await claimPOST(
+          new NextRequest('http://localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'invalid', token: confirmToken }),
+          })
+        );
+        expect(unknownActionRes.status).toBe(400);
+        expect(unknownActionRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(unknownActionRes.headers.get('vary')).toContain('Cookie');
+        expect(registryService.confirmContribution).not.toHaveBeenCalled();
 
         // 2. Explicit form POST confirms RESERVED -> CONFIRMED and dispatches delayed couple alert
         (registryService.confirmContribution as jest.Mock).mockResolvedValueOnce({
@@ -256,6 +292,8 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
           })
         );
         expect(postConfirmRes.status).toBe(200);
+        expect(postConfirmRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(postConfirmRes.headers.get('vary')).toContain('Cookie');
         const confirmJson = await postConfirmRes.json();
         expect(confirmJson.data.status).toBe('CONFIRMED');
         expect(registryService.confirmContribution).toHaveBeenCalledWith('c-reserved-99', 'Guest');
@@ -291,6 +329,8 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
           })
         );
         expect(postCancelRes.status).toBe(200);
+        expect(postCancelRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(postCancelRes.headers.get('vary')).toContain('Cookie');
         const cancelJson = await postCancelRes.json();
         expect(cancelJson.data.status).toBe('CANCELLED');
         expect(cancelJson.data.item.amountContributed).toBe(0);
@@ -335,12 +375,16 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
           },
         });
 
-        const physPreviewRes = await claimGET(
-          new NextRequest(
-            `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(physicalConfirmToken)}`
-          )
+        const physPreviewRes = await claimPOST(
+          new NextRequest('http://localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'preview', token: physicalConfirmToken }),
+          })
         );
         expect(physPreviewRes.status).toBe(200);
+        expect(physPreviewRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(physPreviewRes.headers.get('vary')).toContain('Cookie');
         const physPreviewJson = await physPreviewRes.json();
         expect(physPreviewJson.data.vendorUrl).toBe('https://retailer.example.com/dutch-oven');
         expect(physPreviewJson.data.shippingAddress).toMatchObject({
@@ -901,23 +945,31 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
           item: sampleRecord.item,
         });
 
-        // Single-token GET: tenant-a returns 200, tenant-b returns 401 with zero tenant-b data
-        const getARes = await claimGET(
-          new NextRequest(
-            `http://tenant-a.localhost:3000/api/registry/claim?token=${encodeURIComponent(tenantAToken)}`,
-            { headers: { host: 'tenant-a.localhost:3000' } }
-          )
+        // Single-token POST preview: tenant-a returns 200, tenant-b returns 401 with zero tenant-b data
+        const getARes = await claimPOST(
+          new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'tenant-a.localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'preview', token: tenantAToken }),
+          })
         );
         expect(getARes.status).toBe(200);
         const getAJson = await getARes.json();
         expect(getAJson.data.shippingAddress?.addressLine1).toBe('100 Tenant A Lane');
         expect(getAJson.data.paymentHandle).toBe('@tenant-a-venmo');
 
-        const getBRes = await claimGET(
-          new NextRequest(
-            `http://tenant-b.localhost:3000/api/registry/claim?token=${encodeURIComponent(tenantAToken)}`,
-            { headers: { host: 'tenant-b.localhost:3000' } }
-          )
+        const getBRes = await claimPOST(
+          new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'tenant-b.localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'preview', token: tenantAToken }),
+          })
         );
         expect(getBRes.status).toBe(401);
         const getBText = JSON.stringify(await getBRes.json());
@@ -925,23 +977,31 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
         expect(getBText).not.toContain('bob@tenant-b.test');
         expect(getBText).not.toContain('Secret B gate code 9999');
 
-        // Hub GET: tenant-a returns 200, tenant-b returns 401
-        const hubARes = await claimGET(
-          new NextRequest(
-            `http://tenant-a.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(tenantAToken)}`,
-            { headers: { host: 'tenant-a.localhost:3000' } }
-          )
+        // Hub POST preview: tenant-a returns 200, tenant-b returns 401
+        const hubARes = await claimPOST(
+          new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'tenant-a.localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'preview', hub: true, token: tenantAToken }),
+          })
         );
         expect(hubARes.status).toBe(200);
         const hubAJson = await hubARes.json();
         expect(hubAJson.data.coupleNames).toBe('Alice & Aaron');
         expect(hubAJson.data.shippingAddress?.addressLine1).toBe('100 Tenant A Lane');
 
-        const hubBRes = await claimGET(
-          new NextRequest(
-            `http://tenant-b.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(tenantAToken)}`,
-            { headers: { host: 'tenant-b.localhost:3000' } }
-          )
+        const hubBRes = await claimPOST(
+          new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'tenant-b.localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'preview', hub: true, token: tenantAToken }),
+          })
         );
         expect(hubBRes.status).toBe(401);
         const hubBText = JSON.stringify(await hubBRes.json());
@@ -983,11 +1043,15 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
           contributorId: 'c-tenant-a-1',
           action: 'confirm',
         });
-        const singleSiteRes = await claimGET(
-          new NextRequest(
-            `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(claimlessToken)}`,
-            { headers: { host: 'localhost:3000' } }
-          )
+        const singleSiteRes = await claimPOST(
+          new NextRequest('http://localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              host: 'localhost:3000',
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ action: 'preview', token: claimlessToken }),
+          })
         );
         expect(singleSiteRes.status).toBe(200);
       } finally {

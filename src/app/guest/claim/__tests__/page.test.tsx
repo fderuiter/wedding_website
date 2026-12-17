@@ -42,33 +42,35 @@ describe('GuestClaimPage (/guest/claim)', () => {
     (window.fetch as unknown) = mockFetch as unknown as typeof fetch;
   });
 
-  it('loads gift preview via GET without mutating state, confirms only on explicit form submit, and passes axe', async () => {
+  it('loads gift preview via POST JSON body without mutating state, strips ?token= from browser URL, confirms only on explicit form submit, and passes axe', async () => {
+    window.history.replaceState({}, '', '/guest/claim?token=signed-confirm-token-123&ref=email');
     mockFetch.mockImplementation((url: string, options?: RequestInit) => {
       if (url === '/api/registry/session') {
         return passcodeSessionResponse();
       }
-      if (url.startsWith('/api/registry/claim?token=') && (!options?.method || options.method === 'GET')) {
-        return Promise.resolve({
-          ok: true,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({
-            success: true,
-            data: {
-              action: 'confirm',
-              status: 'RESERVED',
-              amount: 125,
-              itemId: 'item-1',
-              itemName: 'Kyoto Ryokan Fund',
-              itemType: 'CASH_FUND',
-              isGroupGift: true,
-              vendorUrl: null,
-              paymentHandle: '@alex-taylor',
-              paymentHandleType: 'Venmo',
-            },
-          }),
-        });
-      }
       if (url === '/api/registry/claim' && options?.method === 'POST') {
+        const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+        if (parsed.action === 'preview') {
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              success: true,
+              data: {
+                action: 'confirm',
+                status: 'RESERVED',
+                amount: 125,
+                itemId: 'item-1',
+                itemName: 'Kyoto Ryokan Fund',
+                itemType: 'CASH_FUND',
+                isGroupGift: true,
+                vendorUrl: null,
+                paymentHandle: '@alex-taylor',
+                paymentHandleType: 'Venmo',
+              },
+            }),
+          });
+        }
         return Promise.resolve({
           ok: true,
           headers: new Headers({ 'content-type': 'application/json' }),
@@ -92,10 +94,21 @@ describe('GuestClaimPage (/guest/claim)', () => {
     expect(screen.getByText('$125.00')).toBeInTheDocument();
     expect(screen.getByText('Reserved')).toBeInTheDocument();
 
-    // Ensure GET alone did NOT trigger any POST mutation
+    // Token must be stripped from the browser address bar while preserving other query params
+    expect(window.location.search).toBe('?ref=email');
+
+    // Ensure no GET request ever carried ?token= and preview alone did NOT trigger any mutation POST
     expect(
-      mockFetch.mock.calls.some(([, opts]) => (opts as RequestInit | undefined)?.method === 'POST')
+      mockFetch.mock.calls.some(([url]) => String(url).includes('token='))
     ).toBe(false);
+    const mutationPostsBeforeSubmit = mockFetch.mock.calls.filter(([url, opts]) => {
+      if (url !== '/api/registry/claim' || (opts as RequestInit | undefined)?.method !== 'POST') {
+        return false;
+      }
+      const parsed = JSON.parse(String((opts as RequestInit).body || '{}')) as Record<string, unknown>;
+      return parsed.action !== 'preview';
+    });
+    expect(mutationPostsBeforeSubmit).toHaveLength(0);
 
     const a11yBefore = await axe(container);
     expect(a11yBefore).toHaveNoViolations();
@@ -106,10 +119,14 @@ describe('GuestClaimPage (/guest/claim)', () => {
     expect(await screen.findByRole('heading', { name: 'Gift Confirmed!' })).toBeInTheDocument();
     expect(screen.getByTestId('guest-claim-completed')).toHaveTextContent('Confirmed');
 
-    const postCalls = mockFetch.mock.calls.filter(
-      ([, opts]) => (opts as RequestInit | undefined)?.method === 'POST'
-    );
-    expect(postCalls).toHaveLength(1);
+    const mutationPostsAfterSubmit = mockFetch.mock.calls.filter(([url, opts]) => {
+      if (url !== '/api/registry/claim' || (opts as RequestInit | undefined)?.method !== 'POST') {
+        return false;
+      }
+      const parsed = JSON.parse(String((opts as RequestInit).body || '{}')) as Record<string, unknown>;
+      return parsed.action !== 'preview';
+    });
+    expect(mutationPostsAfterSubmit).toHaveLength(1);
 
     const a11yAfter = await axe(container);
     expect(a11yAfter).toHaveNoViolations();
@@ -121,28 +138,29 @@ describe('GuestClaimPage (/guest/claim)', () => {
       if (url === '/api/registry/session') {
         return passcodeSessionResponse();
       }
-      if (url.startsWith('/api/registry/claim?token=') && (!options?.method || options.method === 'GET')) {
-        return Promise.resolve({
-          ok: true,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({
-            success: true,
-            data: {
-              action: 'cancel',
-              status: 'RESERVED',
-              amount: 80,
-              itemId: 'item-2',
-              itemName: 'French Press',
-              itemType: 'PHYSICAL',
-              isGroupGift: false,
-              vendorUrl: 'https://vendor.example.com/press',
-              paymentHandle: null,
-              paymentHandleType: null,
-            },
-          }),
-        });
-      }
       if (url === '/api/registry/claim' && options?.method === 'POST') {
+        const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+        if (parsed.action === 'preview') {
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              success: true,
+              data: {
+                action: 'cancel',
+                status: 'RESERVED',
+                amount: 80,
+                itemId: 'item-2',
+                itemName: 'French Press',
+                itemType: 'PHYSICAL',
+                isGroupGift: false,
+                vendorUrl: 'https://vendor.example.com/press',
+                paymentHandle: null,
+                paymentHandleType: null,
+              },
+            }),
+          });
+        }
         return Promise.resolve({
           ok: true,
           headers: new Headers({ 'content-type': 'application/json' }),
@@ -206,11 +224,11 @@ describe('GuestClaimPage (/guest/claim)', () => {
 
   it('displays Gift Link Unavailable and accessible error alert when an explicit token is invalid or expired', async () => {
     mockSearchToken = 'invalid-expired-token';
-    mockFetch.mockImplementation((url: string) => {
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
       if (url === '/api/registry/session') {
         return passcodeSessionResponse();
       }
-      if (url.startsWith('/api/registry/claim?token=')) {
+      if (url === '/api/registry/claim' && options?.method === 'POST') {
         return Promise.resolve({
           ok: false,
           status: 401,
@@ -251,20 +269,23 @@ describe('GuestClaimPage (/guest/claim)', () => {
       ])
     );
 
-    mockFetch.mockImplementation((url: string) => {
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
       if (url === '/api/registry/session') {
         return passcodeSessionResponse();
       }
-      if (url.startsWith('/api/registry/claim?hub=1&tokens=')) {
-        return Promise.resolve({
-          ok: false,
-          status: 401,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({
-            success: false,
-            error: 'This gift link is invalid or has expired.',
-          }),
-        });
+      if (url === '/api/registry/claim' && options?.method === 'POST') {
+        const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+        if (parsed.action === 'preview' && parsed.hub === true) {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              success: false,
+              error: 'This gift link is invalid or has expired.',
+            }),
+          });
+        }
       }
       return Promise.reject(new Error(`Unexpected request: ${url}`));
     });
@@ -371,39 +392,40 @@ describe('GuestClaimPage (/guest/claim)', () => {
       if (url === '/api/registry/session') {
         return passcodeSessionResponse();
       }
-      if (url.startsWith('/api/registry/claim?token=') && (!options?.method || options.method === 'GET')) {
-        return Promise.resolve({
-          ok: true,
-          headers: new Headers({ 'content-type': 'application/json' }),
-          json: async () => ({
-            success: true,
-            data: {
-              action: 'confirm',
-              status: 'RESERVED',
-              amount: 220,
-              itemId: 'item-phys-9',
-              itemName: 'Enameled Cast Iron Dutch Oven',
-              itemType: 'PHYSICAL',
-              isGroupGift: false,
-              vendorUrl: 'https://retailer.example.com/dutch-oven',
-              shippingAddress: {
-                recipientName: 'Alex & Taylor',
-                addressLine1: '742 Evergreen Terrace',
-                addressLine2: 'Apt 4B',
-                city: 'Portland',
-                state: 'OR',
-                zip: '97205',
-                country: 'United States',
-                phone: '(555) 234-5678',
-                deliveryNotes: 'Leave on covered porch',
-              },
-              paymentHandle: null,
-              paymentHandleType: null,
-            },
-          }),
-        });
-      }
       if (url === '/api/registry/claim' && options?.method === 'POST') {
+        const parsed = JSON.parse(String(options.body || '{}')) as Record<string, unknown>;
+        if (parsed.action === 'preview') {
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              success: true,
+              data: {
+                action: 'confirm',
+                status: 'RESERVED',
+                amount: 220,
+                itemId: 'item-phys-9',
+                itemName: 'Enameled Cast Iron Dutch Oven',
+                itemType: 'PHYSICAL',
+                isGroupGift: false,
+                vendorUrl: 'https://retailer.example.com/dutch-oven',
+                shippingAddress: {
+                  recipientName: 'Alex & Taylor',
+                  addressLine1: '742 Evergreen Terrace',
+                  addressLine2: 'Apt 4B',
+                  city: 'Portland',
+                  state: 'OR',
+                  zip: '97205',
+                  country: 'United States',
+                  phone: '(555) 234-5678',
+                  deliveryNotes: 'Leave on covered porch',
+                },
+                paymentHandle: null,
+                paymentHandleType: null,
+              },
+            }),
+          });
+        }
         return Promise.resolve({
           ok: true,
           headers: new Headers({ 'content-type': 'application/json' }),
@@ -447,9 +469,13 @@ describe('GuestClaimPage (/guest/claim)', () => {
     fireEvent.click(screen.getByTestId('guest-claim-submit-button'));
 
     expect(await screen.findByRole('heading', { name: 'Gift Confirmed!' })).toBeInTheDocument();
-    const postCall = mockFetch.mock.calls.find(
-      ([, opts]) => (opts as RequestInit | undefined)?.method === 'POST'
-    );
+    const postCall = mockFetch.mock.calls.find(([url, opts]) => {
+      if (url !== '/api/registry/claim' || (opts as RequestInit | undefined)?.method !== 'POST') {
+        return false;
+      }
+      const parsed = JSON.parse(String((opts as RequestInit).body || '{}')) as Record<string, unknown>;
+      return parsed.action !== 'preview';
+    });
     expect(postCall).toBeDefined();
     const submittedBody = JSON.parse(String((postCall![1] as RequestInit).body));
     expect(submittedBody).toEqual({

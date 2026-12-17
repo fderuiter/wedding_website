@@ -428,11 +428,11 @@ describe('Persisted contributor units UI (Form, Card, Claim Hub, Dirty Close)', 
       };
 
       server.use(
-        http.get('/api/registry/claim', () =>
-          HttpResponse.json({ success: true, data: hubResponse })
-        ),
         http.post('/api/registry/claim', async ({ request }) => {
           const body = (await request.json()) as Record<string, unknown>;
+          if (body.action === 'preview') {
+            return HttpResponse.json({ success: true, data: hubResponse });
+          }
           submittedPayloads.push(body);
           if (body.token === 'tok-confirm-plates') {
             return HttpResponse.json({

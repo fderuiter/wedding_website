@@ -259,25 +259,39 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   }, []);
 
   useEffect(() => {
+    if (mode !== 'page' || !token || typeof window === 'undefined') {
+      return;
+    }
+    try {
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.has('token')) {
+        currentUrl.searchParams.delete('token');
+        const nextSearch = currentUrl.searchParams.toString();
+        const nextUrl = `${currentUrl.pathname}${nextSearch ? `?${nextSearch}` : ''}${currentUrl.hash}`;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+    } catch {
+      // Ignore malformed URLs in non-browser environments
+    }
+  }, [mode, token]);
+
+  useEffect(() => {
     if (isSessionLoading || shouldSkipFetch) {
       return;
     }
 
     let active = true;
-    let endpoint: string;
-    if (token) {
-      endpoint = `/api/registry/claim?token=${encodeURIComponent(token)}&hub=1`;
-      if (extraTokens.length > 0) {
-        endpoint += `&tokens=${encodeURIComponent(extraTokens.join(','))}`;
-      }
-    } else if (extraTokens.length > 0) {
-      endpoint = `/api/registry/claim?hub=1&tokens=${encodeURIComponent(extraTokens.join(','))}`;
-    } else {
-      endpoint = '/api/registry/claim?hub=1';
-    }
+    const hasTokens = Boolean(token || extraTokens.length > 0);
+    const requestPromise = hasTokens
+      ? apiClient.post<ClaimHubResponse | LegacyClaimPreviewPayload>('/api/registry/claim', {
+        action: 'preview',
+        hub: true,
+        ...(token ? { token } : {}),
+        ...(extraTokens.length > 0 ? { tokens: extraTokens } : {}),
+      })
+      : apiClient.get<ClaimHubResponse | LegacyClaimPreviewPayload>('/api/registry/claim?hub=1');
 
-    void apiClient
-      .get<ClaimHubResponse | LegacyClaimPreviewPayload>(endpoint)
+    void requestPromise
       .then((raw) => {
         if (!active) return;
         const normalized = normalizeClaimResponse(raw, token);

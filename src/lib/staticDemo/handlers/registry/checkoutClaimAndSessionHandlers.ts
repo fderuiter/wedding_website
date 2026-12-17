@@ -167,136 +167,166 @@ export async function handleRegistryCheckoutAndSessionRoutes(
     pathname === '/api/registry/claim' &&
     (method === 'GET' || method === 'POST')
   ) {
+    const buildDemoHubResponse = (primaryToken: string, extraTokens: string[]) => {
+      const snapshot = store.getSnapshot();
+      const config = getActiveAppConfig(snapshot);
+      const sessionCode = snapshot.guestSession?.code?.trim() || '';
+      const sessionInvite = sessionCode
+        ? snapshot.invitationCode.find(
+          (inv) => inv.code.toUpperCase() === sessionCode.toUpperCase(),
+        )
+        : null;
+
+      if (!sessionInvite && !primaryToken && extraTokens.length === 0) {
+        return errorJson(400, 'Missing or invalid claim token.');
+      }
+
+      const holdsMap = new Map<string, Record<string, unknown>>();
+      let selectedContributorId: string | null = null;
+      let selectedAction: 'confirm' | 'cancel' = 'confirm';
+
+      const addContributorHold = (
+        c: DemoContributorRecord,
+        item: DemoRegistryItemRecord,
+      ) => {
+        const itemType = item.itemType || 'PHYSICAL';
+        const mediaRecord = item.imageId
+          ? snapshot.media.find((m) => m.id === item.imageId)
+          : null;
+        holdsMap.set(c.id, {
+          contributorId: c.id,
+          status: c.status,
+          amount: c.amount,
+          date: c.date,
+          itemId: item.id,
+          itemName: item.name,
+          itemDescription: item.description,
+          itemImageUrl: mediaRecord?.url ?? null,
+          itemCategory: item.category,
+          itemType,
+          isGroupGift: Boolean(item.isGroupGift),
+          vendorUrl: item.vendorUrl,
+          paymentHandle: item.paymentHandle || config.defaultPaymentHandle || null,
+          paymentHandleType:
+            item.paymentHandleType || config.defaultPaymentHandleType || null,
+          retailerOrderNumber: c.retailerOrderNumber,
+          carrier: c.carrier,
+          trackingNumber: c.trackingNumber,
+          confirmToken: encodeDemoClaimToken('confirm', c.id),
+          cancelToken: encodeDemoClaimToken('cancel', c.id),
+        });
+      };
+
+      for (const candidate of [primaryToken, ...extraTokens].filter(Boolean)) {
+        const decodedCandidate = decodeDemoClaimToken(candidate);
+        if (!decodedCandidate) continue;
+        const c = snapshot.contributor.find(
+          (row) => row.id === decodedCandidate.contributorId,
+        );
+        const item = c?.registryItemId
+          ? snapshot.registryItem.find((r) => r.id === c.registryItemId)
+          : null;
+        if (c && item && !item.isSample) {
+          addContributorHold(c, item);
+          if (candidate === primaryToken) {
+            selectedContributorId = c.id;
+            selectedAction = decodedCandidate.action;
+          }
+        }
+      }
+
+      if (sessionInvite) {
+        for (const c of snapshot.contributor) {
+          if (c.invitationCodeId === sessionInvite.id && c.status === 'RESERVED') {
+            const item = c.registryItemId
+              ? snapshot.registryItem.find((r) => r.id === c.registryItemId)
+              : null;
+            if (item && !item.isSample && !holdsMap.has(c.id)) {
+              addContributorHold(c, item);
+            }
+          }
+        }
+      }
+
+      const holds = Array.from(holdsMap.values());
+      if (!sessionInvite && holds.length === 0) {
+        return errorJson(401, 'This gift link is invalid or has expired.');
+      }
+
+      const hasPhysicalHold = holds.some(
+        (h) => h.itemType === 'PHYSICAL' && h.status !== 'CANCELLED' && h.status !== 'REFUNDED',
+      );
+      const canDiscloseShipping =
+        hasPhysicalHold ||
+        (Boolean(sessionInvite) && config.shippingDisclosureTier !== 'POST_CLAIM_ONLY');
+      const claimShipping =
+        canDiscloseShipping && config.shippingAddressLine1
+          ? {
+            recipientName:
+              config.shippingRecipientName ||
+              `${config.partner1Name} & ${config.partner2Name}`,
+            addressLine1: config.shippingAddressLine1,
+            addressLine2: config.shippingAddressLine2 ?? '',
+            city: config.shippingCity ?? '',
+            state: config.shippingState ?? '',
+            zip: config.shippingZip ?? '',
+            country: config.shippingCountry ?? 'United States',
+            phone: config.shippingPhone ?? '',
+            deliveryNotes: config.shippingDeliveryNotes ?? '',
+          }
+          : null;
+
+      return wrapMiddlewareJson({
+        holds,
+        maxPendingReservations: config.maxPendingReservations ?? 5,
+        coupleNames:
+          [config.partner1Name, config.partner2Name].filter(Boolean).join(' & ') ||
+          'Alex & Taylor',
+        shippingAddress: claimShipping,
+        selectedContributorId:
+          selectedContributorId ??
+          (holds[0] ? String(holds[0].contributorId) : null),
+        selectedAction,
+      });
+    };
+
     if (method === 'GET') {
+      if (searchParams.has('token') || searchParams.has('tokens')) {
+        return errorJson(
+          400,
+          'Claim tokens must be submitted in the POST request body, not in URL query parameters.',
+        );
+      }
+
       const isHubMode =
         searchParams.get('hub') === '1' || searchParams.get('hub') === 'true';
-      const token = searchParams.get('token')?.trim() ?? '';
+      if (!isHubMode) {
+        return errorJson(
+          400,
+          'GET /api/registry/claim only supports cookie-authenticated hub reads (?hub=1).',
+        );
+      }
 
-      if (isHubMode) {
-        const snapshot = store.getSnapshot();
-        const config = getActiveAppConfig(snapshot);
-        const sessionCode = snapshot.guestSession?.code?.trim() || '';
-        const sessionInvite = sessionCode
-          ? snapshot.invitationCode.find(
-            (inv) => inv.code.toUpperCase() === sessionCode.toUpperCase(),
-          )
-          : null;
-        const extraTokens = (searchParams.get('tokens') || '')
-          .split(',')
+      return buildDemoHubResponse('', []);
+    }
+
+    const body = await readJsonBody(request);
+    if (body.action !== undefined) {
+      if (body.action !== 'preview') {
+        return errorJson(400, 'Unsupported claim action.');
+      }
+
+      const token = typeof body.token === 'string' ? body.token.trim() : '';
+      if (body.hub === true) {
+        const rawExtra = Array.isArray(body.tokens)
+          ? body.tokens.map((t) => (typeof t === 'string' ? t : ''))
+          : typeof body.tokens === 'string'
+            ? body.tokens.split(',')
+            : [];
+        const extraTokens = rawExtra
           .map((t) => t.trim())
           .filter((t) => t.length > 0 && t !== token);
-
-        if (!sessionInvite && !token && extraTokens.length === 0) {
-          return errorJson(400, 'Missing or invalid claim token.');
-        }
-
-        const holdsMap = new Map<string, Record<string, unknown>>();
-        let selectedContributorId: string | null = null;
-        let selectedAction: 'confirm' | 'cancel' = 'confirm';
-
-        const addContributorHold = (
-          c: DemoContributorRecord,
-          item: DemoRegistryItemRecord,
-        ) => {
-          const itemType = item.itemType || 'PHYSICAL';
-          const mediaRecord = item.imageId
-            ? snapshot.media.find((m) => m.id === item.imageId)
-            : null;
-          holdsMap.set(c.id, {
-            contributorId: c.id,
-            status: c.status,
-            amount: c.amount,
-            date: c.date,
-            itemId: item.id,
-            itemName: item.name,
-            itemDescription: item.description,
-            itemImageUrl: mediaRecord?.url ?? null,
-            itemCategory: item.category,
-            itemType,
-            isGroupGift: Boolean(item.isGroupGift),
-            vendorUrl: item.vendorUrl,
-            paymentHandle: item.paymentHandle || config.defaultPaymentHandle || null,
-            paymentHandleType:
-              item.paymentHandleType || config.defaultPaymentHandleType || null,
-            retailerOrderNumber: c.retailerOrderNumber,
-            carrier: c.carrier,
-            trackingNumber: c.trackingNumber,
-            confirmToken: encodeDemoClaimToken('confirm', c.id),
-            cancelToken: encodeDemoClaimToken('cancel', c.id),
-          });
-        };
-
-        for (const candidate of [token, ...extraTokens].filter(Boolean)) {
-          const decodedCandidate = decodeDemoClaimToken(candidate);
-          if (!decodedCandidate) continue;
-          const c = snapshot.contributor.find(
-            (row) => row.id === decodedCandidate.contributorId,
-          );
-          const item = c?.registryItemId
-            ? snapshot.registryItem.find((r) => r.id === c.registryItemId)
-            : null;
-          if (c && item && !item.isSample) {
-            addContributorHold(c, item);
-            if (candidate === token) {
-              selectedContributorId = c.id;
-              selectedAction = decodedCandidate.action;
-            }
-          }
-        }
-
-        if (sessionInvite) {
-          for (const c of snapshot.contributor) {
-            if (c.invitationCodeId === sessionInvite.id && c.status === 'RESERVED') {
-              const item = c.registryItemId
-                ? snapshot.registryItem.find((r) => r.id === c.registryItemId)
-                : null;
-              if (item && !item.isSample && !holdsMap.has(c.id)) {
-                addContributorHold(c, item);
-              }
-            }
-          }
-        }
-
-        const holds = Array.from(holdsMap.values());
-        if (!sessionInvite && holds.length === 0) {
-          return errorJson(401, 'This gift link is invalid or has expired.');
-        }
-
-        const hasPhysicalHold = holds.some(
-          (h) => h.itemType === 'PHYSICAL' && h.status !== 'CANCELLED' && h.status !== 'REFUNDED',
-        );
-        const canDiscloseShipping =
-          hasPhysicalHold ||
-          (Boolean(sessionInvite) && config.shippingDisclosureTier !== 'POST_CLAIM_ONLY');
-        const claimShipping =
-          canDiscloseShipping && config.shippingAddressLine1
-            ? {
-              recipientName:
-                config.shippingRecipientName ||
-                `${config.partner1Name} & ${config.partner2Name}`,
-              addressLine1: config.shippingAddressLine1,
-              addressLine2: config.shippingAddressLine2 ?? '',
-              city: config.shippingCity ?? '',
-              state: config.shippingState ?? '',
-              zip: config.shippingZip ?? '',
-              country: config.shippingCountry ?? 'United States',
-              phone: config.shippingPhone ?? '',
-              deliveryNotes: config.shippingDeliveryNotes ?? '',
-            }
-            : null;
-
-        return wrapMiddlewareJson({
-          holds,
-          maxPendingReservations: config.maxPendingReservations ?? 5,
-          coupleNames:
-            [config.partner1Name, config.partner2Name].filter(Boolean).join(' & ') ||
-            'Alex & Taylor',
-          shippingAddress: claimShipping,
-          selectedContributorId:
-            selectedContributorId ??
-            (holds[0] ? String(holds[0].contributorId) : null),
-          selectedAction,
-        });
+        return buildDemoHubResponse(token, extraTokens);
       }
 
       if (!token) {
@@ -350,7 +380,6 @@ export async function handleRegistryCheckoutAndSessionRoutes(
       });
     }
 
-    const body = await readJsonBody(request);
     const token = typeof body.token === 'string' ? body.token.trim() : '';
     const decoded = decodeDemoClaimToken(token);
     if (!decoded) {

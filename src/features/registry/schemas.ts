@@ -216,15 +216,22 @@ export const ContributorSchema = z.object({
     .optional(),
 });
 
-export const GuestClaimQuerySchema = z
+export const GuestClaimQuerySchema = z.object({
+  hub: z.enum(['1', 'true'], {
+    message: 'GET /api/registry/claim only supports cookie-authenticated hub reads (?hub=1).',
+  }),
+});
+
+export const GuestClaimPreviewSchema = z
   .object({
+    action: z.literal('preview'),
+    hub: z.boolean().optional(),
     token: z.string().trim().optional(),
-    hub: z.string().trim().optional(),
-    tokens: z.string().trim().optional(),
+    tokens: z.union([z.array(z.string().trim()), z.string().trim()]).optional(),
   })
   .superRefine((data, ctx) => {
-    const isHubMode = data.hub === '1' || data.hub === 'true';
-    if (!isHubMode && (!data.token || data.token.length === 0)) {
+    const hasToken = Boolean(data.token && data.token.length > 0);
+    if (!data.hub && !hasToken) {
       ctx.addIssue({
         code: 'custom',
         path: ['token'],

@@ -545,10 +545,10 @@ describe('Upgraded OpenAPI 3.0.3 AST Generator', () => {
     const claimTokenParam = claimGet.parameters?.find((p) => p.in === 'query' && p.name === 'token');
     const claimHubParam = claimGet.parameters?.find((p) => p.in === 'query' && p.name === 'hub');
     const claimTokensParam = claimGet.parameters?.find((p) => p.in === 'query' && p.name === 'tokens');
-    expect(claimTokenParam).toBeDefined();
-    expect(Boolean(claimTokenParam?.required)).toBe(false);
+    expect(claimTokenParam).toBeUndefined();
+    expect(claimTokensParam).toBeUndefined();
     expect(claimHubParam).toBeDefined();
-    expect(claimTokensParam).toBeDefined();
+    expect(claimHubParam?.required).toBe(true);
 
     const inviteRsvpsGet = openapi.paths['/api/admin/invitation-codes/rsvps']?.get as OpenApiOperation;
     const inviteIdParam = inviteRsvpsGet.parameters?.find(
