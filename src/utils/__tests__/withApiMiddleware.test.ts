@@ -393,10 +393,10 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       expect(statusResAfterLockout.status).toBe(200);
     });
 
-    test('allows 6+ valid checks on GET /api/registry/validate-code and enforces 5 failed-attempt lockout', async () => {
-      const handler = jest.fn().mockImplementation((req: NextRequest) => {
-        const code = req.nextUrl.searchParams.get('code');
-        if (code === 'VALID2026') {
+    test('allows 6+ valid checks on POST /api/registry/validate-code and enforces 5 failed-attempt lockout', async () => {
+      const handler = jest.fn().mockImplementation(async (req: NextRequest) => {
+        const body = (await req.json()) as { code?: string };
+        if (body.code === 'VALID2026') {
           return new Response(JSON.stringify({ valid: true, guestName: 'Valid Household' }), {
             status: 200,
             headers: { 'content-type': 'application/json' },
@@ -410,18 +410,30 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       const middleware = withApiMiddleware(handler);
 
       for (let i = 0; i < 6; i++) {
-        const validReq = new NextRequest('http://localhost/api/registry/validate-code?code=VALID2026');
+        const validReq = new NextRequest('http://localhost/api/registry/validate-code', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code: 'VALID2026' }),
+        });
         const validRes = await middleware(validReq, {});
         expect(validRes.status).toBe(200);
       }
 
       for (let i = 0; i < 5; i++) {
-        const req = new NextRequest(`http://localhost/api/registry/validate-code?code=CODE000${i}`);
+        const req = new NextRequest('http://localhost/api/registry/validate-code', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code: `CODE000${i}` }),
+        });
         const res = await middleware(req, {});
         expect(res.status).toBe(404);
       }
 
-      const req6 = new NextRequest('http://localhost/api/registry/validate-code?code=VALID2026');
+      const req6 = new NextRequest('http://localhost/api/registry/validate-code', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: 'VALID2026' }),
+      });
       const res6 = await middleware(req6, {});
       expect(res6.status).toBe(429);
     });

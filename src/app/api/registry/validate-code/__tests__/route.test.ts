@@ -2,7 +2,8 @@
 
 import crypto from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { GET, POST } from '../route';
+import * as validateCodeRouteModule from '../route';
+import { POST } from '../route';
 import { POST as guestLoginPost } from '@/app/api/guest/login/route';
 import { POST as adminLoginPost } from '@/app/api/admin/login/route';
 import { prisma } from '@/lib/prisma';
@@ -32,19 +33,39 @@ describe('/api/registry/validate-code', () => {
     resetRateLimitsForTesting();
   });
 
-  test('GET returns 400 when code query parameter is missing', async () => {
-    const req = new NextRequest('http://localhost/api/registry/validate-code');
-    const res = await GET(req);
+  test('does not export a GET handler so query-string secrets are rejected with 405', () => {
+    expect('GET' in validateCodeRouteModule).toBe(false);
+  });
+
+  test('POST returns 400 when code is missing', async () => {
+    const req = new NextRequest('http://localhost/api/registry/validate-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const res = await POST(req);
     expect(res.status).toBe(400);
   });
 
-  test('GET returns 404 when invitation code does not exist or is sample data', async () => {
+  test('POST returns 404 when invitation code does not exist, is sample data, or is address-collection', async () => {
     mockFindUnique.mockResolvedValueOnce(null);
-    const missingRes = await GET(new NextRequest('http://localhost/api/registry/validate-code?code=NOPE1234'));
+    const missingRes = await POST(
+      new NextRequest('http://localhost/api/registry/validate-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'NOPE1234' }),
+      })
+    );
     expect(missingRes.status).toBe(404);
 
     mockFindUnique.mockResolvedValueOnce({ id: 'sample-1', code: 'SAMPLE12', guestName: 'Sample Guest', isSample: true });
-    const sampleRes = await GET(new NextRequest('http://localhost/api/registry/validate-code?code=SAMPLE12'));
+    const sampleRes = await POST(
+      new NextRequest('http://localhost/api/registry/validate-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'SAMPLE12' }),
+      })
+    );
     expect(sampleRes.status).toBe(404);
     mockFindUnique.mockResolvedValueOnce({
       id: 'collect-1',
@@ -53,38 +74,19 @@ describe('/api/registry/validate-code', () => {
       isSample: false,
       partyTags: ['address-collection'],
     });
-    const collectRes = await GET(
-      new NextRequest('http://localhost/api/registry/validate-code?code=COLLECT1')
+    const collectRes = await POST(
+      new NextRequest('http://localhost/api/registry/validate-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'COLLECT1' }),
+      })
     );
     expect(collectRes.status).toBe(404);
     expect(collectRes.cookies.get(GUEST_INVITE_COOKIE)).toBeUndefined();
     expect(mockRecipientUpdateMany).not.toHaveBeenCalled();
   });
 
-  test('GET is strictly read-only: validates active code without issuing cookies or mutating BroadcastRecipient', async () => {
-    mockFindUnique.mockResolvedValueOnce({
-      id: 'inv-valid-1',
-      code: 'VALID123',
-      guestName: 'Alex & Sam',
-      email: 'alex.sam@example.com',
-      isSample: false,
-    });
-
-    const res = await GET(new NextRequest('http://localhost/api/registry/validate-code?code=valid123'));
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    expect(body.data).toEqual({
-      valid: true,
-      guestName: 'Alex & Sam',
-      code: 'VALID123',
-      email: 'alex.sam@example.com',
-    });
-    expect(res.cookies.get(GUEST_INVITE_COOKIE)).toBeUndefined();
-    expect(res.headers.get('set-cookie')).toBeNull();
-    expect(mockRecipientUpdateMany).not.toHaveBeenCalled();
-  });
-
-  test('POST issues guest_invite_session cookie and transitions SENT BroadcastRecipient rows to VIEWED on valid non-sample invitation code', async () => {
+  test('POST issues guest_invite_session cookie, no-store headers, and transitions SENT BroadcastRecipient rows to VIEWED on valid non-sample invitation code', async () => {
     mockFindUnique.mockResolvedValueOnce({
       id: 'inv-valid-1',
       code: 'VALID123',
@@ -100,6 +102,8 @@ describe('/api/registry/validate-code', () => {
       })
     );
     expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('vary')).toContain('Cookie');
     const body = await res.json();
     expect(body.data).toEqual({
       valid: true,
@@ -146,7 +150,7 @@ describe('/api/registry/validate-code', () => {
     expect(mockFindUnique).not.toHaveBeenCalled();
   });
 
-  test('enforces 5-attempt lockout per 15 minutes and returns 429 on 6th attempt across GET and POST', async () => {
+  test('enforces 5-attempt lockout per 15 minutes and returns 429 on 6th POST attempt', async () => {
     mockFindUnique.mockResolvedValue(null);
 
     for (let i = 1; i <= 5; i++) {
@@ -159,32 +163,22 @@ describe('/api/registry/validate-code', () => {
       expect(res.status).toBe(404);
     }
 
-    const req6 = new NextRequest('http://localhost/api/registry/validate-code?code=MARK0006');
-    const res6 = await GET(req6);
+    const req6 = new NextRequest('http://localhost/api/registry/validate-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: 'MARK0006' }),
+    });
+    const res6 = await POST(req6);
     expect(res6.status).toBe(429);
     const body = await res6.json();
     expect(body.success).toBe(false);
     expect(body.error).toMatch(/too many requests/i);
   });
 
-  test('returns 200 with shared_passcode guidance and no invite cookie when code matches GUEST_PASSCODE on GET and POST', async () => {
+  test('returns 200 with shared_passcode guidance, no-store headers, and no invite cookie when code matches GUEST_PASSCODE on POST', async () => {
     const prevPasscode = process.env.GUEST_PASSCODE;
     process.env.GUEST_PASSCODE = 'WEDDING2026';
     try {
-      mockFindUnique.mockResolvedValueOnce(null);
-      const getRes = await GET(
-        new NextRequest('http://localhost/api/registry/validate-code?code=wedding2026')
-      );
-      expect(getRes.status).toBe(200);
-      const getBody = await getRes.json();
-      expect(getBody.success).toBe(true);
-      expect(getBody.data).toMatchObject({
-        valid: false,
-        reason: 'shared_passcode',
-      });
-      expect(getBody.data.error).toMatch(/shared website passcode/i);
-      expect(getRes.cookies.get(GUEST_INVITE_COOKIE)?.value).toBeUndefined();
-
       mockFindUnique.mockResolvedValueOnce(null);
       const postRes = await POST(
         new NextRequest('http://localhost/api/registry/validate-code', {
@@ -194,6 +188,8 @@ describe('/api/registry/validate-code', () => {
         })
       );
       expect(postRes.status).toBe(200);
+      expect(postRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(postRes.headers.get('vary')).toContain('Cookie');
       const postBody = await postRes.json();
       expect(postBody.success).toBe(true);
       expect(postBody.data).toMatchObject({
@@ -296,11 +292,6 @@ describe('/api/registry/validate-code', () => {
         })
       );
       expect(oversizedGuestRes.status).toBe(400);
-
-      const oversizedCodeRes = await GET(
-        new NextRequest(`http://localhost/api/registry/validate-code?code=${'C'.repeat(257)}`)
-      );
-      expect(oversizedCodeRes.status).toBe(400);
 
       const oversizedPostCodeRes = await POST(
         new NextRequest('http://localhost/api/registry/validate-code', {

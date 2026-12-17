@@ -582,7 +582,12 @@ describe('Portal Documentation Generator & Development Section', () => {
           invitationCode: 'SMITH2026',
         });
         const sharedPasscodeRes = await sandbox.executeFetch(
-          '/api/registry/validate-code?code=WEDDING2026'
+          '/api/registry/validate-code',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: 'WEDDING2026' }),
+          }
         );
         expect(sharedPasscodeRes.status).toBe(200);
         expect(await sharedPasscodeRes.json()).toMatchObject({

@@ -646,7 +646,7 @@ Total API route handlers: **92** across **15** route groups.
 | `/api/registry/scrape/batch` | `src/app/api/registry/scrape/batch/route.ts` | `POST` | `Admin-only` |
 | `/api/registry/session` | `src/app/api/registry/session/route.ts` | `GET`, `DELETE` | `Guest / Admin` |
 | `/api/registry/stores` | `src/app/api/registry/stores/route.ts` | `GET`, `POST` | `Guest / Admin` (`GET`); `Admin-only` (`POST`) |
-| `/api/registry/validate-code` | `src/app/api/registry/validate-code/route.ts` | `GET`, `POST` | `Public` |
+| `/api/registry/validate-code` | `src/app/api/registry/validate-code/route.ts` | `POST` | `Public` |
 | `/api/registry/webhook/stripe` | `src/app/api/registry/webhook/stripe/route.ts` | `POST` | `stripeSignature (STRIPE_WEBHOOK_SECRET)` |
 
 #### RSVP Routes (`/api/rsvp` — 2 handlers)

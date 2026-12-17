@@ -96,12 +96,6 @@ function buildOpenApiRequestInit(
     (n) => n.type.toUpperCase() === 'PHOTO',
   );
 
-  if (resolvedPath === '/api/registry/validate-code' && method === 'GET') {
-    return {
-      url: `${base}?code=${encodeURIComponent(firstInvite?.code ?? 'DEMO2026')}`,
-      init: { method },
-    };
-  }
   if (resolvedPath === '/api/registry/claim' && method === 'GET') {
     return {
       url: `${base}?token=${encodeURIComponent(`demo-claim:confirm:${firstContrib?.id ?? 'c1'}`)}`,
@@ -594,7 +588,12 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(unpromotedLoginRes?.status).toBe(401);
 
     const unpromotedValidateRes = await router(
-      `http://localhost:3000/api/registry/validate-code?code=${encodeURIComponent(newCode)}`,
+      'http://localhost:3000/api/registry/validate-code',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: newCode }),
+      },
     );
     expect(unpromotedValidateRes?.status).toBe(404);
 
@@ -1360,7 +1359,12 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     });
 
     const passcodeValidateRes = await router(
-      'http://localhost:3000/api/registry/validate-code?code=WEDDING2026',
+      'http://localhost:3000/api/registry/validate-code',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: 'WEDDING2026' }),
+      },
     );
     expect(passcodeValidateRes?.status).toBe(200);
     expect((await passcodeValidateRes!.json()).data).toMatchObject({
@@ -1379,10 +1383,10 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
       );
     });
 
-    const previewRes = await router(
+    const getRejectRes = await router(
       `http://localhost:3000/api/registry/validate-code?code=${encodeURIComponent(targetInvite.code)}`,
     );
-    expect(previewRes?.status).toBe(200);
+    expect(getRejectRes?.status).toBe(404);
     expect(
       (await (await router('http://localhost:3000/api/guest/session'))!.json()).data,
     ).toMatchObject({

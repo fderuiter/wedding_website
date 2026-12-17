@@ -67,32 +67,6 @@ async function findActiveInvitationCode(
   return { kind: 'invite', invite };
 }
 
-export const GET = withApiMiddleware(async (request: NextRequest) => {
-  const { searchParams } = new URL(request.url);
-  const lookup = await findActiveInvitationCode(searchParams.get('code'));
-
-  if (lookup.kind === 'shared_passcode') {
-    return NextResponse.json({
-      valid: false,
-      reason: 'shared_passcode',
-      error: lookup.error,
-    });
-  }
-
-  const { invite } = lookup;
-  const resolvedEmail =
-    typeof invite.email === 'string' && invite.email.trim().length > 0
-      ? invite.email.trim()
-      : null;
-
-  return NextResponse.json({
-    valid: true,
-    guestName: invite.guestName,
-    code: invite.code,
-    email: resolvedEmail,
-  });
-});
-
 export const POST = withApiMiddleware(async (request: NextRequest) => {
   const { searchParams } = new URL(request.url);
   const bootstrapParam = searchParams.get('bootstrap');
@@ -107,11 +81,14 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
   const lookup = await findActiveInvitationCode(parsed.data.code);
   if (lookup.kind === 'shared_passcode') {
-    return NextResponse.json({
-      valid: false,
-      reason: 'shared_passcode',
-      error: lookup.error,
-    });
+    return NextResponse.json(
+      {
+        valid: false,
+        reason: 'shared_passcode',
+        error: lookup.error,
+      },
+      { headers: PRIVATE_SESSION_HEADERS }
+    );
   }
 
   const { invite } = lookup;
@@ -133,7 +110,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       email: resolvedEmail,
       ...(bootstrap ? { bootstrap } : {}),
     },
-    bootstrap ? { headers: PRIVATE_SESSION_HEADERS } : undefined
+    { headers: PRIVATE_SESSION_HEADERS }
   );
 
   setGuestInviteSessionCookie(response, token, request);
