@@ -13,6 +13,7 @@ const DEPLOY_PROVIDER_YML_PATH = path.join(WORKFLOWS_DIR, 'deploy-provider.yml')
 const DB_MIGRATE_YML_PATH = path.join(WORKFLOWS_DIR, 'db-migrate.yml');
 const ROLLBACK_YML_PATH = path.join(WORKFLOWS_DIR, 'rollback.yml');
 const CI_YML_PATH = path.join(WORKFLOWS_DIR, 'ci.yml');
+const README_MAINTENANCE_YML_PATH = path.join(WORKFLOWS_DIR, 'readme-maintenance.yml');
 const STORYBOOK_YML_PATH = path.join(WORKFLOWS_DIR, 'storybook.yml');
 const DEPLOYMENT_DOC_PATH = path.join(REPO_ROOT, 'DEPLOYMENT.md');
 const CLOUD_RUN_DOC_PATH = path.join(REPO_ROOT, 'docs', 'deployment', 'gcp-cloud-run.md');
@@ -66,6 +67,7 @@ describe('Release & Provider Deployment Workflow Digest Pinning and Provenance C
   const dbMigrateYml = fs.readFileSync(DB_MIGRATE_YML_PATH, 'utf8');
   const rollbackYml = fs.readFileSync(ROLLBACK_YML_PATH, 'utf8');
   const ciYml = fs.readFileSync(CI_YML_PATH, 'utf8');
+  const readmeMaintenanceYml = fs.readFileSync(README_MAINTENANCE_YML_PATH, 'utf8');
   const storybookYml = fs.readFileSync(STORYBOOK_YML_PATH, 'utf8');
 
   let tempDir: string;
@@ -520,7 +522,7 @@ process.exit(1);
       }
     }
 
-    // 4. ci.yml isolates main push concurrency by run_id without queue: max, storybook.yml isolates caller_holds_lock with queue: max, and deploy-docs locks github-pages
+    // 4. ci.yml and readme-maintenance.yml use event-lane ref-scoped concurrency without run_id/run_attempt or queue, storybook.yml isolates caller_holds_lock, and deploy-docs locks github-pages
     const ciDoc = parseDocument(ciYml, { version: '1.2', strict: true }).toJS() as {
       concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
       jobs?: Record<
@@ -533,17 +535,33 @@ process.exit(1);
         }
       >;
     };
+    const readmeMaintenanceDoc = parseDocument(readmeMaintenanceYml, {
+      version: '1.2',
+      strict: true,
+    }).toJS() as {
+      concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
+    };
     const storybookDoc = parseDocument(storybookYml, { version: '1.2', strict: true }).toJS() as WorkflowShape;
 
     expect(ciDoc.concurrency).toEqual({
       group:
-        "${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}",
-      'cancel-in-progress':
-        "${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
+        "${{ github.event_name == 'workflow_dispatch' && format('CI-dispatch-{0}', github.ref) || format('CI-{0}', github.event.pull_request.number || github.ref) }}",
+      'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     });
+    expect(ciDoc.concurrency?.group ?? '').not.toContain('github.run_id');
+    expect(ciDoc.concurrency?.group ?? '').not.toContain('github.run_attempt');
     expect(ciDoc.concurrency?.queue).toBeUndefined();
     expect(ciDoc.jobs?.['storybook-build']?.uses).toBe('./.github/workflows/storybook.yml');
     expect(ciDoc.jobs?.['storybook-build']?.with?.caller_holds_lock).toBe(true);
+
+    expect(readmeMaintenanceDoc.concurrency).toEqual({
+      group:
+        "${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref) }}",
+      'cancel-in-progress': true,
+    });
+    expect(readmeMaintenanceDoc.concurrency?.group ?? '').not.toContain('github.run_id');
+    expect(readmeMaintenanceDoc.concurrency?.group ?? '').not.toContain('github.run_attempt');
+    expect(readmeMaintenanceDoc.concurrency?.queue).toBeUndefined();
 
     expect(storybookDoc.on?.workflow_call?.inputs?.caller_holds_lock).toEqual(
       expect.objectContaining({ type: 'boolean', default: false })
@@ -555,6 +573,7 @@ process.exit(1);
     });
     for (const forbiddenCtx of ['needs.', 'steps.', 'secrets.', 'strategy.', 'matrix.']) {
       expect(ciDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
+      expect(readmeMaintenanceDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
       expect(storybookDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
     }
     expect(ciDoc.jobs?.['prepare-docs']?.if).toBe(

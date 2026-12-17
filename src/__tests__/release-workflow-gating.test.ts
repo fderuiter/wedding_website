@@ -167,12 +167,27 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     const ciConcurrency = extractTopLevelSection(ciWorkflow, 'concurrency');
     expect(ciConcurrency).toContain(
-      "group: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}"
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('CI-dispatch-{0}', github.ref) || format('CI-{0}', github.event.pull_request.number || github.ref) }}"
     );
     expect(ciConcurrency).toContain(
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
     );
+    expect(ciConcurrency).not.toContain('github.run_id');
+    expect(ciConcurrency).not.toContain('github.run_attempt');
     expect(ciConcurrency).not.toContain('queue:');
+
+    const readmeMaintenanceWorkflow = readWorkflow('readme-maintenance.yml');
+    const readmeMaintenanceConcurrency = extractTopLevelSection(
+      readmeMaintenanceWorkflow,
+      'concurrency'
+    );
+    expect(readmeMaintenanceConcurrency).toContain(
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref) }}"
+    );
+    expect(readmeMaintenanceConcurrency).toContain('cancel-in-progress: true');
+    expect(readmeMaintenanceConcurrency).not.toContain('github.run_id');
+    expect(readmeMaintenanceConcurrency).not.toContain('github.run_attempt');
+    expect(readmeMaintenanceConcurrency).not.toContain('queue:');
 
     const storybookWorkflow = readWorkflow('storybook.yml');
     const storybookOn = extractTopLevelSection(storybookWorkflow, 'on');
