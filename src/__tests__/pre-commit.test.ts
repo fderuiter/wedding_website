@@ -275,7 +275,7 @@ for (const file of process.argv.slice(2)) {
 
   function runHook(
     hookPath: string,
-    extraEnv: Record<string, string> = {},
+    extraEnv: Record<string, string | undefined> = {},
     options: { stdin?: string; args?: string[] } = {}
   ) {
     let input = options.stdin;
@@ -283,15 +283,23 @@ for (const file of process.argv.slice(2)) {
       const headSha = execSync('git rev-parse HEAD', { cwd: tempDir, encoding: 'utf-8' }).trim();
       input = `refs/heads/main ${headSha} refs/heads/main ${ZERO_SHA}\n`;
     }
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+    };
+    delete env.CI;
+    for (const [key, value] of Object.entries(extraEnv)) {
+      if (value === undefined) {
+        delete env[key];
+      } else {
+        env[key] = value;
+      }
+    }
     return spawnSync(process.execPath, [hookPath, ...(options.args ?? [])], {
       cwd: tempDir,
       encoding: 'utf-8',
       input,
-      env: {
-        ...process.env,
-        ...extraEnv,
-        PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
-      },
+      env,
     });
   }
 
