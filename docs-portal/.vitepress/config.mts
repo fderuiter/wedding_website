@@ -5,9 +5,9 @@ import { ARCHITECTURAL_DOCS } from '../../scripts/check-doc-links';
 
 const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
 
-const SITE_TITLE = 'Wedding Platform Docs';
+const SITE_TITLE = 'Wedding Platform — Self-Hosted Wedding Website & Custom Gift Registry';
 const SITE_DESCRIPTION =
-  'Architectural specifications, deployment topologies, security models, and API reference';
+  'Open-source, self-hosted wedding website and custom gift registry with 0% fees, multi-event RSVPs, interactive seating charts, and photo moderation built with Next.js and PostgreSQL.';
 const DEFAULT_SITE_ORIGIN = 'https://fderuiter.github.io';
 const REPO_URL = 'https://github.com/fderuiter/wedding_website';
 
@@ -129,16 +129,28 @@ export default withMermaid(
       }
     },
     themeConfig: {
+      siteTitle: 'Wedding Platform',
       nav: [
         { text: 'Live Demo', link: '/demo/', target: '_self' },
         { text: 'Storybook', link: '/storybook/', target: '_blank', rel: 'noopener noreferrer' },
-        { text: 'Architecture', link: '/architecture/architecture' },
-        { text: 'Deployment', link: '/deployment/deployment' },
-        { text: 'Development', link: '/development/developer-setup' },
-        { text: 'Features', link: '/features/feature-modules' },
-        { text: 'Security', link: '/security/security' },
-        { text: 'Guides', link: '/guides/upgrading' },
-        { text: 'API Explorer', link: '/api/' }
+        {
+          text: 'Docs',
+          items: [
+            { text: 'Architecture', link: '/architecture/architecture' },
+            { text: 'Deployment', link: '/deployment/deployment' },
+            { text: 'Development', link: '/development/developer-setup' },
+            { text: 'Features', link: '/features/feature-modules' },
+            { text: 'Security', link: '/security/security' },
+            { text: 'Guides', link: '/guides/upgrading' }
+          ]
+        },
+        { text: 'API Explorer', link: '/api/' },
+        {
+          text: 'Star on GitHub',
+          link: 'https://github.com/fderuiter/wedding_website',
+          target: '_blank',
+          rel: 'noopener noreferrer'
+        }
       ],
       sidebar: [
         {
