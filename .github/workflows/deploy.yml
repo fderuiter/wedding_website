@@ -126,8 +126,6 @@ on:
         required: false
       POSTGRES_URL_NON_POOLING:
         required: false
-      GCP_SA_KEY:
-        required: false
       GCP_PROJECT_ID:
         required: false
       DEPLOY_WEBHOOK_URL:
@@ -140,6 +138,10 @@ on:
       schema_compatibility_status:
         description: 'Schema compatibility check status'
         value: ${{ jobs.schema-compatibility.outputs.compatibility_status }}
+
+concurrency:
+  group: release-pipeline
+  cancel-in-progress: false
 
 jobs:
   ci-gate:
@@ -697,7 +699,6 @@ jobs:
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       POSTGRES_URL_NON_POOLING: ${{ secrets.POSTGRES_URL_NON_POOLING }}
-      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
       DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
@@ -749,7 +750,6 @@ jobs:
     secrets:
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       POSTGRES_URL_NON_POOLING: ${{ secrets.POSTGRES_URL_NON_POOLING }}
-      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
       DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}

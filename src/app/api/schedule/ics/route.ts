@@ -3,15 +3,14 @@ import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { subEventService } from '@/features/sub-events';
 import { getAppConfig } from '@/lib/config';
-import { isFeatureEnabled } from '@/lib/modules';
 import {
-  formatScheduleEventToCalendarEvent,
+  isCalendarExportEnabled,
   isScheduleEventAttending,
-  isValidScheduleEventWindow,
+  mapScheduleEventToCalendarEvent,
+  validateScheduleEventWindow,
   type CalendarEvent,
 } from '@/utils/calendar';
 import { createMultiEventIcsFile } from '@/utils/calendarIcs';
-import { joinEventLocations } from '@/utils/maps';
 import { ApiError } from '@/utils/ApiError';
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
@@ -21,10 +20,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const config = await getAppConfig();
-  if (
-    config?.showAddToCalendar === false ||
-    !isFeatureEnabled('addToCalendar', config?.modules)
-  ) {
+  if (!isCalendarExportEnabled(config)) {
     throw new ApiError(404, 'Calendar exports are disabled.');
   }
 
@@ -43,26 +39,10 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const calendarEvents: CalendarEvent[] = [];
 
   for (const event of scopedEvents) {
-    if (!isValidScheduleEventWindow(event.startTime, event.endTime)) {
+    if (!validateScheduleEventWindow(event.startTime, event.endTime).valid) {
       continue;
     }
-    const rawStartTime = event.startTime ? String(event.startTime).trim() : '';
-    const rawEndTime = event.endTime ? String(event.endTime).trim() : '';
-    const combinedLocation = joinEventLocations(event.locationName, event.location);
-    const calendarEvent = formatScheduleEventToCalendarEvent(
-      {
-        id: event.id,
-        title: event.title,
-        startTime: rawStartTime,
-        endTime: rawEndTime || undefined,
-        locationName: event.locationName || undefined,
-        location: event.location || combinedLocation || undefined,
-        attireRules: event.attireRules || undefined,
-        description: event.description || undefined,
-      },
-      undefined,
-      timezone
-    );
+    const calendarEvent = mapScheduleEventToCalendarEvent(event, timezone);
     if (calendarEvent) {
       calendarEvents.push(calendarEvent);
     }

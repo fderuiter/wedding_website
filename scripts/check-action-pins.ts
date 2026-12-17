@@ -30,6 +30,8 @@ const REMEDIATION_STEPS = [
   'Local workflow and composite action references (starting with ./) do not require commit SHAs, and composite actions in .github/actions/*/action.yml must also pin third-party actions to 40-character commit SHAs.',
   'Concurrency blocks must never declare the unsupported "queue" key (GitHub Actions only supports "group" and "cancel-in-progress").',
   'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false }.',
+  'deploy.yml must define a top-level non-canceling concurrency block (group + cancel-in-progress: false) to serialize overlapping release runs.',
+  'Workflows must authenticate to Google Cloud via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) and must never declare, forward, or consume GCP_SA_KEY or credentials_json.',
   'Every runs-on job must declare an integer "timeout-minutes" between 1 and 60 (reusable workflow caller jobs with uses: and no runs-on are exempt), and any step "timeout-minutes" must be an integer strictly less than its enclosing job "timeout-minutes".',
   'Step "run" scripts and "actions/github-script" "with.script" blocks must bind GitHub Actions expressions via "env:" (reading "process.env" in github-script) instead of interpolating "${{ ... }}" directly.',
   'Jobs triggered directly or via local workflow_call by untrusted events (pull_request, pull_request_target, workflow_run) must not execute actions/checkout, npm, or repository scripts while holding write permissions.',
@@ -192,6 +194,79 @@ function evaluateAstPolicies(
   const topConcurrencyNode: unknown = doc.contents.get('concurrency', true);
 
   checkConcurrencyPolicy(topConcurrencyNode, 'concurrency');
+
+  // Rule: deploy.yml must define a top-level non-canceling concurrency block
+  if (fileName === 'deploy.yml') {
+    if (!isMap(topConcurrencyNode)) {
+      addAstViolation(
+        doc.contents,
+        'concurrency',
+        'deploy.yml must define a top-level non-canceling "concurrency:" block with a non-empty "group" and "cancel-in-progress: false" to prevent overlapping release runs.'
+      );
+    } else {
+      const groupPair = findMapPair(topConcurrencyNode, 'group');
+      const groupVal = getScalarString(groupPair?.value)?.trim() ?? '';
+      if (!groupVal) {
+        addAstViolation(
+          groupPair?.key ?? topConcurrencyNode,
+          'concurrency.group',
+          'deploy.yml top-level "concurrency.group" must be a non-empty string.'
+        );
+      }
+      const cancelPair = findMapPair(topConcurrencyNode, 'cancel-in-progress');
+      const cancelVal: unknown = cancelPair?.value;
+      if (!(isScalar(cancelVal) && cancelVal.value === false)) {
+        addAstViolation(
+          cancelPair?.value ?? cancelPair?.key ?? topConcurrencyNode,
+          'concurrency.cancel-in-progress',
+          'deploy.yml top-level concurrency must set "cancel-in-progress: false" so overlapping runs queue without aborting active deployments.'
+        );
+      }
+    }
+  }
+
+  // Rule: Ban static Google Cloud service account keys (GCP_SA_KEY / credentials_json) across all workflows
+  const forbiddenGcpKeyPattern = /\b(GCP_SA_KEY|credentials_json)\b/;
+  const checkForbiddenGcpAuth = (node: unknown): void => {
+    if (isMap(node)) {
+      for (const pair of node.items) {
+        if (!isPair(pair)) {
+          continue;
+        }
+        const keyStr = getScalarString(pair.key)?.trim() ?? '';
+        if (keyStr === 'GCP_SA_KEY' || keyStr === 'credentials_json') {
+          addAstViolation(
+            pair.key,
+            keyStr,
+            `Static Google Cloud key "${keyStr}" is prohibited in workflows; authenticate via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) instead.`
+          );
+          continue;
+        }
+        checkForbiddenGcpAuth(pair.value);
+      }
+      return;
+    }
+    if (isSeq(node)) {
+      for (const item of node.items) {
+        checkForbiddenGcpAuth(item);
+      }
+      return;
+    }
+    if (isScalar(node)) {
+      const str = getScalarString(node);
+      if (str !== null) {
+        const match = str.match(forbiddenGcpKeyPattern);
+        if (match) {
+          addAstViolation(
+            node,
+            match[1],
+            `Static Google Cloud key reference "${match[1]}" is prohibited in workflows; authenticate via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) instead.`
+          );
+        }
+      }
+    }
+  };
+  checkForbiddenGcpAuth(doc.contents);
 
   // Rule: workflow_call.secrets must not declare unused secrets
   const jobsNode: unknown = doc.contents.get('jobs', true);

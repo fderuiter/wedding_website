@@ -863,7 +863,7 @@ describe('check-action-pins', () => {
         '    secrets:',
         '      DATABASE_URL:',
         '        required: true',
-        '      GCP_SA_KEY:',
+        '      GCP_PROJECT_ID:',
         '        required: false',
         'permissions:',
         '  contents: read',
@@ -880,7 +880,7 @@ describe('check-action-pins', () => {
         '    with:',
         '      environment: staging',
         '    secrets:',
-        '      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}',
+        '      GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}',
         '  min-bound:',
         '    runs-on: ubuntu-latest',
         '    timeout-minutes: 1',
@@ -1433,6 +1433,110 @@ describe('check-action-pins', () => {
     expect(
       messages.some((m) =>
         m.includes('Step 1 in job "bad-job" references the "secrets" context inside "if:"')
+      )
+    ).toBe(true);
+  });
+
+  it('enforces a top-level non-canceling concurrency block on deploy.yml', () => {
+    const deployPath = path.join(workflowsDir, 'deploy.yml');
+    const baseDeploy = [
+      'name: Release Pipeline',
+      'on:',
+      '  workflow_dispatch:',
+      'permissions:',
+      '  contents: read',
+    ];
+    const deployJobs = [
+      'jobs:',
+      '  gate:',
+      '    runs-on: ubuntu-latest',
+      '    timeout-minutes: 5',
+      '    steps:',
+      '      - run: echo "ok"',
+      '',
+    ];
+
+    // 1. Missing top-level concurrency fails
+    fs.writeFileSync(deployPath, [...baseDeploy, ...deployJobs].join('\n'));
+    const missingRes = checkActionPins(workflowsDir);
+    expect(
+      missingRes.violations.some(
+        (v) =>
+          v.actionRef === 'concurrency' &&
+          v.reason.includes('deploy.yml must define a top-level non-canceling "concurrency:" block')
+      )
+    ).toBe(true);
+
+    // 2. Canceling concurrency (cancel-in-progress: true) fails
+    fs.writeFileSync(
+      deployPath,
+      [
+        ...baseDeploy,
+        'concurrency:',
+        '  group: release-pipeline',
+        '  cancel-in-progress: true',
+        ...deployJobs,
+      ].join('\n')
+    );
+    const cancelingRes = checkActionPins(workflowsDir);
+    expect(
+      cancelingRes.violations.some(
+        (v) =>
+          v.actionRef === 'concurrency.cancel-in-progress' &&
+          v.reason.includes('cancel-in-progress: false')
+      )
+    ).toBe(true);
+
+    // 3. Non-canceling concurrency with shared group passes
+    fs.writeFileSync(
+      deployPath,
+      [
+        ...baseDeploy,
+        'concurrency:',
+        '  group: release-pipeline',
+        '  cancel-in-progress: false',
+        ...deployJobs,
+      ].join('\n')
+    );
+    expect(checkActionPins(workflowsDir).violations).toEqual([]);
+  });
+
+  it('rejects GCP_SA_KEY declarations, passthroughs, and credentials_json usage across workflows', () => {
+    fs.writeFileSync(
+      path.join(workflowsDir, 'static-gcp-key.yml'),
+      [
+        'name: Static GCP Key Workflow',
+        'on:',
+        '  workflow_call:',
+        '    secrets:',
+        '      GCP_SA_KEY:',
+        '        required: false',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  deploy:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - name: Auth with static key',
+        '        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0',
+        '        with:',
+        '          credentials_json: ${{ secrets.GCP_SA_KEY }}',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+    expect(
+      violations.some(
+        (v) => v.actionRef === 'GCP_SA_KEY' && v.reason.includes('Static Google Cloud key "GCP_SA_KEY"')
+      )
+    ).toBe(true);
+    expect(
+      violations.some(
+        (v) =>
+          v.actionRef === 'credentials_json' &&
+          v.reason.includes('Static Google Cloud key "credentials_json"')
       )
     ).toBe(true);
   });

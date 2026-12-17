@@ -296,11 +296,13 @@ export interface SetupWizardSavedConfig extends Partial<SetupWizardPersistedStat
 
 interface SetupWizardProps {
   initialSavedConfig?: SetupWizardSavedConfig;
+  bootstrapMode?: boolean;
   onDemoComplete?: () => void;
 }
 
 function SetupWizardContent({
   initialSavedConfig,
+  bootstrapMode: initialBootstrapMode = false,
   onDemoComplete,
   hasAppShell = false,
 }: SetupWizardProps & { hasAppShell?: boolean }) {
@@ -422,9 +424,13 @@ function SetupWizardContent({
   const setSampleArchetype = (archetype: ArchetypeId) => updateDraft({ sampleArchetype: archetype });
   const setSelectedModules = (modules: string[]) => updateDraft({ selectedModules: modules });
 
-  // Login
+  // Login / Bootstrap
   const [password, setPassword] = useState(() => (isDemoMode ? 'demo-admin-2026' : ''));
+  const [bootstrapMode, setBootstrapMode] = useState(initialBootstrapMode);
+  const [setupToken, setSetupToken] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const setupTokenInputRef = useRef<HTMLInputElement>(null);
   const seededDemoDefaultsRef = useRef(false);
 
   useEffect(() => {
@@ -651,21 +657,47 @@ function SetupWizardContent({
       loginSuccess();
       return;
     }
+    if (bootstrapMode) {
+      if (!setupToken.trim()) {
+        setError('Please enter your ADMIN_SETUP_TOKEN.');
+        setupTokenInputRef.current?.focus();
+        return;
+      }
+      if (password.length < 8) {
+        setError('Admin password must be at least 8 characters.');
+        passwordInputRef.current?.focus();
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        passwordInputRef.current?.focus();
+        return;
+      }
+    }
     startSubmit();
     try {
       const res = await fetch(withBasePath('/api/admin/setup'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify(
+          bootstrapMode
+            ? { setupToken: setupToken.trim(), newPassword: password }
+            : { password }
+        ),
       });
       if (res.ok) {
+        setBootstrapMode(false);
         syncAdminLoginState();
         loginSuccess();
       } else {
         const data = await res.json().catch(() => ({}));
-        setError(data.error || 'Invalid admin password.');
-        passwordInputRef.current?.focus();
-        passwordInputRef.current?.select();
+        setError(data.error || (bootstrapMode ? 'Invalid setup token.' : 'Invalid admin password.'));
+        if (bootstrapMode) {
+          setupTokenInputRef.current?.focus();
+        } else {
+          passwordInputRef.current?.focus();
+          passwordInputRef.current?.select();
+        }
       }
     } catch (err: unknown) {
       setError(getSetupErrorMessage(err, 'Failed to log in.'));
@@ -1209,26 +1241,62 @@ function SetupWizardContent({
               <p className="mb-4 text-gray-700 dark:text-gray-200">
                 <strong>Interactive Showcase Mode:</strong> Step through all 5 onboarding stages locally without server calls. A sample password is pre-filled—click Continue to begin.
               </p>
+            ) : bootstrapMode ? (
+              <p className="mb-4 text-gray-700 dark:text-gray-200">
+                Enter your generated <code>ADMIN_SETUP_TOKEN</code> and choose an admin password to initialize your site.
+              </p>
             ) : (
               <p className="mb-4 text-gray-700 dark:text-gray-200">Please enter the admin password configured in your environment to begin setup.</p>
             )}
             <form onSubmit={handleLogin} className="space-y-4">
+              {bootstrapMode && (
+                <FormGroup state={error && step === 1 ? 'error' : 'default'}>
+                  <Label htmlFor="adminSetupToken" className="sr-only">Admin Setup Token</Label>
+                  <Input
+                    ref={setupTokenInputRef}
+                    id="adminSetupToken"
+                    type="password"
+                    autoComplete="one-time-code"
+                    placeholder="Admin Setup Token (ADMIN_SETUP_TOKEN)"
+                    value={setupToken}
+                    onChange={(e) => setSetupToken(e.target.value)}
+                    required
+                  />
+                </FormGroup>
+              )}
               <FormGroup state={error && step === 1 ? 'error' : 'default'}>
-                <Label htmlFor="adminPassword" className="sr-only">Admin Password</Label>
+                <Label htmlFor="adminPassword" className="sr-only">
+                  {bootstrapMode ? 'Choose Admin Password' : 'Admin Password'}
+                </Label>
                 <Input
                   ref={passwordInputRef}
                   id="adminPassword"
                   type="password"
-                  autoComplete="current-password"
-                  placeholder="Admin Password"
+                  autoComplete={bootstrapMode ? 'new-password' : 'current-password'}
+                  placeholder={bootstrapMode ? 'Choose Admin Password (8+ characters)' : 'Admin Password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   required
                 />
-                {error && step === 1 && <FormMessage>{error}</FormMessage>}
+                {!bootstrapMode && error && step === 1 && <FormMessage>{error}</FormMessage>}
               </FormGroup>
+              {bootstrapMode && (
+                <FormGroup state={error && step === 1 ? 'error' : 'default'}>
+                  <Label htmlFor="confirmAdminPassword" className="sr-only">Confirm Admin Password</Label>
+                  <Input
+                    id="confirmAdminPassword"
+                    type="password"
+                    autoComplete="new-password"
+                    placeholder="Confirm Admin Password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    required
+                  />
+                  {error && step === 1 && <FormMessage>{error}</FormMessage>}
+                </FormGroup>
+              )}
               <Button type="submit" disabled={loading} variant="primary" className="w-full py-3">
-                {loading ? 'Authenticating...' : 'Continue'}
+                {loading ? 'Authenticating...' : bootstrapMode ? 'Create Admin Password & Continue' : 'Continue'}
               </Button>
             </form>
           </Card>
@@ -2143,6 +2211,7 @@ function SetupWizardContent({
 
 export default function SetupWizard({
   initialSavedConfig,
+  bootstrapMode = false,
   onDemoComplete,
 }: SetupWizardProps = {}) {
   ensureStaticDemoRuntime();
@@ -2158,6 +2227,7 @@ export default function SetupWizard({
   const content = (
     <SetupWizardContent
       initialSavedConfig={resolvedSavedConfig}
+      bootstrapMode={bootstrapMode}
       onDemoComplete={onDemoComplete}
       hasAppShell={hasAppShell}
     />

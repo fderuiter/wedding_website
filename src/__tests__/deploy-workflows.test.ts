@@ -437,8 +437,11 @@ process.exit(1);
     const deployProviderDoc = parseDocument(deployProviderYml, { version: '1.2', strict: true }).toJS() as WorkflowShape;
     const rollbackDoc = parseDocument(rollbackYml, { version: '1.2', strict: true }).toJS() as WorkflowShape;
 
-    // 1. deploy.yml removes root concurrency, bans secrets: inherit, and delegates staging/production to deploy-stage.yml
-    expect(deployDoc.concurrency).toBeUndefined();
+    // 1. deploy.yml sets top-level non-canceling concurrency, bans secrets: inherit, and delegates staging/production to deploy-stage.yml
+    expect(deployDoc.concurrency).toEqual({
+      group: 'release-pipeline',
+      'cancel-in-progress': false,
+    });
     for (const jobId of ['ci-gate', 'schema-compatibility', 'publish-artifact', 'staging', 'production']) {
       expect(deployDoc.jobs?.[jobId]?.concurrency).toBeUndefined();
       expect(deployDoc.jobs?.[jobId]?.secrets).not.toBe('inherit');
@@ -450,7 +453,6 @@ process.exit(1);
     const expectedStageSecrets = {
       DATABASE_URL: '${{ secrets.DATABASE_URL }}',
       POSTGRES_URL_NON_POOLING: '${{ secrets.POSTGRES_URL_NON_POOLING }}',
-      GCP_SA_KEY: '${{ secrets.GCP_SA_KEY }}',
       GCP_PROJECT_ID: '${{ secrets.GCP_PROJECT_ID }}',
       DEPLOY_WEBHOOK_URL: '${{ secrets.DEPLOY_WEBHOOK_URL }}',
       DEPLOY_WEBHOOK_SECRET: '${{ secrets.DEPLOY_WEBHOOK_SECRET }}',
@@ -483,7 +485,6 @@ process.exit(1);
       POSTGRES_URL_NON_POOLING: '${{ secrets.POSTGRES_URL_NON_POOLING }}',
     });
     const expectedProviderSecrets = {
-      GCP_SA_KEY: '${{ secrets.GCP_SA_KEY }}',
       GCP_PROJECT_ID: '${{ secrets.GCP_PROJECT_ID }}',
       DEPLOY_WEBHOOK_URL: '${{ secrets.DEPLOY_WEBHOOK_URL }}',
       DEPLOY_WEBHOOK_SECRET: '${{ secrets.DEPLOY_WEBHOOK_SECRET }}',
@@ -494,6 +495,7 @@ process.exit(1);
     expect(rollbackDoc.jobs?.redeploy?.secrets).toEqual(expectedProviderSecrets);
     expect(deployProviderDoc.on?.workflow_call?.secrets).not.toHaveProperty('DATABASE_URL');
     expect(deployProviderDoc.on?.workflow_call?.secrets).not.toHaveProperty('POSTGRES_URL_NON_POOLING');
+    expect(deployProviderDoc.on?.workflow_call?.secrets).not.toHaveProperty('GCP_SA_KEY');
 
     // 3. db-migrate.yml and deploy-provider.yml expose caller_holds_lock and queue: max without forbidden contexts
     for (const [label, doc, callerPrefix] of [
@@ -1298,7 +1300,6 @@ process.exit(1);
       VAR_SERVICE_URL: 'https://staging.wedding.example.com',
       CLOUDRUN_URL: 'https://wedding-website-xyz.a.run.app',
       SECRET_SERVICE_URL: '',
-      GCP_SA_KEY: '{"project_id":"demo"}',
       DEPLOY_WEBHOOK_URL: '',
       INPUT_DRY_RUN: 'false',
     });
@@ -1327,7 +1328,6 @@ process.exit(1);
       VAR_SERVICE_URL: '',
       CLOUDRUN_URL: 'https://wedding-website-xyz.a.run.app',
       SECRET_SERVICE_URL: 'https://legacy-secret.example.com',
-      GCP_SA_KEY: '{"project_id":"demo"}',
       DEPLOY_WEBHOOK_URL: '',
       INPUT_DRY_RUN: 'false',
     });
@@ -1343,7 +1343,6 @@ process.exit(1);
       VAR_SERVICE_URL: '',
       CLOUDRUN_URL: '',
       SECRET_SERVICE_URL: 'https://legacy-secret.example.com',
-      GCP_SA_KEY: '',
       DEPLOY_WEBHOOK_URL: 'https://webhook.example.com/deploy',
       INPUT_DRY_RUN: 'false',
     });
@@ -1359,7 +1358,6 @@ process.exit(1);
       VAR_SERVICE_URL: '',
       CLOUDRUN_URL: '',
       SECRET_SERVICE_URL: 'https://legacy-secret.example.com',
-      GCP_SA_KEY: '',
       DEPLOY_WEBHOOK_URL: '',
       INPUT_DRY_RUN: 'true',
     });
@@ -1375,7 +1373,6 @@ process.exit(1);
       VAR_SERVICE_URL: '',
       CLOUDRUN_URL: '',
       SECRET_SERVICE_URL: '',
-      GCP_SA_KEY: '',
       DEPLOY_WEBHOOK_URL: 'https://webhook.example.com/deploy',
       INPUT_DRY_RUN: 'false',
     });
@@ -1390,7 +1387,6 @@ process.exit(1);
       VAR_SERVICE_URL: '',
       CLOUDRUN_URL: '',
       SECRET_SERVICE_URL: '',
-      GCP_SA_KEY: '',
       DEPLOY_WEBHOOK_URL: '',
       INPUT_DRY_RUN: 'true',
     });
@@ -1896,7 +1892,7 @@ process.exit(0);
     }
   });
 
-  it('fails closed on missing provider credentials in live runs, resolves Cloud Run targets per environment, and selects OIDC ahead of GCP_SA_KEY', () => {
+  it('fails closed on missing or partial OIDC provider credentials in live runs, resolves Cloud Run targets per environment, and enforces OIDC-only GCP authentication', () => {
     const verifyCredsScript = extractStepRunScript(deployProviderYml, 'Verify Selected Provider Credentials');
 
     const parseOutputs = () => {
@@ -1910,31 +1906,45 @@ process.exit(0);
       return map;
     };
 
-    // 1. google-cloud-run with neither OIDC nor GCP_SA_KEY fails closed
+    // 1. google-cloud-run with neither OIDC variable configured fails closed
     fs.writeFileSync(outputFile, '');
     const missingGcpRes = runBashStep(verifyCredsScript, {
       PROVIDER: 'google-cloud-run',
       TARGET_ENV: 'staging',
       GCP_WORKLOAD_IDENTITY_PROVIDER: '',
       GCP_SERVICE_ACCOUNT: '',
-      GCP_SA_KEY: '',
     });
     expect(missingGcpRes.status).not.toBe(0);
     expect(missingGcpRes.stdout + missingGcpRes.stderr).toContain('Missing Google Cloud credentials');
+    expect(missingGcpRes.stdout + missingGcpRes.stderr).toContain("environment 'staging'");
 
-    // 2. Partial WIF without GCP_SA_KEY fallback fails closed
-    const partialWifRes = runBashStep(verifyCredsScript, {
+    // 2. Partial WIF (missing GCP_SERVICE_ACCOUNT or missing GCP_WORKLOAD_IDENTITY_PROVIDER) fails closed and names missing variable and environment
+    const missingSaRes = runBashStep(verifyCredsScript, {
       PROVIDER: 'google-cloud-run',
       TARGET_ENV: 'staging',
       GCP_WORKLOAD_IDENTITY_PROVIDER:
         'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
       GCP_SERVICE_ACCOUNT: '',
-      GCP_SA_KEY: '',
     });
-    expect(partialWifRes.status).not.toBe(0);
-    expect(partialWifRes.stdout + partialWifRes.stderr).toContain(
+    expect(missingSaRes.status).not.toBe(0);
+    expect(missingSaRes.stdout + missingSaRes.stderr).toContain(
       'Incomplete Google Cloud Workload Identity Federation configuration'
     );
+    expect(missingSaRes.stdout + missingSaRes.stderr).toContain('vars.GCP_SERVICE_ACCOUNT');
+    expect(missingSaRes.stdout + missingSaRes.stderr).toContain("environment 'staging'");
+
+    const missingWipRes = runBashStep(verifyCredsScript, {
+      PROVIDER: 'google-cloud-run',
+      TARGET_ENV: 'production',
+      GCP_WORKLOAD_IDENTITY_PROVIDER: '',
+      GCP_SERVICE_ACCOUNT: 'runner@wedding-prod-proj.iam.gserviceaccount.com',
+    });
+    expect(missingWipRes.status).not.toBe(0);
+    expect(missingWipRes.stdout + missingWipRes.stderr).toContain(
+      'Incomplete Google Cloud Workload Identity Federation configuration'
+    );
+    expect(missingWipRes.stdout + missingWipRes.stderr).toContain('vars.GCP_WORKLOAD_IDENTITY_PROVIDER');
+    expect(missingWipRes.stdout + missingWipRes.stderr).toContain("environment 'production'");
 
     // 3. OIDC Workload Identity on staging resolves wedding-website-staging default service & project ID from SA email
     fs.writeFileSync(outputFile, '');
@@ -1948,7 +1958,6 @@ process.exit(0);
       GCP_WORKLOAD_IDENTITY_PROVIDER:
         'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
       GCP_SERVICE_ACCOUNT: 'runner@wedding-staging-proj.iam.gserviceaccount.com',
-      GCP_SA_KEY: '',
       GCP_PROJECT_ID: '',
     });
     expect(oidcStagingRes.status).toBe(0);
@@ -1959,26 +1968,26 @@ process.exit(0);
       gcp_project_id: 'wedding-staging-proj',
     });
 
-    // 4. GCP_SA_KEY fallback on production resolves wedding-website default and honors vars/inputs overrides
+    // 4. OIDC Workload Identity on production resolves wedding-website default and honors vars/inputs overrides
     fs.writeFileSync(outputFile, '');
-    const keyProdRes = runBashStep(verifyCredsScript, {
+    const oidcProdRes = runBashStep(verifyCredsScript, {
       PROVIDER: 'google-cloud-run',
       TARGET_ENV: 'production',
       INPUT_CLOUD_RUN_SERVICE: '',
       CLOUD_RUN_SERVICE: '',
       INPUT_CLOUD_RUN_REGION: '',
       CLOUD_RUN_REGION: 'us-east1',
-      GCP_WORKLOAD_IDENTITY_PROVIDER: '',
-      GCP_SERVICE_ACCOUNT: '',
-      GCP_SA_KEY: '{"project_id":"legacy-prod-proj"}',
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
+      GCP_SERVICE_ACCOUNT: 'runner@prod-oidc-proj.iam.gserviceaccount.com',
       GCP_PROJECT_ID: '',
     });
-    expect(keyProdRes.status).toBe(0);
+    expect(oidcProdRes.status).toBe(0);
     expect(parseOutputs()).toEqual({
-      gcp_auth_mode: 'key',
+      gcp_auth_mode: 'oidc',
       cloud_run_service: 'wedding-website',
       cloud_run_region: 'us-east1',
-      gcp_project_id: 'legacy-prod-proj',
+      gcp_project_id: 'prod-oidc-proj',
     });
 
     fs.writeFileSync(outputFile, '');
@@ -1989,14 +1998,14 @@ process.exit(0);
       CLOUD_RUN_SERVICE: 'custom-var-svc',
       INPUT_CLOUD_RUN_REGION: 'europe-west4',
       CLOUD_RUN_REGION: 'us-west1',
-      GCP_WORKLOAD_IDENTITY_PROVIDER: '',
-      GCP_SERVICE_ACCOUNT: '',
-      GCP_SA_KEY: '{"project_id":"override-proj"}',
+      GCP_WORKLOAD_IDENTITY_PROVIDER:
+        'projects/123456789/locations/global/workloadIdentityPools/github/providers/oidc',
+      GCP_SERVICE_ACCOUNT: 'runner@override-proj.iam.gserviceaccount.com',
       GCP_PROJECT_ID: 'explicit-proj',
     });
     expect(inputOverrideRes.status).toBe(0);
     expect(parseOutputs()).toEqual({
-      gcp_auth_mode: 'key',
+      gcp_auth_mode: 'oidc',
       cloud_run_service: 'custom-input-svc',
       cloud_run_region: 'europe-west4',
       gcp_project_id: 'explicit-proj',
@@ -2085,7 +2094,7 @@ dns.promises.lookup = async (hostname, options) => {
       fs.rmSync(dnsMockDir, { recursive: true, force: true });
     }
 
-    // 6. Verify YAML step conditions select OIDC primary auth and GCP_SA_KEY fallback mutually exclusively
+    // 6. Verify YAML step conditions enforce OIDC-only auth with no static service account key step
     const deployProviderDoc = parseDocument(deployProviderYml, { version: '1.2', strict: true }).toJS() as {
       jobs?: {
         deploy?: {
@@ -2106,11 +2115,12 @@ dns.promises.lookup = async (hostname, options) => {
     expect(oidcStep?.if).toContain('vars.GCP_WORKLOAD_IDENTITY_PROVIDER !=');
     expect(oidcStep?.if).toContain('vars.GCP_SERVICE_ACCOUNT !=');
     expect(oidcStep?.with?.workload_identity_provider).toBe('${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}');
-    expect(keyStep?.if).toContain("vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == ''");
-    expect(keyStep?.if).toContain("steps.verify-credentials.outputs.gcp_auth_mode == 'key'");
-    expect(keyStep?.if).not.toContain('secrets.');
+    expect(oidcStep?.with?.service_account).toBe('${{ vars.GCP_SERVICE_ACCOUNT }}');
+    expect(keyStep).toBeUndefined();
+    expect(deployProviderYml).not.toContain('GCP_SA_KEY');
+    expect(deployProviderYml).not.toContain('credentials_json');
     expect(cloudrunStep?.if).toContain("steps.verify-credentials.outputs.gcp_auth_mode == 'oidc'");
-    expect(cloudrunStep?.if).toContain("steps.verify-credentials.outputs.gcp_auth_mode == 'key'");
+    expect(cloudrunStep?.if).not.toContain("gcp_auth_mode == 'key'");
     expect(cloudrunStep?.if).not.toContain('secrets.');
     expect(dryRunStep).toBeDefined();
     expect(dryRunStep?.if).toContain('always()');
@@ -3841,7 +3851,6 @@ exit 0
     for (const stepId of [
       'verify-credentials',
       'gcp-auth-oidc',
-      'gcp-auth-key',
       'capture-previous',
       'cloudrun',
       'webhook',
@@ -3858,7 +3867,6 @@ exit 0
     for (const stepId of [
       'verify-credentials',
       'gcp-auth-oidc',
-      'gcp-auth-key',
       'capture-previous',
       'cloudrun',
       'webhook',

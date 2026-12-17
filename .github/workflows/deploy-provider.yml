@@ -127,8 +127,6 @@ on:
         default: false
         type: boolean
     secrets:
-      GCP_SA_KEY:
-        required: false
       GCP_PROJECT_ID:
         required: false
       DEPLOY_WEBHOOK_URL:
@@ -993,7 +991,6 @@ jobs:
           CLOUD_RUN_REGION: ${{ vars.CLOUD_RUN_REGION }}
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
-          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
           DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
@@ -1007,19 +1004,16 @@ jobs:
           fi
 
           if [ "$EFFECTIVE_PROVIDER" = "google-cloud-run" ]; then
-            HAS_WIF="false"
-            if [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] && [ -n "${GCP_SERVICE_ACCOUNT:-}" ]; then
-              HAS_WIF="true"
-            elif [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] || [ -n "${GCP_SERVICE_ACCOUNT:-}" ]; then
-              if [ -z "${GCP_SA_KEY:-}" ]; then
-                echo "::error::Incomplete Google Cloud Workload Identity Federation configuration for environment '${EFFECTIVE_ENV}': both vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT must be configured (or provide secrets.GCP_SA_KEY fallback)."
-                exit 1
-              fi
-              echo "::warning::Incomplete Workload Identity Federation configuration detected; falling back to secrets.GCP_SA_KEY."
+            if [ -z "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] && [ -z "${GCP_SERVICE_ACCOUNT:-}" ]; then
+              echo "::error::Missing Google Cloud credentials for provider '${EFFECTIVE_PROVIDER}' in environment '${EFFECTIVE_ENV}'. Configure both vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT for OIDC Workload Identity Federation."
+              exit 1
             fi
-
-            if [ "$HAS_WIF" != "true" ] && [ -z "${GCP_SA_KEY:-}" ]; then
-              echo "::error::Missing Google Cloud credentials for provider '${EFFECTIVE_PROVIDER}' in environment '${EFFECTIVE_ENV}'. Configure vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT for OIDC Workload Identity Federation, or secrets.GCP_SA_KEY as fallback."
+            if [ -z "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ]; then
+              echo "::error::Incomplete Google Cloud Workload Identity Federation configuration for environment '${EFFECTIVE_ENV}': missing vars.GCP_WORKLOAD_IDENTITY_PROVIDER. Both vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT must be configured."
+              exit 1
+            fi
+            if [ -z "${GCP_SERVICE_ACCOUNT:-}" ]; then
+              echo "::error::Incomplete Google Cloud Workload Identity Federation configuration for environment '${EFFECTIVE_ENV}': missing vars.GCP_SERVICE_ACCOUNT. Both vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT must be configured."
               exit 1
             fi
 
@@ -1045,15 +1039,8 @@ jobs:
             if [ -z "$RESOLVED_PROJECT" ] && [[ "${GCP_SERVICE_ACCOUNT:-}" =~ @([^.@]+)\.iam\.gserviceaccount\.com$ ]]; then
               RESOLVED_PROJECT="${BASH_REMATCH[1]}"
             fi
-            if [ -z "$RESOLVED_PROJECT" ] && [ -n "${GCP_SA_KEY:-}" ]; then
-              RESOLVED_PROJECT=$(printf '%s' "$GCP_SA_KEY" | jq -r '.project_id // empty' 2>/dev/null || true)
-            fi
 
-            if [ "$HAS_WIF" = "true" ]; then
-              echo "gcp_auth_mode=oidc" >> "$GITHUB_OUTPUT"
-            else
-              echo "gcp_auth_mode=key" >> "$GITHUB_OUTPUT"
-            fi
+            echo "gcp_auth_mode=oidc" >> "$GITHUB_OUTPUT"
             echo "cloud_run_service=${RESOLVED_SERVICE}" >> "$GITHUB_OUTPUT"
             echo "cloud_run_region=${RESOLVED_REGION}" >> "$GITHUB_OUTPUT"
             echo "gcp_project_id=${RESOLVED_PROJECT}" >> "$GITHUB_OUTPUT"
@@ -1199,26 +1186,11 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
 
-      - name: Authenticate to Google Cloud via Service Account Key
-        id: gcp-auth-key
-        if: >-
-          always() &&
-          (!cancelled() || needs.preflight.outputs.is_rollback_call == 'true') &&
-          steps.verify-credentials.outcome == 'success' &&
-          (!inputs.dry_run) &&
-          (inputs.provider == 'google-cloud-run' || inputs.provider == '') &&
-          (vars.GCP_WORKLOAD_IDENTITY_PROVIDER == '' || vars.GCP_SERVICE_ACCOUNT == '') &&
-          steps.verify-credentials.outputs.gcp_auth_mode == 'key'
-        timeout-minutes: 2
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
       - name: Record Target Environment (staging)
         if: >-
           always() &&
           (!cancelled() || needs.preflight.outputs.is_rollback_call == 'true') &&
-          (inputs.dry_run || (steps.verify-credentials.outcome == 'success' && steps.gcp-auth-oidc.outcome != 'failure' && steps.gcp-auth-key.outcome != 'failure')) &&
+          (inputs.dry_run || (steps.verify-credentials.outcome == 'success' && steps.gcp-auth-oidc.outcome != 'failure')) &&
           inputs.environment == 'staging'
         run: |
           echo "Target deployment environment: staging"
@@ -1227,7 +1199,7 @@ jobs:
         if: >-
           always() &&
           (!cancelled() || needs.preflight.outputs.is_rollback_call == 'true') &&
-          (inputs.dry_run || (steps.verify-credentials.outcome == 'success' && steps.gcp-auth-oidc.outcome != 'failure' && steps.gcp-auth-key.outcome != 'failure')) &&
+          (inputs.dry_run || (steps.verify-credentials.outcome == 'success' && steps.gcp-auth-oidc.outcome != 'failure')) &&
           (inputs.environment == 'production' || inputs.environment == '')
         run: |
           echo "Target deployment environment: production"
@@ -1237,7 +1209,7 @@ jobs:
         if: >-
           always() &&
           (!cancelled() || needs.preflight.outputs.is_rollback_call == 'true') &&
-          (inputs.dry_run || (steps.verify-credentials.outcome == 'success' && steps.gcp-auth-oidc.outcome != 'failure' && steps.gcp-auth-key.outcome != 'failure'))
+          (inputs.dry_run || (steps.verify-credentials.outcome == 'success' && steps.gcp-auth-oidc.outcome != 'failure'))
         timeout-minutes: 3
         env:
           PROVIDER: ${{ inputs.provider || 'google-cloud-run' }}
@@ -1256,9 +1228,8 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           GCP_SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
-          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
           GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
-          AUTH_PROJECT_ID: ${{ steps.gcp-auth-oidc.outputs.project_id || steps.gcp-auth-key.outputs.project_id }}
+          AUTH_PROJECT_ID: ${{ steps.gcp-auth-oidc.outputs.project_id }}
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_ACTOR_LOGIN: ${{ github.actor }}
@@ -1409,7 +1380,7 @@ jobs:
           RESOLVED_REGION="${INPUT_CLOUD_RUN_REGION:-${CLOUD_RUN_REGION:-us-central1}}"
 
           HAS_GCP_AUTH="false"
-          if [ -n "${GCP_SA_KEY:-}" ] || { [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] && [ -n "${GCP_SERVICE_ACCOUNT:-}" ]; }; then
+          if [ -n "${GCP_WORKLOAD_IDENTITY_PROVIDER:-}" ] && [ -n "${GCP_SERVICE_ACCOUNT:-}" ]; then
             HAS_GCP_AUTH="true"
           fi
 
@@ -1418,9 +1389,6 @@ jobs:
             RESOLVED_PROJECT_ID="${GCP_PROJECT_ID:-${AUTH_PROJECT_ID:-}}"
             if [ -z "$RESOLVED_PROJECT_ID" ] && [[ "${GCP_SERVICE_ACCOUNT:-}" =~ @([^.@]+)\.iam\.gserviceaccount\.com$ ]]; then
               RESOLVED_PROJECT_ID="${BASH_REMATCH[1]}"
-            fi
-            if [ -z "$RESOLVED_PROJECT_ID" ] && [ -n "${GCP_SA_KEY:-}" ]; then
-              RESOLVED_PROJECT_ID=$(printf '%s' "$GCP_SA_KEY" | jq -r '.project_id // empty' 2>/dev/null || true)
             fi
             if [ -n "$RESOLVED_PROJECT_ID" ]; then
               PROJECT_ARGS=(--project="$RESOLVED_PROJECT_ID")
@@ -1926,14 +1894,14 @@ jobs:
           steps.capture-previous.outcome == 'success' &&
           (!inputs.dry_run) &&
           (inputs.provider == 'google-cloud-run' || inputs.provider == '') &&
-          (steps.verify-credentials.outputs.gcp_auth_mode == 'oidc' || steps.verify-credentials.outputs.gcp_auth_mode == 'key')
+          steps.verify-credentials.outputs.gcp_auth_mode == 'oidc'
         timeout-minutes: 5
         uses: google-github-actions/deploy-cloudrun@2028e2d7d30a78c6910e0632e48dd561b064884d # v3.0.1
         with:
           service: ${{ steps.verify-credentials.outputs.cloud_run_service || inputs.cloud_run_service || vars.CLOUD_RUN_SERVICE || (inputs.environment == 'staging' && 'wedding-website-staging') || 'wedding-website' }}
           image: ${{ needs.preflight.outputs.image_uri }}
           region: ${{ steps.verify-credentials.outputs.cloud_run_region || inputs.cloud_run_region || vars.CLOUD_RUN_REGION || 'us-central1' }}
-          project_id: ${{ secrets.GCP_PROJECT_ID || steps.gcp-auth-oidc.outputs.project_id || steps.gcp-auth-key.outputs.project_id || steps.verify-credentials.outputs.gcp_project_id }}
+          project_id: ${{ secrets.GCP_PROJECT_ID || steps.gcp-auth-oidc.outputs.project_id || steps.verify-credentials.outputs.gcp_project_id }}
           labels: ${{ needs.preflight.outputs.cloud_run_labels }}
 
       - name: Deploy via Generic Webhook Adapter
@@ -2498,8 +2466,7 @@ jobs:
           CAPTURED_PREVIOUS_DIGEST: ${{ steps.capture-previous.outputs.previous_image_digest }}
           CLOUD_RUN_SERVICE: ${{ steps.verify-credentials.outputs.cloud_run_service || steps.capture-previous.outputs.cloud_run_service || inputs.cloud_run_service || vars.CLOUD_RUN_SERVICE }}
           CLOUD_RUN_REGION: ${{ steps.verify-credentials.outputs.cloud_run_region || steps.capture-previous.outputs.cloud_run_region || inputs.cloud_run_region || vars.CLOUD_RUN_REGION || 'us-central1' }}
-          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID || steps.gcp-auth-oidc.outputs.project_id || steps.gcp-auth-key.outputs.project_id || steps.verify-credentials.outputs.gcp_project_id }}
-          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID || steps.gcp-auth-oidc.outputs.project_id || steps.verify-credentials.outputs.gcp_project_id }}
           DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
           DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
           VAR_SERVICE_URL: ${{ vars.SERVICE_URL }}
@@ -2878,17 +2845,6 @@ jobs:
             RESOLVED_CR_SERVICE="${CLOUD_RUN_SERVICE:-$DEFAULT_SERVICE}"
             RESOLVED_CR_REGION="${CLOUD_RUN_REGION:-us-central1}"
             RESOLVED_GCP_PROJECT="${GCP_PROJECT_ID:-}"
-            if [ -z "$RESOLVED_GCP_PROJECT" ] && [ -n "${GCP_SA_KEY:-}" ]; then
-              RESOLVED_GCP_PROJECT=$(printf '%s' "$GCP_SA_KEY" | jq -r '.project_id // empty' 2>/dev/null || true)
-            fi
-            ACTIVE_GCLOUD_ACCOUNT=$(gcloud auth list --filter=status:ACTIVE --format="value(account)" 2>/dev/null | head -n 1 || true)
-            if [ -z "$ACTIVE_GCLOUD_ACCOUNT" ] && [ -n "${GCP_SA_KEY:-}" ]; then
-              SA_KEY_FILE=$(mktemp)
-              chmod 600 "$SA_KEY_FILE"
-              printf '%s' "$GCP_SA_KEY" > "$SA_KEY_FILE"
-              gcloud auth activate-service-account --key-file="$SA_KEY_FILE" --quiet >/dev/null 2>&1 || true
-              rm -f "$SA_KEY_FILE"
-            fi
 
             DEPLOY_ARGS=(
               run deploy "$RESOLVED_CR_SERVICE"

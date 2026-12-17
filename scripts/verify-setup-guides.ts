@@ -1703,6 +1703,28 @@ export function verifySetupGuides(
       errors.push(`README.md: Must link directly to canonical guide "${requiredLink}"`);
     }
   }
+
+  const setupSectionMatch = readmeRaw.match(
+    /^## Setup & Installation\r?\n([\s\S]*?)(?=^##\s+|(?![\s\S]))/m
+  );
+  const setupSectionBody = setupSectionMatch ? setupSectionMatch[1] : '';
+  const visibleSetupSection = setupSectionBody.replace(/<details>[\s\S]*?<\/details>/gi, '');
+  if (!/^### One-Click Cloud Deploy$/m.test(visibleSetupSection)) {
+    errors.push(
+      'README.md: Must include a visible "### One-Click Cloud Deploy" subsection under "## Setup & Installation" outside any <details> block'
+    );
+  }
+  for (const [label, urlPrefix] of [
+    ['Deploy to Render', 'https://render.com/deploy?repo='],
+    ['Deploy on Railway', 'https://railway.com/new?template='],
+    ['Deploy with Vercel', 'https://vercel.com/new/clone?'],
+  ] as const) {
+    if (!visibleSetupSection.includes(label) || !visibleSetupSection.includes(urlPrefix)) {
+      errors.push(
+        `README.md: Must surface the "${label}" button visibly under "## Setup & Installation" outside any <details> block`
+      );
+    }
+  }
   if (/DB_PASSWORD=\S+\s+docker\s+compose\s+up\s+-d(?:\s+--wait)?\s+db/.test(readmeRaw)) {
     errors.push(
       'README.md: Must prescribe bare "docker compose up -d db" without inline DB_PASSWORD prefix'

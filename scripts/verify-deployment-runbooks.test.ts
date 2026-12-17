@@ -140,9 +140,13 @@ describe('verify-deployment-runbooks', () => {
     const vercelPath = path.join(tempDir, 'docs/deployment/vercel.md');
     const brokenVercel = fs
       .readFileSync(vercelPath, 'utf8')
-      .replace(
-        'DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && next build',
-        'npx prisma migrate deploy && next build'
+      .replaceAll(
+        'DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build',
+        'npx prisma migrate deploy && npm run build'
+      )
+      .replaceAll(
+        'DATABASE_URL=\\"${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}\\" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build',
+        'npx prisma migrate deploy && npm run build'
       );
     fs.writeFileSync(vercelPath, brokenVercel);
 
@@ -1591,6 +1595,10 @@ describe('verify-deployment-runbooks', () => {
         '        generateValue: false',
         '      - key: ADMIN_PASSWORD',
         '        value: scrypt:fake:hash',
+        '      - key: ADMIN_SETUP_TOKEN',
+        '        generateValue: false',
+        '      - key: ADMIN_SESSION_SECRET',
+        '        value: placeholder-admin-secret',
         '      - key: GUEST_PASSCODE',
         '        sync: true',
         '      - key: ALLOWED_HOSTS',
@@ -1610,8 +1618,11 @@ describe('verify-deployment-runbooks', () => {
         expect.stringContaining('render.yaml: Must set `TRUST_PROXY` to `"1"`'),
         expect.stringContaining('render.yaml: `GUEST_SESSION_SECRET` must set `generateValue: true`'),
         expect.stringContaining('render.yaml: `CRON_SECRET` must set `generateValue: true`'),
-        expect.stringContaining('render.yaml: `ADMIN_PASSWORD` must set `sync: false`'),
-        expect.stringContaining('render.yaml: `GUEST_PASSCODE` must set `sync: false`'),
+        expect.stringContaining('render.yaml: `GUEST_PASSCODE` must set `generateValue: true`'),
+        expect.stringContaining('render.yaml: `ADMIN_SETUP_TOKEN` must set `generateValue: true`'),
+        expect.stringContaining('render.yaml: `ADMIN_SESSION_SECRET` must set `generateValue: true`'),
+        expect.stringContaining('render.yaml: Must not prompt for `ADMIN_PASSWORD`'),
+        expect.stringContaining('render.yaml: Must not prompt for `ALLOWED_HOSTS`'),
       ])
     );
   });

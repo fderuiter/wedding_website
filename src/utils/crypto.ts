@@ -136,6 +136,10 @@ export async function hmacSha256(secret: string, data: string): Promise<string> 
 
 const ADMIN_COOKIE_SIGNING_DOMAIN = 'wedding-website:admin-cookie-signing-key:v1';
 const ADMIN_COOKIE_SIGNING_DOMAIN_BYTES = textEncoder.encode(ADMIN_COOKIE_SIGNING_DOMAIN);
+const ADMIN_SESSION_SECRET_SIGNING_DOMAIN = 'wedding-website:admin-session-secret-signing-key:v1';
+const ADMIN_SESSION_SECRET_SIGNING_DOMAIN_BYTES = textEncoder.encode(
+  ADMIN_SESSION_SECRET_SIGNING_DOMAIN
+);
 const STRICT_BASE64_PATTERN =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -155,7 +159,10 @@ function decodeStandardBase64ToBytes(b64: string): Uint8Array | null {
   }
 }
 
-async function computeDerivedAdminSigningKey(keyMaterial: Uint8Array): Promise<string> {
+async function computeDerivedAdminSigningKey(
+  keyMaterial: Uint8Array,
+  domainBytes: Uint8Array = ADMIN_COOKIE_SIGNING_DOMAIN_BYTES
+): Promise<string> {
   const cryptoKey = await globalThis.crypto.subtle.importKey(
     'raw',
     keyMaterial as Uint8Array<ArrayBuffer>,
@@ -166,17 +173,50 @@ async function computeDerivedAdminSigningKey(keyMaterial: Uint8Array): Promise<s
   const derived = await globalThis.crypto.subtle.sign(
     'HMAC',
     cryptoKey,
-    ADMIN_COOKIE_SIGNING_DOMAIN_BYTES
+    domainBytes as Uint8Array<ArrayBuffer>
   );
   return base64urlEncodeBytes(new Uint8Array(derived));
 }
 
 /**
- * Derives a domain-separated HMAC-SHA256 signing secret from `ADMIN_PASSWORD`.
- * Decodes the 16-byte salt and 64-byte scrypt key so raw `ADMIN_PASSWORD` strings
- * cannot forge `admin_auth` session cookies.
+ * Derives a domain-separated HMAC-SHA256 signing secret for `admin_auth` session cookies.
+ * When `adminSessionSecret` (`ADMIN_SESSION_SECRET`, 32+ chars in production) is provided,
+ * derives the signing key directly from it so Edge middleware remains stateless without
+ * querying PostgreSQL for `AppConfig.adminPasswordHash`. Otherwise falls back to deriving
+ * from `adminPassword` (`ADMIN_PASSWORD` scrypt hash bytes).
  */
-export async function deriveAdminSigningKey(adminPassword: string): Promise<string> {
+export async function deriveAdminSigningKey(
+  adminPassword?: string,
+  adminSessionSecret?: string
+): Promise<string> {
+  const normalizedSessionSecret =
+    typeof adminSessionSecret === 'string' ? adminSessionSecret.trim() : '';
+
+  if (normalizedSessionSecret) {
+    if (process.env.NODE_ENV === 'production' && normalizedSessionSecret.length < 32) {
+      return '';
+    }
+    const sessionCacheKey = `session\0${process.env.NODE_ENV ?? ''}\0${normalizedSessionSecret}`;
+    const cachedSession = getLruEntry(derivedAdminKeyCache, sessionCacheKey);
+    if (cachedSession) {
+      return cachedSession;
+    }
+
+    const keyMaterial = textEncoder.encode(normalizedSessionSecret);
+    const pending: Promise<string> = computeDerivedAdminSigningKey(
+      keyMaterial,
+      ADMIN_SESSION_SECRET_SIGNING_DOMAIN_BYTES
+    ).catch((err) => {
+      if (derivedAdminKeyCache.get(sessionCacheKey) === pending) {
+        derivedAdminKeyCache.delete(sessionCacheKey);
+      }
+      throw err;
+    });
+
+    setLruEntry(derivedAdminKeyCache, sessionCacheKey, pending);
+    return pending;
+  }
+
   if (!adminPassword) {
     return '';
   }

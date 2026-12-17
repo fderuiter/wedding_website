@@ -114,8 +114,6 @@ on:
         default: false
         type: boolean
     secrets:
-      GCP_SA_KEY:
-        required: false
       GCP_PROJECT_ID:
         required: false
       DEPLOY_WEBHOOK_URL:
@@ -599,7 +597,6 @@ jobs:
       caller_holds_lock: true
       is_rollback: true
     secrets:
-      GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
       GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
       DEPLOY_WEBHOOK_URL: ${{ secrets.DEPLOY_WEBHOOK_URL }}
       DEPLOY_WEBHOOK_SECRET: ${{ secrets.DEPLOY_WEBHOOK_SECRET }}
