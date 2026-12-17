@@ -3166,15 +3166,30 @@ process.exit(1);
         >;
       };
 
-      expect(parsed.permissions).toEqual({ contents: 'read' });
+      const isZeroPermissionWorkflow =
+        parsed.permissions !== undefined && Object.keys(parsed.permissions).length === 0;
+      if (isZeroPermissionWorkflow) {
+        expect(parsed.permissions).toEqual({});
+      } else {
+        expect(parsed.permissions).toEqual({ contents: 'read' });
+      }
 
       for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
-        expect({
-          file,
-          jobId,
-          hasPermissions:
-            job.permissions !== undefined && Object.keys(job.permissions).length > 0,
-        }).toEqual({ file, jobId, hasPermissions: true });
+        if (isZeroPermissionWorkflow) {
+          expect({
+            file,
+            jobId,
+            hasZeroPermissions:
+              job.permissions === undefined || Object.keys(job.permissions).length === 0,
+          }).toEqual({ file, jobId, hasZeroPermissions: true });
+        } else {
+          expect({
+            file,
+            jobId,
+            hasPermissions:
+              job.permissions !== undefined && Object.keys(job.permissions).length > 0,
+          }).toEqual({ file, jobId, hasPermissions: true });
+        }
         for (const step of job.steps ?? []) {
           if (typeof step.run === 'string') {
             expect(step.run).not.toMatch(/\$\{\{/);
