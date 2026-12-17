@@ -591,9 +591,6 @@ jobs:
       - name: Verify Standalone Output Portability
         timeout-minutes: 3
         run: npm run check:standalone -- --standalone-only
-      - name: Configure Docker Hub Registry Mirror
-        timeout-minutes: 2
-        uses: ./.github/actions/configure-docker-mirror
       - name: Run Standalone Execution Smoke Test
         timeout-minutes: 5
         env:
