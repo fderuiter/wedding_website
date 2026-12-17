@@ -8,6 +8,8 @@ const currentScriptFile = fileURLToPath(import.meta.url);
 export const DOCS_ONLY_PATH_PATTERN =
   /^(?:docs\/|docs-portal\/|.*\.md$|\.markdownlint.*|LICENSE|CHANGELOG.*)/;
 
+export const PAGES_VERIFY_PATH_PATTERN = /^(?:docs-portal\/|docs\/assets\/)/;
+
 export const DOCKER_OR_DEPS_EXACT_PATHS = new Set([
   'Dockerfile',
   '.dockerignore',
@@ -66,6 +68,18 @@ export function isDocsOnlyPath(filePath) {
  * @param {string} filePath
  * @returns {boolean}
  */
+export function isPagesVerifyPath(filePath) {
+  const normalized = normalizeRepoPath(filePath);
+  if (!normalized) {
+    return false;
+  }
+  return PAGES_VERIFY_PATH_PATTERN.test(normalized);
+}
+
+/**
+ * @param {string} filePath
+ * @returns {boolean}
+ */
 export function isDockerOrDepsPath(filePath) {
   const normalized = normalizeRepoPath(filePath);
   if (!normalized) {
@@ -86,7 +100,7 @@ export function isDockerOrDepsPath(filePath) {
  *
  * @param {readonly string[]} changedFiles
  * @param {{ hasContainerLabel?: boolean }} [options]
- * @returns {{ docs_only: boolean, app_or_tests: boolean, docker_or_deps: boolean }}
+ * @returns {{ docs_only: boolean, app_or_tests: boolean, docker_or_deps: boolean, pages_verify: boolean }}
  */
 export function classifyChangedPaths(changedFiles, options = {}) {
   const hasContainerLabel = Boolean(options.hasContainerLabel);
@@ -99,11 +113,13 @@ export function classifyChangedPaths(changedFiles, options = {}) {
       docs_only: false,
       app_or_tests: true,
       docker_or_deps: true,
+      pages_verify: true,
     };
   }
 
   let allDocs = true;
   let dockerOrDeps = hasContainerLabel;
+  let pagesVerify = false;
 
   for (const file of normalizedFiles) {
     if (!isDocsOnlyPath(file)) {
@@ -112,6 +128,9 @@ export function classifyChangedPaths(changedFiles, options = {}) {
     if (isDockerOrDepsPath(file)) {
       dockerOrDeps = true;
     }
+    if (isPagesVerifyPath(file)) {
+      pagesVerify = true;
+    }
   }
 
   if (allDocs && !hasContainerLabel) {
@@ -119,6 +138,7 @@ export function classifyChangedPaths(changedFiles, options = {}) {
       docs_only: true,
       app_or_tests: false,
       docker_or_deps: false,
+      pages_verify: pagesVerify,
     };
   }
 
@@ -126,6 +146,7 @@ export function classifyChangedPaths(changedFiles, options = {}) {
     docs_only: false,
     app_or_tests: true,
     docker_or_deps: dockerOrDeps,
+    pages_verify: true,
   };
 }
 
@@ -142,6 +163,7 @@ export function classifyChangedPaths(changedFiles, options = {}) {
  *   docs_only: boolean,
  *   app_or_tests: boolean,
  *   docker_or_deps: boolean,
+ *   pages_verify: boolean,
  *   message: string,
  * }}
  */
@@ -154,6 +176,7 @@ export function resolveCiClassification(options = {}) {
       docs_only: false,
       app_or_tests: true,
       docker_or_deps: true,
+      pages_verify: true,
       message: `Non-PR event (${eventName || 'unknown'}): enabling full CI matrix.`,
     };
   }
@@ -163,6 +186,7 @@ export function resolveCiClassification(options = {}) {
       docs_only: false,
       app_or_tests: true,
       docker_or_deps: true,
+      pages_verify: true,
       message: 'Unable to resolve PR merge base parent (HEAD^1): enabling full CI matrix.',
     };
   }
@@ -176,6 +200,7 @@ export function resolveCiClassification(options = {}) {
       docs_only: false,
       app_or_tests: true,
       docker_or_deps: true,
+      pages_verify: true,
       message: 'No changed files detected in diff: enabling full CI matrix.',
     };
   }
@@ -183,13 +208,13 @@ export function resolveCiClassification(options = {}) {
   const result = classifyChangedPaths(normalizedFiles, { hasContainerLabel });
   return {
     ...result,
-    message: `Path filter results: docs_only=${result.docs_only}, app_or_tests=${result.app_or_tests}, docker_or_deps=${result.docker_or_deps}`,
+    message: `Path filter results: docs_only=${result.docs_only}, app_or_tests=${result.app_or_tests}, docker_or_deps=${result.docker_or_deps}, pages_verify=${result.pages_verify}`,
   };
 }
 
 /**
  * Formats classification booleans as strict GitHub Actions step outputs (`true` or `false`).
- * @param {{ docs_only: boolean, app_or_tests: boolean, docker_or_deps: boolean }} result
+ * @param {{ docs_only: boolean, app_or_tests: boolean, docker_or_deps: boolean, pages_verify: boolean }} result
  * @returns {string}
  */
 export function formatGitHubOutputs(result) {
@@ -197,6 +222,7 @@ export function formatGitHubOutputs(result) {
     `docs_only=${result.docs_only ? 'true' : 'false'}`,
     `app_or_tests=${result.app_or_tests ? 'true' : 'false'}`,
     `docker_or_deps=${result.docker_or_deps ? 'true' : 'false'}`,
+    `pages_verify=${result.pages_verify ? 'true' : 'false'}`,
   ].join('\n') + '\n';
 }
 
@@ -358,6 +384,7 @@ export function runClassifierCli(argv = process.argv.slice(2), env = process.env
         docs_only: classification.docs_only,
         app_or_tests: classification.app_or_tests,
         docker_or_deps: classification.docker_or_deps,
+        pages_verify: classification.pages_verify,
       })}\n`
     );
     return classification;
