@@ -5,7 +5,7 @@ import { MotionProvider } from '@/components/ui/MotionProvider';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
-import { resolveShowcasePath } from '@/lib/basePath';
+import { hasSiblingShowcasePortals, resolveShowcasePath } from '@/lib/basePath';
 
 const features = [
   { icon: '📱', label: 'Responsive design for mobile devices' },
@@ -51,6 +51,7 @@ const sectionVariants = {
 const ProjectInfo = () => {
   const demo = useOptionalDemo();
   const isDemoMode = Boolean(demo?.isDemoMode);
+  const showShowcaseLinks = hasSiblingShowcasePortals();
   const docsHref = resolveShowcasePath('/');
   const apiHref = resolveShowcasePath('/api/');
   const storybookHref = resolveShowcasePath('/storybook/');
@@ -78,7 +79,7 @@ const ProjectInfo = () => {
             View on GitHub
           </AccessibleExternalLink>
 
-          {isDemoMode && (
+          {isDemoMode && showShowcaseLinks && (
             <nav
               aria-label="Project showcase navigation"
               data-testid="project-info-showcase-links"

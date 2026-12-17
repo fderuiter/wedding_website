@@ -7,7 +7,7 @@ import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
-import { resolveShowcasePath } from '@/lib/basePath';
+import { hasSiblingShowcasePortals, resolveShowcasePath } from '@/lib/basePath';
 import { ARCHETYPE_PRESETS, type ArchetypeId } from '@/lib/sampleData/archetypes';
 import { THEME_PRESET_KEYS, type ThemePreset } from '@/lib/theme/presets';
 import type { DemoPersona } from '@/lib/staticDemo/types';
@@ -80,6 +80,7 @@ export function DemoToolbar() {
     resetDemo,
   } = demo;
 
+  const showShowcaseLinks = hasSiblingShowcasePortals();
   const docsHref = resolveShowcasePath('/');
   const apiHref = resolveShowcasePath('/api/');
   const storybookHref = resolveShowcasePath('/storybook/');
@@ -123,40 +124,42 @@ export function DemoToolbar() {
             <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950">
               Interactive Showcase
             </span>
-            <nav
-              aria-label="Showcase navigation"
-              data-testid="demo-showcase-links"
-              className="inline-flex flex-wrap items-center gap-1.5"
-            >
-              <a
-                href={docsHref}
-                data-testid="demo-link-docs"
-                data-static-demo-bypass="true"
-                className={SHOWCASE_LINK_CLASS}
+            {showShowcaseLinks && (
+              <nav
+                aria-label="Showcase navigation"
+                data-testid="demo-showcase-links"
+                className="inline-flex flex-wrap items-center gap-1.5"
               >
-                <Icon name="ArrowLeft" className="w-3.5 h-3.5" />
-                <span>Docs Portal</span>
-              </a>
-              <a
-                href={apiHref}
-                data-testid="demo-link-api"
-                data-static-demo-bypass="true"
-                className={SHOWCASE_LINK_CLASS}
-              >
-                <Icon name="Globe" className="w-3.5 h-3.5" />
-                <span>API Explorer</span>
-              </a>
-              <AccessibleExternalLink
-                href={storybookHref}
-                data-testid="demo-link-storybook"
-                data-static-demo-bypass="true"
-                showIcon
-                iconClassName="w-3.5 h-3.5 ml-0.5"
-                className={SHOWCASE_LINK_CLASS}
-              >
-                <span>Storybook</span>
-              </AccessibleExternalLink>
-            </nav>
+                <a
+                  href={docsHref}
+                  data-testid="demo-link-docs"
+                  data-static-demo-bypass="true"
+                  className={SHOWCASE_LINK_CLASS}
+                >
+                  <Icon name="ArrowLeft" className="w-3.5 h-3.5" />
+                  <span>Docs Portal</span>
+                </a>
+                <a
+                  href={apiHref}
+                  data-testid="demo-link-api"
+                  data-static-demo-bypass="true"
+                  className={SHOWCASE_LINK_CLASS}
+                >
+                  <Icon name="Globe" className="w-3.5 h-3.5" />
+                  <span>API Explorer</span>
+                </a>
+                <AccessibleExternalLink
+                  href={storybookHref}
+                  data-testid="demo-link-storybook"
+                  data-static-demo-bypass="true"
+                  showIcon
+                  iconClassName="w-3.5 h-3.5 ml-0.5"
+                  className={SHOWCASE_LINK_CLASS}
+                >
+                  <span>Storybook</span>
+                </AccessibleExternalLink>
+              </nav>
+            )}
             {isToolbarCollapsed && (
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Role:{' '}

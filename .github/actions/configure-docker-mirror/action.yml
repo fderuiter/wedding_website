@@ -1,0 +1,32 @@
+name: Configure Docker Hub Registry Mirror
+description: Configures the runner Docker daemon with mirror.gcr.io as a Docker Hub pull-through mirror to avoid anonymous Docker Hub 429 rate limits.
+
+runs:
+  using: composite
+  steps:
+    - name: Configure Docker daemon registry mirror (mirror.gcr.io)
+      shell: bash
+      run: |
+        set -euo pipefail
+        DAEMON_JSON="/etc/docker/daemon.json"
+        TMP_JSON="$(mktemp)"
+        trap 'rm -f "$TMP_JSON"' EXIT
+
+        if [ -f "$DAEMON_JSON" ]; then
+          jq '."registry-mirrors" = ((."registry-mirrors" // []) + ["https://mirror.gcr.io"] | unique)' "$DAEMON_JSON" > "$TMP_JSON"
+        else
+          jq -n '{"registry-mirrors": ["https://mirror.gcr.io"]}' > "$TMP_JSON"
+        fi
+
+        sudo install -m 0644 "$TMP_JSON" "$DAEMON_JSON"
+        sudo systemctl restart docker
+
+        for _ in $(seq 1 30); do
+          if docker info >/dev/null 2>&1; then
+            exit 0
+          fi
+          sleep 1
+        done
+
+        echo "::error::Docker daemon did not become ready after configuring registry mirror."
+        exit 1

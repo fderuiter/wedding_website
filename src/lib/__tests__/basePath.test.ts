@@ -7,6 +7,7 @@ import {
   withBasePath,
   stripBasePath,
   getShowcasePortalBasePath,
+  hasSiblingShowcasePortals,
   resolveShowcasePath,
   resolveSiteBaseUrl,
   resolveAbsoluteUrl,
@@ -17,12 +18,18 @@ import { getLocalImageDimensions } from '@/utils/image-metadata';
 
 describe('basePath helper utilities', () => {
   const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+  const originalShowcasePortals = process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
 
   afterEach(() => {
     if (originalBasePath === undefined) {
       delete process.env.NEXT_PUBLIC_BASE_PATH;
     } else {
       process.env.NEXT_PUBLIC_BASE_PATH = originalBasePath;
+    }
+    if (originalShowcasePortals === undefined) {
+      delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
+    } else {
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = originalShowcasePortals;
     }
   });
 
@@ -175,6 +182,25 @@ describe('basePath helper utilities', () => {
       expect(resolveShowcasePath('/storybook/', '/wedding_website')).toBe(
         '/wedding_website/storybook/'
       );
+    });
+  });
+
+  describe('hasSiblingShowcasePortals', () => {
+    it('returns true only when NEXT_PUBLIC_SHOWCASE_PORTALS is explicitly "true"', () => {
+      delete process.env.NEXT_PUBLIC_SHOWCASE_PORTALS;
+      expect(hasSiblingShowcasePortals()).toBe(false);
+
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = 'false';
+      expect(hasSiblingShowcasePortals()).toBe(false);
+
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = '';
+      expect(hasSiblingShowcasePortals()).toBe(false);
+
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = '1';
+      expect(hasSiblingShowcasePortals()).toBe(false);
+
+      process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = 'true';
+      expect(hasSiblingShowcasePortals()).toBe(true);
     });
   });
 
