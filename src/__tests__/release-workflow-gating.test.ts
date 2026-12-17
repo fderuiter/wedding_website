@@ -69,6 +69,7 @@ interface ParsedWorkflowJob {
   'timeout-minutes'?: number;
   concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
   permissions?: Record<string, string>;
+  outputs?: Record<string, string>;
   strategy?: { 'fail-fast'?: boolean | string; matrix?: Record<string, unknown> };
   env?: Record<string, string>;
   steps?: ParsedWorkflowStep[];
@@ -3142,6 +3143,7 @@ process.exit(1);
     const baseCiEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
+      PAGES_VERIFY: 'true',
       IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
       DEPENDENCY_REVIEW_RESULT: 'success',
@@ -3165,7 +3167,7 @@ process.exit(1);
     expect(passCi.status).toBe(0);
     expect(passCi.stdout).toContain('All required CI verification gates passed.');
 
-    // Docs-only PR skips app/test/container jobs cleanly while requiring changes/dependency-review/verify/docs-build
+    // Docs-only PR skips app/test/pages/container jobs cleanly while requiring changes/dependency-review/verify/docs-build
     const passDocsOnly = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
       encoding: 'utf8',
       env: {
@@ -3173,6 +3175,7 @@ process.exit(1);
         ...baseCiEnv,
         APP_OR_TESTS: 'false',
         DOCKER_OR_DEPS: 'false',
+        PAGES_VERIFY: 'false',
         UNIT_TEST_RESULT: 'skipped',
         UNIT_TEST_DB_RESULT: 'skipped',
         NEXT_BUILD_RESULT: 'skipped',
@@ -3186,6 +3189,29 @@ process.exit(1);
       },
     });
     expect(passDocsOnly.status).toBe(0);
+
+    // Portal-only PR runs storybook-build, static-export-build, and pages-verify while skipping app/test/a11y/container jobs
+    const passPortalOnly = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...baseCiEnv,
+        APP_OR_TESTS: 'false',
+        DOCKER_OR_DEPS: 'false',
+        PAGES_VERIFY: 'true',
+        UNIT_TEST_RESULT: 'skipped',
+        UNIT_TEST_DB_RESULT: 'skipped',
+        NEXT_BUILD_RESULT: 'skipped',
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+        STORYBOOK_BUILD_RESULT: 'success',
+        STATIC_EXPORT_BUILD_RESULT: 'success',
+        E2E_TEST_RESULT: 'skipped',
+        A11Y_REPORT_RESULT: 'skipped',
+        PAGES_VERIFY_RESULT: 'success',
+      },
+    });
+    expect(passPortalOnly.status).toBe(0);
 
     // Non-PR push/workflow_dispatch skips dependency-review cleanly
     const passNonPr = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
@@ -4655,7 +4681,7 @@ process.exit(1);
     }
   });
 
-  it('fails closed in ci-complete when APP_OR_TESTS or DOCKER_OR_DEPS is missing, invalid, or expected-but-skipped while permitting intentional false skips', async () => {
+  it('fails closed in ci-complete when APP_OR_TESTS, DOCKER_OR_DEPS, or PAGES_VERIFY is missing, invalid, or expected-but-skipped while permitting intentional false skips', async () => {
     const ciJobs = parseWorkflowJobs(ciWorkflow);
     const gateStep = ciJobs['ci-complete']?.steps?.find(
       (step) => step.name === 'Verify All Required CI Quality Gates Succeeded'
@@ -4666,6 +4692,7 @@ process.exit(1);
     const baseSuccessEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
+      PAGES_VERIFY: 'true',
       IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
       DEPENDENCY_REVIEW_RESULT: 'success',
@@ -4704,17 +4731,14 @@ process.exit(1);
     expect(fullPass.status).toBe(0);
     expect(fullPass.stdout).toContain('All required CI verification gates passed.');
 
-    // 2. Missing APP_OR_TESTS or DOCKER_OR_DEPS -> fails closed even if conditional jobs are skipped
+    // 2. Missing APP_OR_TESTS, DOCKER_OR_DEPS, or PAGES_VERIFY -> fails closed even if conditional jobs are skipped
     const missingAppFlag = await runGate({
       APP_OR_TESTS: '',
       UNIT_TEST_RESULT: 'skipped',
       UNIT_TEST_DB_RESULT: 'skipped',
       NEXT_BUILD_RESULT: 'skipped',
-      STORYBOOK_BUILD_RESULT: 'skipped',
-      STATIC_EXPORT_BUILD_RESULT: 'skipped',
       E2E_TEST_RESULT: 'skipped',
       A11Y_REPORT_RESULT: 'skipped',
-      PAGES_VERIFY_RESULT: 'skipped',
     });
     expect(missingAppFlag.status).not.toBe(0);
     expect(missingAppFlag.stdout + missingAppFlag.stderr).toContain('APP_OR_TESTS=<missing>');
@@ -4726,6 +4750,24 @@ process.exit(1);
     });
     expect(unsetDockerFlag.status).not.toBe(0);
     expect(unsetDockerFlag.stdout + unsetDockerFlag.stderr).toContain('DOCKER_OR_DEPS=<missing>');
+
+    const missingPagesFlag = await runGate({
+      PAGES_VERIFY: '',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+    });
+    expect(missingPagesFlag.status).not.toBe(0);
+    expect(missingPagesFlag.stdout + missingPagesFlag.stderr).toContain('PAGES_VERIFY=<missing>');
+
+    const unsetPagesFlag = await runGate({
+      PAGES_VERIFY: undefined,
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+    });
+    expect(unsetPagesFlag.status).not.toBe(0);
+    expect(unsetPagesFlag.stdout + unsetPagesFlag.stderr).toContain('PAGES_VERIFY=<missing>');
 
     // 3. Invalid flag values -> fails closed even if conditional jobs are skipped
     for (const badValue of ['yes', '1', 'TRUE', 'false ', 'null']) {
@@ -4743,12 +4785,22 @@ process.exit(1);
       });
       expect(invalidDocker.status).not.toBe(0);
       expect(invalidDocker.stdout + invalidDocker.stderr).toContain('failed closed');
+
+      const invalidPages = await runGate({
+        PAGES_VERIFY: badValue,
+        STORYBOOK_BUILD_RESULT: 'skipped',
+        STATIC_EXPORT_BUILD_RESULT: 'skipped',
+        PAGES_VERIFY_RESULT: 'skipped',
+      });
+      expect(invalidPages.status).not.toBe(0);
+      expect(invalidPages.stdout + invalidPages.stderr).toContain('failed closed');
     }
 
     // 4. Intentional false -> passes when filtered jobs are skipped, fails if a filtered job failed
     const intentionalDocsOnly = await runGate({
       APP_OR_TESTS: 'false',
       DOCKER_OR_DEPS: 'false',
+      PAGES_VERIFY: 'false',
       UNIT_TEST_RESULT: 'skipped',
       UNIT_TEST_DB_RESULT: 'skipped',
       NEXT_BUILD_RESULT: 'skipped',
@@ -4763,6 +4815,25 @@ process.exit(1);
     expect(intentionalDocsOnly.status).toBe(0);
     expect(intentionalDocsOnly.stdout).toContain('All required CI verification gates passed.');
 
+    // Portal-only PR: APP_OR_TESTS=false, DOCKER_OR_DEPS=false, PAGES_VERIFY=true
+    const portalOnlyPr = await runGate({
+      APP_OR_TESTS: 'false',
+      DOCKER_OR_DEPS: 'false',
+      PAGES_VERIFY: 'true',
+      UNIT_TEST_RESULT: 'skipped',
+      UNIT_TEST_DB_RESULT: 'skipped',
+      NEXT_BUILD_RESULT: 'skipped',
+      E2E_TEST_RESULT: 'skipped',
+      A11Y_REPORT_RESULT: 'skipped',
+      BUILD_RESULT: 'skipped',
+      CONTAINER_ARM64_RESULT: 'skipped',
+      STORYBOOK_BUILD_RESULT: 'success',
+      STATIC_EXPORT_BUILD_RESULT: 'success',
+      PAGES_VERIFY_RESULT: 'success',
+    });
+    expect(portalOnlyPr.status).toBe(0);
+    expect(portalOnlyPr.stdout).toContain('All required CI verification gates passed.');
+
     const intentionalFalseWithFailure = await runGate({
       DOCKER_OR_DEPS: 'false',
       BUILD_RESULT: 'failure',
@@ -4772,6 +4843,17 @@ process.exit(1);
     expect(intentionalFalseWithFailure.stdout + intentionalFalseWithFailure.stderr).toContain(
       'build (failure)'
     );
+
+    const intentionalPagesFalseWithFailure = await runGate({
+      PAGES_VERIFY: 'false',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'failure',
+    });
+    expect(intentionalPagesFalseWithFailure.status).not.toBe(0);
+    expect(
+      intentionalPagesFalseWithFailure.stdout + intentionalPagesFalseWithFailure.stderr
+    ).toContain('pages-verify (failure)');
 
     // 5. Expected-but-skipped (flag is true, but gated job was skipped) -> fails closed
     const expectedAppSkipped = await runGate({
@@ -4787,6 +4869,30 @@ process.exit(1);
     });
     expect(expectedDockerSkipped.status).not.toBe(0);
     expect(expectedDockerSkipped.stdout + expectedDockerSkipped.stderr).toContain('build (skipped)');
+
+    for (const [envKey, jobName] of [
+      ['STORYBOOK_BUILD_RESULT', 'storybook-build'],
+      ['STATIC_EXPORT_BUILD_RESULT', 'static-export-build'],
+      ['PAGES_VERIFY_RESULT', 'pages-verify'],
+    ] as const) {
+      const expectedPagesSkipped = await runGate({
+        APP_OR_TESTS: 'false',
+        DOCKER_OR_DEPS: 'false',
+        PAGES_VERIFY: 'true',
+        UNIT_TEST_RESULT: 'skipped',
+        UNIT_TEST_DB_RESULT: 'skipped',
+        NEXT_BUILD_RESULT: 'skipped',
+        E2E_TEST_RESULT: 'skipped',
+        A11Y_REPORT_RESULT: 'skipped',
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+        [envKey]: 'skipped',
+      });
+      expect(expectedPagesSkipped.status).not.toBe(0);
+      expect(expectedPagesSkipped.stdout + expectedPagesSkipped.stderr).toContain(
+        `${jobName} (skipped)`
+      );
+    }
 
     // 6. IS_PULL_REQUEST flag validation and dependency-review conditional gating
     const missingPrFlag = await runGate({
@@ -4957,8 +5063,12 @@ process.exit(1);
     );
     expect(filterStep?.id).toBe('filter');
     expect(filterStep?.run?.trim()).toBe('node scripts/classify-ci-changes.mjs');
+    expect(ciJobs.changes?.outputs?.pages_verify).toBe('${{ steps.filter.outputs.pages_verify }}');
     expect(ciJobs.build?.if).toContain("needs.changes.outputs.docker_or_deps == 'true'");
     expect(ciJobs['container-arm64']?.if).toContain("needs.changes.outputs.docker_or_deps == 'true'");
+    expect(ciJobs['storybook-build']?.if).toBe("needs.changes.outputs.pages_verify == 'true'");
+    expect(ciJobs['static-export-build']?.if).toBe("needs.changes.outputs.pages_verify == 'true'");
+    expect(ciJobs['pages-verify']?.if).toBe("needs.changes.outputs.pages_verify == 'true'");
 
     const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-classify-step-'));
     const outputFile = path.join(tempRepo, 'github_output.txt');
@@ -5011,6 +5121,7 @@ process.exit(1);
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
 
       // 2. Empty diff fails closed to full matrix
@@ -5019,9 +5130,10 @@ process.exit(1);
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
 
-      // 3. Docs-only commit skips app and container jobs, unless ci:container label or non-PR event
+      // 3. Docs-only commit skips app, pages, and container jobs, unless ci:container label or non-PR event
       fs.writeFileSync(path.join(tempRepo, 'README.md'), '# Docs update\n');
       git(['add', 'README.md']);
       git(['commit', '-m', 'Docs update']);
@@ -5029,17 +5141,35 @@ process.exit(1);
         docs_only: 'true',
         app_or_tests: 'false',
         docker_or_deps: 'false',
+        pages_verify: 'false',
       });
       expect(await runFilterStep('pull_request', 'true')).toEqual({
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
       expect(await runFilterStep('push', 'false')).toEqual({
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
+
+      // 3b. Portal and docs/assets commits enable pages_verify=true while keeping app_or_tests=false and docker_or_deps=false
+      for (const pagesPath of ['docs-portal/.vitepress/config.mts', 'docs/assets/social-preview.png']) {
+        const absPagesPath = path.join(tempRepo, pagesPath);
+        fs.mkdirSync(path.dirname(absPagesPath), { recursive: true });
+        fs.writeFileSync(absPagesPath, `# touched ${pagesPath}\n`);
+        git(['add', pagesPath]);
+        git(['commit', '-m', `Touch ${pagesPath}`]);
+        expect(await runFilterStep('pull_request', 'false')).toEqual({
+          docs_only: 'true',
+          app_or_tests: 'false',
+          docker_or_deps: 'false',
+          pages_verify: 'true',
+        });
+      }
 
       // 4. All 19 container inputs + classifier itself trigger docker_or_deps=true
       const containerInputs = [
@@ -5078,6 +5208,7 @@ process.exit(1);
           docs_only: 'false',
           app_or_tests: 'true',
           docker_or_deps: 'true',
+          pages_verify: 'true',
         });
       }
     } finally {
