@@ -279,15 +279,39 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       'href',
       `${STORYBOOK_BASE_PATH}/`
     );
-    await expect(page.getByRole('link', { name: 'View on GitHub' }).first()).toHaveAttribute(
+
+    // Verify condensed top navigation bar (<= 6 top-level items) with Docs dropdown and Star on GitHub
+    const topNavItems = page.locator('.VPNavBarMenu > .VPNavBarMenuLink, .VPNavBarMenu > .VPNavBarMenuGroup');
+    const topNavCount = await topNavItems.count();
+    expect(topNavCount).toBeGreaterThan(0);
+    expect(topNavCount).toBeLessThanOrEqual(6);
+    await expect(page.locator('.VPNavBarMenu').getByRole('button', { name: 'Docs' })).toBeVisible();
+    const navStarLink = page.locator('.VPNavBarMenu').getByRole('link', { name: 'Star on GitHub' });
+    await expect(navStarLink).toBeVisible();
+    await expect(navStarLink).toHaveAttribute('href', 'https://github.com/fderuiter/wedding_website');
+
+    // Verify three hero actions: Live Demo (1st), Star on GitHub (2nd), Quick Start (3rd)
+    const heroActions = page.locator('.VPHero .actions .action a');
+    await expect(heroActions).toHaveCount(3);
+    await expect(heroActions.nth(0)).toHaveText('Live Demo');
+    await expect(heroActions.nth(0)).toHaveAttribute('href', `${DEMO_BASE_PATH}/`);
+    await expect(heroActions.nth(1)).toHaveText('Star on GitHub');
+    await expect(heroActions.nth(1)).toHaveAttribute(
       'href',
       'https://github.com/fderuiter/wedding_website'
     );
+    await expect(heroActions.nth(2)).toHaveText('Quick Start');
+
     await expect(page.locator('footer a[href="https://github.com/fderuiter/wedding_website"]')).toBeVisible();
     await expect(
       page.locator('footer a[href="https://github.com/fderuiter/wedding_website/blob/main/LICENSE"]')
     ).toBeVisible();
 
+    const homeTitle = await page.title();
+    const homeMetaDescription = await page
+      .locator('meta[name="description"]')
+      .first()
+      .getAttribute('content');
     const homeCanonical = await page.locator('link[rel="canonical"]').first().getAttribute('href');
     const homeOgTitle = await page.locator('meta[property="og:title"]').first().getAttribute('content');
     const homeOgDescription = await page
@@ -300,21 +324,104 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       .locator('meta[name="twitter:card"]')
       .first()
       .getAttribute('content');
+    const homeTwitterTitle = await page
+      .locator('meta[name="twitter:title"]')
+      .first()
+      .getAttribute('content');
+    const homeTwitterDescription = await page
+      .locator('meta[name="twitter:description"]')
+      .first()
+      .getAttribute('content');
     const homeTwitterImage = await page
       .locator('meta[name="twitter:image"]')
       .first()
       .getAttribute('content');
 
     expect(homeCanonical).toMatch(new RegExp(`^https?://.+${escapeRegExp(PORTAL_BASE_PATH)}$`));
-    expect(homeOgTitle).toBeTruthy();
-    expect(homeOgDescription).toBeTruthy();
+    for (const titleValue of [homeTitle, homeOgTitle, homeTwitterTitle]) {
+      expect(titleValue).toMatch(/self-hosted wedding website/i);
+      expect(titleValue).toMatch(/gift registry/i);
+    }
+    for (const descValue of [homeMetaDescription, homeOgDescription, homeTwitterDescription]) {
+      expect(descValue).toMatch(/self-hosted wedding website/i);
+      expect(descValue).toMatch(/0% fees/i);
+      expect(descValue).toMatch(/multi-event rsvp/i);
+      expect(descValue).toMatch(/seating chart/i);
+      expect(descValue).toMatch(/gift registry/i);
+      expect(descValue).toMatch(/next\.js/i);
+      expect(descValue).toMatch(/postgresql/i);
+    }
     expect(homeOgUrl).toBe(homeCanonical);
     expect(homeOgImage).toMatch(
       new RegExp(`^https?://.+${escapeRegExp(PORTAL_BASE_PATH)}docs/assets/social-preview\\.png$`)
     );
     expect(homeTwitterCard).toBe('summary_large_image');
     expect(homeTwitterImage).toBe(homeOgImage);
-    await page.screenshot({ path: '/tmp/pages-portal.png', animations: 'disabled' });
+
+    // Verify hero + 5 gallery preview images render cleanly in light mode with descriptive alt text
+    const expectedPreviews = [
+      'preview-home',
+      'preview-registry',
+      'preview-admin',
+      'preview-seating',
+      'preview-3d-scene',
+      'preview-rsvp',
+    ];
+    for (const previewName of expectedPreviews) {
+      const lightImg = page.locator(`img[src*="${previewName}-light.png"]`).first();
+      await lightImg.scrollIntoViewIfNeeded();
+      await expect(lightImg).toBeVisible();
+      const alt = await lightImg.getAttribute('alt');
+      expect(alt && alt.trim().length).toBeGreaterThan(10);
+      await expect
+        .poll(async () =>
+          lightImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)
+        )
+        .toBe(true);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expectZeroAxeViolations(page, '.landing-showcase');
+    const lightPortalAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .exclude('.DocSearch-Button')
+      .analyze();
+    expect(lightPortalAxe.violations).toEqual([]);
+    await page.screenshot({ path: '/tmp/pages-portal.png', fullPage: true, animations: 'disabled' });
+
+    // Toggle VitePress appearance switch to dark mode and verify dark preview swap + zero Axe violations
+    const themeSwitch = page.locator('.VPNavBarAppearance .VPSwitchAppearance').first();
+    await expect(themeSwitch).toBeVisible();
+    await themeSwitch.click();
+    await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+    for (const previewName of expectedPreviews) {
+      const darkImg = page.locator(`img[src*="${previewName}-dark.png"]`).first();
+      const lightImg = page.locator(`img[src*="${previewName}-light.png"]`).first();
+      await darkImg.scrollIntoViewIfNeeded();
+      await expect(darkImg).toBeVisible();
+      await expect(lightImg).toBeHidden();
+      const alt = await darkImg.getAttribute('alt');
+      expect(alt && alt.trim().length).toBeGreaterThan(10);
+      await expect
+        .poll(async () =>
+          darkImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)
+        )
+        .toBe(true);
+    }
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expectZeroAxeViolations(page, '.landing-showcase');
+    const darkPortalAxe = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+      .exclude('.DocSearch-Button')
+      .analyze();
+    expect(darkPortalAxe.violations).toEqual([]);
+    await page.screenshot({
+      path: '/tmp/pages-portal-dark.png',
+      fullPage: true,
+      animations: 'disabled',
+    });
+    // Restore light mode for subsequent checks
+    await themeSwitch.click();
+    await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
 
     // Verify per-page SEO metadata and reverse-mapped GitHub editLink on a staged architecture doc
     await page.goto(`${origin}${PORTAL_BASE_PATH}architecture/architecture`, {

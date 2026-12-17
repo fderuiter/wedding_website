@@ -1,9 +1,15 @@
 /* Custom styles for VitePress documentation portal */
 
 :root {
-  --vp-c-brand-1: #0284c7;
-  --vp-c-brand-2: #0369a1;
-  --vp-c-brand-3: #075985;
+  --vp-c-brand-1: #0369a1;
+  --vp-c-brand-2: #075985;
+  --vp-c-brand-3: #0c4a6e;
+}
+
+.dark {
+  --vp-c-brand-1: #38bdf8;
+  --vp-c-brand-2: #7dd3fc;
+  --vp-c-brand-3: #0369a1;
 }
 
 .api-explorer-wrapper {
@@ -750,4 +756,188 @@
   margin: 1.5rem auto;
   display: block;
   background: transparent;
+}
+
+/* Landing Hero Preview Frame */
+.VPHero .image-container {
+  max-width: 100%;
+}
+
+.VPHero .VPImage.image-src {
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+  box-shadow: 0 12px 32px -8px rgba(15, 23, 42, 0.12), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+  background-color: var(--vp-c-bg-soft);
+  max-width: 100%;
+  height: auto;
+}
+
+.dark .VPHero .VPImage.image-src {
+  box-shadow: 0 16px 36px -8px rgba(0, 0, 0, 0.45), 0 4px 12px -2px rgba(0, 0, 0, 0.3);
+}
+
+/* Landing Visual Showcase Gallery */
+.landing-showcase {
+  max-width: 1152px;
+  margin: 3rem auto 4rem;
+  padding: 2.5rem 1.5rem 0;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.landing-showcase__header {
+  max-width: 42rem;
+  margin-bottom: 2rem;
+}
+
+.vp-doc h2.landing-showcase__title,
+.landing-showcase__title {
+  margin: 0 0 0.5rem;
+  padding: 0;
+  border-top: none;
+  font-size: clamp(1.5rem, 2.5vw, 2rem);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: var(--vp-c-text-1);
+}
+
+.landing-showcase__subtitle {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+}
+
+.landing-showcase__grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2rem;
+}
+
+@media (min-width: 768px) {
+  .landing-showcase__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .preview-card--wide {
+    grid-column: 1 / -1;
+    max-width: 38rem;
+    width: 100%;
+    margin-inline: auto;
+  }
+}
+
+.preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.875rem;
+}
+
+.preview-card__frame {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--vp-c-divider);
+  background-color: var(--vp-c-bg-soft);
+  box-shadow: 0 10px 28px -8px rgba(15, 23, 42, 0.08), 0 4px 10px -2px rgba(15, 23, 42, 0.04);
+  transition: transform 0.2s ease, border-color 0.2s ease;
+}
+
+.dark .preview-card__frame {
+  box-shadow: 0 12px 32px -8px rgba(0, 0, 0, 0.4), 0 4px 10px -2px rgba(0, 0, 0, 0.25);
+}
+
+.preview-card:hover .preview-card__frame {
+  transform: translateY(-2px);
+  border-color: var(--vp-c-brand-1);
+}
+
+.preview-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+
+.preview-img--light {
+  display: block;
+}
+
+.preview-img--dark {
+  display: none;
+}
+
+.dark .preview-img--light {
+  display: none;
+}
+
+.dark .preview-img--dark {
+  display: block;
+}
+
+.preview-card__body {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0 0.25rem;
+}
+
+.preview-card__title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--vp-c-text-1);
+}
+
+.preview-card__caption {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .preview-card__link,
+.preview-card__link {
+  flex-shrink: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #0369a1;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.vp-doc .preview-card__link:hover,
+.preview-card__link:hover {
+  color: #075985;
+}
+
+.dark .vp-doc .preview-card__link,
+.dark .preview-card__link {
+  color: #7dd3fc;
+}
+
+.dark .vp-doc .preview-card__link:hover,
+.dark .preview-card__link:hover {
+  color: #bae6fd;
+}
+
+.preview-card__link:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .preview-card__frame {
+    transition: none;
+  }
+
+  .preview-card:hover .preview-card__frame {
+    transform: none;
+  }
 }

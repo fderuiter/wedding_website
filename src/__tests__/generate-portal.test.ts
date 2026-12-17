@@ -201,8 +201,9 @@ describe('Portal Documentation Generator & Development Section', () => {
     expect(indexContent).toContain('link: /development/developer-setup');
     expect(indexContent).toMatch(/link:\s*\/demo\/\s*\n\s*target:\s*_self/);
     expect(indexContent).toMatch(
-      /text:\s*Storybook\s*\n\s*link:\s*\/storybook\/\s*\n\s*target:\s*_blank\s*\n\s*rel:\s*noopener noreferrer/
+      /text:\s*Star on GitHub\s*\n\s*link:\s*https:\/\/github\.com\/fderuiter\/wedding_website\s*\n\s*target:\s*_blank\s*\n\s*rel:\s*noopener noreferrer/
     );
+    expect(indexContent).toMatch(/text:\s*Quick Start\s*\n\s*link:\s*\/development\/developer-setup/);
     expect(indexContent).toMatch(
       /title:\s*Storybook Showcase[\s\S]*?link:\s*\/storybook\/\s*\n\s*target:\s*_blank\s*\n\s*rel:\s*noopener noreferrer/
     );

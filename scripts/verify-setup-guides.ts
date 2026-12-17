@@ -2300,9 +2300,9 @@ function verifyShowcasePortalLinks(
   const storybookBlocks = portalIndexRaw.match(
     /-\s+(?:theme|title):[\s\S]*?link:\s*\/storybook\/[\s\S]*?(?=\n\s*-\s+(?:theme|title):|\nfeatures:|\n---)/g
   );
-  if (!storybookBlocks || storybookBlocks.length < 2) {
+  if (!storybookBlocks || storybookBlocks.length < 1) {
     errors.push(
-      'docs-portal/index.md: Must define "/storybook/" hero action and feature card entries'
+      'docs-portal/index.md: Must define "/storybook/" feature card entry'
     );
   } else {
     for (const block of storybookBlocks) {
