@@ -3193,6 +3193,63 @@ process.exit(1);
     expect(rollbackPreflightSection).toContain('git checkout "$INPUT_COMMIT_SHA" -- prisma/migrations');
   });
 
+  const assertWorkflowPermissionsAndInterpolation = (file: string, raw: string) => {
+    const doc = parseDocument(raw, { version: '1.2', strict: true });
+    expect(doc.errors).toEqual([]);
+    const parsed = doc.toJS() as {
+      permissions?: Record<string, string>;
+      jobs?: Record<
+        string,
+        {
+          if?: boolean | string;
+          'runs-on'?: unknown;
+          permissions?: Record<string, string>;
+          steps?: Array<{ run?: string; with?: { script?: string } }>;
+        }
+      >;
+    };
+
+    const isZeroPermissionWorkflow =
+      parsed.permissions !== undefined && Object.keys(parsed.permissions).length === 0;
+    if (isZeroPermissionWorkflow) {
+      expect(parsed.permissions).toEqual({});
+    } else {
+      expect(parsed.permissions).toEqual({ contents: 'read' });
+    }
+
+    for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
+      if (job.if === false) {
+        expect({
+          file,
+          jobId,
+          hasZeroRootPermissions: isZeroPermissionWorkflow,
+          hasZeroJobPermissions:
+            job.permissions === undefined || Object.keys(job.permissions).length === 0,
+        }).toEqual({
+          file,
+          jobId,
+          hasZeroRootPermissions: true,
+          hasZeroJobPermissions: true,
+        });
+      } else {
+        expect({
+          file,
+          jobId,
+          hasPermissions:
+            job.permissions !== undefined && Object.keys(job.permissions).length > 0,
+        }).toEqual({ file, jobId, hasPermissions: true });
+      }
+      for (const step of job.steps ?? []) {
+        if (typeof step.run === 'string') {
+          expect(step.run).not.toMatch(/\$\{\{/);
+        }
+        if (typeof step.with?.script === 'string') {
+          expect(step.with.script).not.toMatch(/\$\{\{/);
+        }
+      }
+    }
+  };
+
   it('declares explicit least-privilege permissions at workflow root and every job across all workflows without unsafe script interpolation', () => {
     const workflowsDir = path.join(path.resolve(__dirname, '../..'), '.github', 'workflows');
     const workflowFiles = fs
@@ -3204,54 +3261,136 @@ process.exit(1);
 
     for (const file of workflowFiles) {
       const raw = fs.readFileSync(path.join(workflowsDir, file), 'utf8');
-      const doc = parseDocument(raw, { version: '1.2', strict: true });
-      expect(doc.errors).toEqual([]);
-      const parsed = doc.toJS() as {
+      assertWorkflowPermissionsAndInterpolation(file, raw);
+    }
+  });
+
+  it('verifies codeql.yml and closed-PR cancel workflow permission contracts and rejects misconfigured no-op or runnable jobs', () => {
+    const codeqlRaw = readWorkflow('codeql.yml');
+    const codeqlDoc = parseDocument(codeqlRaw, { version: '1.2', strict: true });
+    expect(codeqlDoc.errors).toEqual([]);
+    const parsedCodeql = codeqlDoc.toJS() as {
+      permissions?: Record<string, string>;
+      jobs?: Record<
+        string,
+        {
+          if?: boolean | string;
+          needs?: string | string[];
+          permissions?: Record<string, string>;
+          steps?: Array<{ uses?: string; with?: Record<string, unknown> }>;
+        }
+      >;
+    };
+
+    expect(parsedCodeql.permissions).toEqual({});
+
+    const analyzeJob = parsedCodeql.jobs?.analyze;
+    expect(analyzeJob).toBeDefined();
+    expect(analyzeJob?.if).not.toBe(false);
+    expect(analyzeJob?.permissions).toEqual({
+      contents: 'read',
+      actions: 'read',
+    });
+    const analyzeSteps = analyzeJob?.steps ?? [];
+    const codeqlAnalyzeStep = analyzeSteps.find((s) =>
+      s.uses?.startsWith('github/codeql-action/analyze@')
+    );
+    expect(codeqlAnalyzeStep).toBeDefined();
+    expect(codeqlAnalyzeStep?.with?.upload).toBe(false);
+    expect(
+      analyzeSteps.some((s) => s.uses?.startsWith('github/codeql-action/upload-sarif@'))
+    ).toBe(false);
+
+    const uploadSarifJob = parsedCodeql.jobs?.['upload-sarif'];
+    expect(uploadSarifJob).toBeDefined();
+    expect(uploadSarifJob?.if).not.toBe(false);
+    expect(uploadSarifJob?.permissions).toEqual({
+      contents: 'read',
+      'security-events': 'write',
+      actions: 'read',
+    });
+    const uploadSarifSteps = uploadSarifJob?.steps ?? [];
+    expect(uploadSarifSteps.some((s) => s.uses?.startsWith('actions/checkout@'))).toBe(false);
+    expect(
+      uploadSarifSteps.some((s) => s.uses?.startsWith('github/codeql-action/upload-sarif@'))
+    ).toBe(true);
+
+    for (const cancelFile of ['cancel-closed-pr-ci.yml', 'cancel-closed-pr-readme.yml']) {
+      const cancelRaw = readWorkflow(cancelFile);
+      const cancelDoc = parseDocument(cancelRaw, { version: '1.2', strict: true });
+      expect(cancelDoc.errors).toEqual([]);
+      const parsedCancel = cancelDoc.toJS() as {
         permissions?: Record<string, string>;
         jobs?: Record<
           string,
           {
-            'runs-on'?: unknown;
+            if?: boolean | string;
             permissions?: Record<string, string>;
-            steps?: Array<{ run?: string; with?: { script?: string } }>;
           }
         >;
       };
 
-      const isZeroPermissionWorkflow =
-        parsed.permissions !== undefined && Object.keys(parsed.permissions).length === 0;
-      if (isZeroPermissionWorkflow) {
-        expect(parsed.permissions).toEqual({});
-      } else {
-        expect(parsed.permissions).toEqual({ contents: 'read' });
-      }
-
-      for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
-        if (isZeroPermissionWorkflow) {
-          expect({
-            file,
-            jobId,
-            hasZeroPermissions:
-              job.permissions === undefined || Object.keys(job.permissions).length === 0,
-          }).toEqual({ file, jobId, hasZeroPermissions: true });
-        } else {
-          expect({
-            file,
-            jobId,
-            hasPermissions:
-              job.permissions !== undefined && Object.keys(job.permissions).length > 0,
-          }).toEqual({ file, jobId, hasPermissions: true });
-        }
-        for (const step of job.steps ?? []) {
-          if (typeof step.run === 'string') {
-            expect(step.run).not.toMatch(/\$\{\{/);
-          }
-          if (typeof step.with?.script === 'string') {
-            expect(step.with.script).not.toMatch(/\$\{\{/);
-          }
-        }
-      }
+      expect(parsedCancel.permissions).toEqual({});
+      expect(Object.keys(parsedCancel.jobs ?? {})).toEqual(['cancel']);
+      expect(parsedCancel.jobs?.cancel?.if).toBe(false);
+      expect(parsedCancel.jobs?.cancel?.permissions ?? {}).toEqual({});
     }
+
+    // Runnable job under root permissions: {} that omits job.permissions must fail
+    expect(() =>
+      assertWorkflowPermissionsAndInterpolation(
+        'synthetic-runnable-missing-job-perms.yml',
+        [
+          'name: Synthetic',
+          'on: workflow_dispatch',
+          'permissions: {}',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - run: echo ok',
+        ].join('\n')
+      )
+    ).toThrow();
+
+    // Disabled job (if: false) under root { contents: 'read' } must fail
+    expect(() =>
+      assertWorkflowPermissionsAndInterpolation(
+        'synthetic-noop-under-read-root.yml',
+        [
+          'name: Synthetic',
+          'on: workflow_dispatch',
+          'permissions:',
+          '  contents: read',
+          'jobs:',
+          '  cancel:',
+          '    if: false',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          "      - run: 'true'",
+        ].join('\n')
+      )
+    ).toThrow();
+
+    // Disabled job (if: false) with non-empty job.permissions must fail
+    expect(() =>
+      assertWorkflowPermissionsAndInterpolation(
+        'synthetic-noop-with-job-perms.yml',
+        [
+          'name: Synthetic',
+          'on: workflow_dispatch',
+          'permissions: {}',
+          'jobs:',
+          '  cancel:',
+          '    if: false',
+          '    runs-on: ubuntu-latest',
+          '    permissions:',
+          '      contents: read',
+          '    steps:',
+          "      - run: 'true'",
+        ].join('\n')
+      )
+    ).toThrow();
   });
 
   it('simulates end-to-end N-1 maintenance-tag release/v1.0 -> v1.0.1 across ci.yml, publish-artifact.yml, release.yml, deploy.yml, and verify-release-target.sh', async () => {
