@@ -69,6 +69,7 @@ interface ParsedWorkflowJob {
   'timeout-minutes'?: number;
   concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
   permissions?: Record<string, string>;
+  outputs?: Record<string, string>;
   strategy?: { 'fail-fast'?: boolean | string; matrix?: Record<string, unknown> };
   env?: Record<string, string>;
   steps?: ParsedWorkflowStep[];
@@ -183,9 +184,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'concurrency'
     );
     expect(readmeMaintenanceConcurrency).toContain(
-      "group: ${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref) }}"
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || (github.event_name == 'schedule' && format('readme-maintenance-schedule-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref)) }}"
     );
-    expect(readmeMaintenanceConcurrency).toContain('cancel-in-progress: true');
+    expect(readmeMaintenanceConcurrency).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    );
     expect(readmeMaintenanceConcurrency).not.toContain('github.run_id');
     expect(readmeMaintenanceConcurrency).not.toContain('github.run_attempt');
     expect(readmeMaintenanceConcurrency).not.toContain('queue:');
@@ -574,7 +577,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     );
     expect(playwrightActionSteps[actionCacheIdx]?.with?.path).toBe('~/.cache/ms-playwright');
     expect(playwrightActionSteps[actionCacheIdx]?.with?.key).toBe(
-      "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
+      "${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}"
     );
     expect(actionAptIdx).toBeGreaterThan(actionCacheIdx);
     expect(actionInstallIdx).toBeGreaterThan(actionAptIdx);
@@ -1134,10 +1137,34 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     }
   });
 
-  it('enforces SemVer :latest comparison across GHCR and Docker Hub while omitting :latest on manual dispatches, main builds, pre-releases, and N-1 tags', () => {
+  it('enforces SemVer :latest comparison, emits non-secret preflight flags, and resolves Docker Hub target slugs and tags inside mirror-dockerhub', () => {
+    const preflightJobSection = extractJobSection(publishWorkflow, 'preflight');
+    expect(preflightJobSection).toContain('dockerhub_enabled: ${{ steps.meta.outputs.dockerhub_enabled }}');
+    expect(preflightJobSection).toContain('publish_latest: ${{ steps.meta.outputs.publish_latest }}');
+    expect(preflightJobSection).toContain(
+      "DOCKERHUB_USERNAME_CONFIGURED: ${{ secrets.DOCKERHUB_USERNAME != '' && 'true' || 'false' }}"
+    );
+    expect(preflightJobSection).not.toContain('dockerhub_repository');
+    expect(preflightJobSection).not.toContain('dockerhub_tags');
+    expect(preflightJobSection).not.toContain('DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}');
+
     const runBlocks = extractRunBlocks(publishWorkflow);
     const computeTagScripts = runBlocks.filter((block) => block.includes('primary_uri='));
     expect(computeTagScripts).toHaveLength(1);
+
+    const parsedPublishForMeta = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
+      jobs?: {
+        'mirror-dockerhub'?: {
+          steps?: Array<{ id?: string; name?: string; run?: string }>;
+        };
+      };
+    };
+    const dockerhubMetaStep = parsedPublishForMeta.jobs?.['mirror-dockerhub']?.steps?.find(
+      (step) => step.id === 'dockerhub-meta'
+    );
+    expect(dockerhubMetaStep?.name).toBe('Resolve Docker Hub Target & Tags');
+    expect(typeof dockerhubMetaStep?.run).toBe('string');
+    const dockerhubMetaScript = dockerhubMetaStep?.run ?? '';
 
     const tempOutDir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-tag-test-'));
     const repoDir = path.join(tempOutDir, 'repo');
@@ -1158,13 +1185,42 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           EVENT_NAME: 'push',
           RAW_INPUT_TAG: '',
           INPUT_COMMIT_SHA: '',
-          DOCKERHUB_USERNAME: 'fderuiter',
-          DOCKERHUB_TOKEN: 'dckr_pat_test',
+          DOCKERHUB_USERNAME_CONFIGURED: 'true',
+          DOCKERHUB_TOKEN: 'configured',
           ...envOverrides,
         },
       });
       expect(res.status).toBe(0);
       return fs.readFileSync(outputFile, 'utf8');
+    };
+
+    const runDockerhubMeta = (envOverrides: Record<string, string>, expectSuccess = true) => {
+      fs.writeFileSync(outputFile, '');
+      const res = spawnSync('bash', ['-eo', 'pipefail', '-c', dockerhubMetaScript], {
+        cwd: repoDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outputFile,
+          GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          DOCKERHUB_USERNAME: 'fderuiter',
+          VAR_DOCKERHUB_REPOSITORY: '',
+          TAG_NAME: 'v0.1.0',
+          RESOLVED_SHA: sampleSha,
+          PUBLISH_LATEST: 'true',
+          ...envOverrides,
+        },
+      });
+      if (expectSuccess) {
+        expect(res.status).toBe(0);
+      } else {
+        expect(res.status).not.toBe(0);
+      }
+      return {
+        status: res.status,
+        combinedOutput: res.stdout + res.stderr,
+        outputs: fs.readFileSync(outputFile, 'utf8'),
+      };
     };
 
     try {
@@ -1185,7 +1241,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           execFileSync('git', ['tag', '-d', t], { cwd: repoDir, stdio: 'ignore' });
         }
 
-        // 1. First stable v0.1.0 tag push publishes version, SHA, and :latest across separated GHCR and Docker Hub outputs
+        // 1. First stable v0.1.0 tag push publishes version, SHA, and :latest on GHCR and emits non-secret boolean flags
         execFileSync('git', ['tag', 'v0.1.0'], { cwd: repoDir, stdio: 'ignore' });
         const initialOutputs = runComputeMeta(computeTagScript, {
           GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
@@ -1194,65 +1250,43 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         });
         expect(initialOutputs).toContain('tag_name=v0.1.0');
         expect(initialOutputs).toContain('primary_uri=ghcr.io/fderuiter/wedding_website:v0.1.0');
-        expect(initialOutputs).toContain('dockerhub_repository=fderuiter/wedding_website');
-        expect(initialOutputs).toContain('mirror_enabled=true');
+        expect(initialOutputs).toContain('dockerhub_enabled=true');
+        expect(initialOutputs).toContain('publish_latest=true');
         expect(initialOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:v0.1.0,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest`
         );
-        expect(initialOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:v0.1.0,fderuiter/wedding_website:${sampleSha},fderuiter/wedding_website:latest`
-        );
+        expect(initialOutputs).not.toContain('dockerhub_repository=');
+        expect(initialOutputs).not.toContain('dockerhub_tags=');
 
-        // 1b. Optional VAR_DOCKERHUB_REPOSITORY overrides default slug; invalid slugs fail closed; missing secrets emit empty dockerhub outputs
-        const customSlugOutputs = runComputeMeta(computeTagScript, {
-          GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
-          GITHUB_REF: 'refs/tags/v0.1.0',
-          GITHUB_REF_NAME: 'v0.1.0',
-          VAR_DOCKERHUB_REPOSITORY: 'custom-org/wedding-site',
-        });
-        expect(customSlugOutputs).toContain('dockerhub_repository=custom-org/wedding-site');
-        expect(customSlugOutputs).toContain(
-          `dockerhub_tags=custom-org/wedding-site:v0.1.0,custom-org/wedding-site:${sampleSha},custom-org/wedding-site:latest`
-        );
-
+        // 1b. Missing or partial Docker Hub credentials emit dockerhub_enabled=false
         const noSecretsOutputs = runComputeMeta(computeTagScript, {
           GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
           GITHUB_REF: 'refs/tags/v0.1.0',
           GITHUB_REF_NAME: 'v0.1.0',
-          DOCKERHUB_USERNAME: '',
+          DOCKERHUB_USERNAME_CONFIGURED: 'false',
           DOCKERHUB_TOKEN: '',
-          VAR_DOCKERHUB_REPOSITORY: 'custom-org/wedding-site',
         });
-        expect(noSecretsOutputs).toContain('dockerhub_repository=\n');
-        expect(noSecretsOutputs).toContain('dockerhub_tags=\n');
-        expect(noSecretsOutputs).toContain('mirror_enabled=false\n');
+        expect(noSecretsOutputs).toContain('dockerhub_enabled=false');
 
-        fs.writeFileSync(outputFile, '');
-        const invalidSlugRes = spawnSync('bash', ['-eo', 'pipefail', '-c', computeTagScript], {
-          cwd: repoDir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            GITHUB_OUTPUT: outputFile,
-            REGISTRY: 'ghcr.io',
-            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
-            GITHUB_SHA: sampleSha,
-            EVENT_NAME: 'push',
-            GITHUB_REF: 'refs/tags/v0.1.0',
-            GITHUB_REF_NAME: 'v0.1.0',
-            RAW_INPUT_TAG: '',
-            INPUT_COMMIT_SHA: '',
-            DOCKERHUB_USERNAME: 'fderuiter',
-            DOCKERHUB_TOKEN: 'dckr_pat_test',
-            VAR_DOCKERHUB_REPOSITORY: 'Invalid_Upper/Bad Repo',
-          },
+        const usernameOnlyOutputs = runComputeMeta(computeTagScript, {
+          GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
+          GITHUB_REF: 'refs/tags/v0.1.0',
+          GITHUB_REF_NAME: 'v0.1.0',
+          DOCKERHUB_USERNAME_CONFIGURED: 'true',
+          DOCKERHUB_TOKEN: '',
         });
-        expect(invalidSlugRes.status).not.toBe(0);
-        expect(invalidSlugRes.stdout + invalidSlugRes.stderr).toContain(
-          'Invalid Docker Hub repository slug'
-        );
+        expect(usernameOnlyOutputs).toContain('dockerhub_enabled=false');
 
-        // 2. Pre-release v* tag publishes version + SHA without overwriting :latest on either registry
+        const tokenOnlyOutputs = runComputeMeta(computeTagScript, {
+          GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
+          GITHUB_REF: 'refs/tags/v0.1.0',
+          GITHUB_REF_NAME: 'v0.1.0',
+          DOCKERHUB_USERNAME_CONFIGURED: 'false',
+          DOCKERHUB_TOKEN: 'configured',
+        });
+        expect(tokenOnlyOutputs).toContain('dockerhub_enabled=false');
+
+        // 2. Pre-release v* tag publishes version + SHA without overwriting :latest
         execFileSync('git', ['tag', 'v0.2.0-rc.1'], { cwd: repoDir, stdio: 'ignore' });
         const preReleaseOutputs = runComputeMeta(computeTagScript, {
           GITHUB_REF: 'refs/tags/v0.2.0-rc.1',
@@ -1261,12 +1295,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(preReleaseOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:v0.2.0-rc.1,ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(preReleaseOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:v0.2.0-rc.1,fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(preReleaseOutputs).toContain('publish_latest=false');
         expect(preReleaseOutputs).not.toContain(':latest');
 
-        // 3. Maintenance N-1 patch tag v1.4.3 when v2.0.0 already exists omits :latest on GHCR and Docker Hub
+        // 3. Maintenance N-1 patch tag v1.4.3 when v2.0.0 already exists omits :latest
         execFileSync('git', ['tag', 'v2.0.0'], { cwd: repoDir, stdio: 'ignore' });
         execFileSync('git', ['tag', 'v1.4.3'], { cwd: repoDir, stdio: 'ignore' });
         const maintenanceOutputs = runComputeMeta(computeTagScript, {
@@ -1277,12 +1309,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(maintenanceOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:v1.4.3,ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(maintenanceOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:v1.4.3,fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(maintenanceOutputs).toContain('publish_latest=false');
         expect(maintenanceOutputs).not.toContain(':latest');
 
-        // 4. Pushing v2.1.0 when v2.0.0 and pre-release v2.2.0-rc.1 exist updates :latest on GHCR and Docker Hub
+        // 4. Pushing v2.1.0 when v2.0.0 and pre-release v2.2.0-rc.1 exist updates :latest
         execFileSync('git', ['tag', 'v2.2.0-rc.1'], { cwd: repoDir, stdio: 'ignore' });
         execFileSync('git', ['tag', 'v2.1.0'], { cwd: repoDir, stdio: 'ignore' });
         const highestStableOutputs = runComputeMeta(computeTagScript, {
@@ -1292,9 +1322,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(highestStableOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:v2.1.0,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest`
         );
-        expect(highestStableOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:v2.1.0,fderuiter/wedding_website:${sampleSha},fderuiter/wedding_website:latest`
-        );
+        expect(highestStableOutputs).toContain('publish_latest=true');
 
         // 5. Default-branch build without version tag and manual workflow_dispatch runs never publish :latest
         const mainUntaggedOutputs = runComputeMeta(computeTagScript, {
@@ -1305,9 +1333,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(mainUntaggedOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(mainUntaggedOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(mainUntaggedOutputs).toContain('publish_latest=false');
         expect(mainUntaggedOutputs).not.toContain(':latest');
 
         const manualMainDispatchOutputs = runComputeMeta(computeTagScript, {
@@ -1319,9 +1345,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(manualMainDispatchOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(manualMainDispatchOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(manualMainDispatchOutputs).toContain('publish_latest=false');
         expect(manualMainDispatchOutputs).not.toContain(':latest');
 
         const manualTagRefDispatchOutputs = runComputeMeta(computeTagScript, {
@@ -1330,6 +1354,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           GITHUB_REF_NAME: 'v2.1.0',
           INPUT_COMMIT_SHA: sampleSha,
         });
+        expect(manualTagRefDispatchOutputs).toContain('publish_latest=false');
         expect(manualTagRefDispatchOutputs).not.toContain(':latest');
 
         // 6. Feature branch dispatch and workflow_call with explicit SHA never publish :latest
@@ -1341,9 +1366,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(branchOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(branchOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(branchOutputs).toContain('publish_latest=false');
         expect(branchOutputs).not.toContain(':latest');
 
         // Verify manual workflow_dispatch on main with explicit commit_sha (empty tag_name) publishes ONLY the SHA tag and never overwrites :latest
@@ -1359,9 +1382,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(manualCommitShaOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(manualCommitShaOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(manualCommitShaOutputs).toContain('publish_latest=false');
         expect(manualCommitShaOutputs).not.toContain(':latest');
 
         // Verify manual workflow_dispatch on main with explicit commit_sha and custom tag_name publishes custom + SHA tags and never :latest
@@ -1377,9 +1398,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(manualCustomTagOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:hotfix-20261122,ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(manualCustomTagOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:hotfix-20261122,fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(manualCustomTagOutputs).toContain('publish_latest=false');
         expect(manualCustomTagOutputs).not.toContain(':latest');
 
         // Verify workflow_call with explicit commit SHA tag publishes only the SHA tag
@@ -1395,11 +1414,86 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         expect(shaOutputs).toContain(
           `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
         );
-        expect(shaOutputs).toContain(
-          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
-        );
+        expect(shaOutputs).toContain('publish_latest=false');
         expect(shaOutputs).not.toContain(':latest');
       }
+
+      // 7. Runtime tests for mirror-dockerhub dockerhub-meta step
+      // 7a. Personal username slug with case normalization and :latest enabled
+      const personalSlugRes = runDockerhubMeta({
+        GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
+        DOCKERHUB_USERNAME: 'FdeRuiter',
+        TAG_NAME: 'v0.1.0',
+        RESOLVED_SHA: sampleSha,
+        PUBLISH_LATEST: 'true',
+      });
+      expect(personalSlugRes.outputs).toContain('repository=fderuiter/wedding_website');
+      expect(personalSlugRes.outputs).toContain(
+        `tags=fderuiter/wedding_website:v0.1.0,fderuiter/wedding_website:${sampleSha},fderuiter/wedding_website:latest`
+      );
+
+      // 7b. VAR_DOCKERHUB_REPOSITORY override (trims whitespace)
+      const customSlugRes = runDockerhubMeta({
+        GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
+        DOCKERHUB_USERNAME: 'fderuiter',
+        VAR_DOCKERHUB_REPOSITORY: ' custom-org/wedding-site ',
+        TAG_NAME: 'v2.1.0',
+        RESOLVED_SHA: sampleSha,
+        PUBLISH_LATEST: 'true',
+      });
+      expect(customSlugRes.outputs).toContain('repository=custom-org/wedding-site');
+      expect(customSlugRes.outputs).toContain(
+        `tags=custom-org/wedding-site:v2.1.0,custom-org/wedding-site:${sampleSha},custom-org/wedding-site:latest`
+      );
+
+      // 7c. PUBLISH_LATEST=false omits :latest while keeping tag + SHA
+      const noLatestRes = runDockerhubMeta({
+        TAG_NAME: 'v1.4.3',
+        RESOLVED_SHA: sampleSha,
+        PUBLISH_LATEST: 'false',
+      });
+      expect(noLatestRes.outputs).toContain('repository=fderuiter/wedding_website');
+      expect(noLatestRes.outputs).toContain(
+        `tags=fderuiter/wedding_website:v1.4.3,fderuiter/wedding_website:${sampleSha}`
+      );
+      expect(noLatestRes.outputs).not.toContain(':latest');
+
+      // 7d. SHA-only tag omits duplicate SHA tag and :latest
+      const shaOnlyRes = runDockerhubMeta({
+        TAG_NAME: sampleSha,
+        RESOLVED_SHA: sampleSha,
+        PUBLISH_LATEST: 'false',
+      });
+      expect(shaOnlyRes.outputs).toContain(`tags=fderuiter/wedding_website:${sampleSha}\n`);
+      expect(shaOnlyRes.outputs).not.toContain(':latest');
+
+      // 7e. Invalid VAR_DOCKERHUB_REPOSITORY slug fails closed
+      const invalidCustomSlugRes = runDockerhubMeta(
+        {
+          VAR_DOCKERHUB_REPOSITORY: 'Invalid_Upper/Bad Repo',
+        },
+        false
+      );
+      expect(invalidCustomSlugRes.combinedOutput).toContain('Invalid Docker Hub repository slug');
+
+      // 7f. Invalid username slug fails closed
+      const invalidUsernameSlugRes = runDockerhubMeta(
+        {
+          DOCKERHUB_USERNAME: 'bad user!',
+          VAR_DOCKERHUB_REPOSITORY: '',
+        },
+        false
+      );
+      expect(invalidUsernameSlugRes.combinedOutput).toContain('Invalid Docker Hub repository slug');
+
+      // 7g. Missing DOCKERHUB_USERNAME fails closed
+      const missingUsernameRes = runDockerhubMeta(
+        {
+          DOCKERHUB_USERNAME: '',
+        },
+        false
+      );
+      expect(missingUsernameRes.combinedOutput).toContain('Missing DOCKERHUB_USERNAME secret');
     } finally {
       fs.rmSync(tempOutDir, { recursive: true, force: true });
     }
@@ -1554,11 +1648,13 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     // Verify mirror-dockerhub job is isolated, checkout-free, non-blocking, least-privilege, and preserves all 6 Docker Hub attestations
     expect(mirrorJobSection).toContain('needs: [preflight, publish]');
-    expect(mirrorJobSection).toContain("if: needs.preflight.outputs.dockerhub_repository != ''");
+    expect(mirrorJobSection).toContain("if: needs.preflight.outputs.dockerhub_enabled == 'true'");
     expect(mirrorJobSection).toContain('continue-on-error: true');
     expect(mirrorJobSection).not.toContain('actions/checkout');
     expect(mirrorJobSection).not.toContain('packages: write');
     expect(mirrorJobSection).not.toContain('security-events: write');
+    expect(mirrorJobSection).not.toContain('needs.preflight.outputs.dockerhub_repository');
+    expect(mirrorJobSection).not.toContain('needs.preflight.outputs.dockerhub_tags');
     expect(
       mirrorJobSection.match(
         /uses:\s*actions\/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4\.2\.2/g
@@ -1569,7 +1665,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         /uses:\s*actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4\.2\.2/g
       )
     ).toHaveLength(3);
-    expect(mirrorJobSection).toContain('subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}');
+    expect(mirrorJobSection).toContain('subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}');
     expect(mirrorJobSection).toContain('subject-digest: ${{ steps.merge-dockerhub.outputs.dockerhub_digest }}');
     expect(mirrorJobSection).toContain('create-storage-record: false');
     expect(mirrorJobSection).toContain('::warning::');
@@ -1610,8 +1706,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         };
       };
     };
-    expect(parsedPublishDoc.jobs?.preflight?.outputs?.mirror_enabled).toBe(
-      '${{ steps.meta.outputs.mirror_enabled }}'
+    expect(parsedPublishDoc.jobs?.preflight?.outputs?.dockerhub_enabled).toBe(
+      '${{ steps.meta.outputs.dockerhub_enabled }}'
     );
     expect(parsedPublishDoc.jobs?.publish?.outputs?.sboms_manifest_sha256).toBe(
       '${{ steps.sbom-sums.outputs.sboms_manifest_sha256 }}'
@@ -1649,14 +1745,14 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     const sbomSumsStep = findPublishStep('Generate SPDX SBOM Checksum Manifest');
     expect(sbomSumsStep?.id).toBe('sbom-sums');
-    expect(sbomSumsStep?.if).toBe("needs.preflight.outputs.mirror_enabled == 'true'");
+    expect(sbomSumsStep?.if).toBe("needs.preflight.outputs.dockerhub_enabled == 'true'");
     const uploadSbomStep = findPublishStep('Upload Verified SPDX SBOM Artifact');
-    expect(uploadSbomStep?.if).toBe("needs.preflight.outputs.mirror_enabled == 'true'");
+    expect(uploadSbomStep?.if).toBe("needs.preflight.outputs.dockerhub_enabled == 'true'");
     expect(String(uploadSbomStep?.with?.path ?? '')).toContain('/tmp/oci-handoff/sha256-sboms.sums');
 
     const mirrorJob = parsedPublishDoc.jobs?.['mirror-dockerhub'];
     expect(mirrorJob?.needs).toEqual(['preflight', 'publish']);
-    expect(mirrorJob?.if).toBe("needs.preflight.outputs.dockerhub_repository != ''");
+    expect(mirrorJob?.if).toBe("needs.preflight.outputs.dockerhub_enabled == 'true'");
     expect(mirrorJob?.['continue-on-error']).toBe(true);
     expect(mirrorJob?.['timeout-minutes']).toBeGreaterThanOrEqual(1);
     expect(mirrorJob?.['timeout-minutes']).toBeLessThanOrEqual(60);
@@ -1668,6 +1764,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     });
 
     const mirrorSteps = mirrorJob?.steps ?? [];
+    expect(mirrorSteps[0]?.name).toBe('Resolve Docker Hub Target & Tags');
     const findMirrorStep = (name: string) => mirrorSteps.find((step) => step.name === name);
     for (const dockerHubAttestStepName of [
       'Attest Docker Hub amd64 Build Provenance (optional)',
@@ -2863,11 +2960,16 @@ process.exit(1);
     expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/@prisma');
 
     const buildSection = extractJobSection(ciWorkflow, 'build');
-    expect(buildSection).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(buildSection).toContain(
+      'uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0'
+    );
+    expect(buildSection).toContain("node-version-file: '.nvmrc'");
+    expect(buildSection).not.toContain('uses: ./.github/actions/setup-node-deps');
+    expect(buildSection).not.toContain("cache: 'npm'");
     expect(buildSection).not.toContain('npm run check:audit');
     expect(buildSection).not.toContain('npm run build:export');
     expect(buildSection).not.toContain('wedding-website-container');
-    expect(buildSection).toContain('run: npm run test:container -- --container-migration');
+    expect(buildSection).toContain('run: node scripts/test-container.mjs --container-migration');
 
     const storybookCiSection = extractJobSection(ciWorkflow, 'storybook-build');
     expect(storybookCiSection).toContain('uses: ./.github/workflows/storybook.yml');
@@ -3207,6 +3309,7 @@ process.exit(1);
     const baseCiEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
+      PAGES_VERIFY: 'true',
       IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
       DEPENDENCY_REVIEW_RESULT: 'success',
@@ -3230,7 +3333,7 @@ process.exit(1);
     expect(passCi.status).toBe(0);
     expect(passCi.stdout).toContain('All required CI verification gates passed.');
 
-    // Docs-only PR skips app/test/container jobs cleanly while requiring changes/dependency-review/verify/docs-build
+    // Docs-only PR skips app/test/pages/container jobs cleanly while requiring changes/dependency-review/verify/docs-build
     const passDocsOnly = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
       encoding: 'utf8',
       env: {
@@ -3238,6 +3341,7 @@ process.exit(1);
         ...baseCiEnv,
         APP_OR_TESTS: 'false',
         DOCKER_OR_DEPS: 'false',
+        PAGES_VERIFY: 'false',
         UNIT_TEST_RESULT: 'skipped',
         UNIT_TEST_DB_RESULT: 'skipped',
         NEXT_BUILD_RESULT: 'skipped',
@@ -3251,6 +3355,29 @@ process.exit(1);
       },
     });
     expect(passDocsOnly.status).toBe(0);
+
+    // Portal-only PR runs storybook-build, static-export-build, and pages-verify while skipping app/test/a11y/container jobs
+    const passPortalOnly = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...baseCiEnv,
+        APP_OR_TESTS: 'false',
+        DOCKER_OR_DEPS: 'false',
+        PAGES_VERIFY: 'true',
+        UNIT_TEST_RESULT: 'skipped',
+        UNIT_TEST_DB_RESULT: 'skipped',
+        NEXT_BUILD_RESULT: 'skipped',
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+        STORYBOOK_BUILD_RESULT: 'success',
+        STATIC_EXPORT_BUILD_RESULT: 'success',
+        E2E_TEST_RESULT: 'skipped',
+        A11Y_REPORT_RESULT: 'skipped',
+        PAGES_VERIFY_RESULT: 'success',
+      },
+    });
+    expect(passPortalOnly.status).toBe(0);
 
     // Non-PR push/workflow_dispatch skips dependency-review cleanly
     const passNonPr = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
@@ -4103,7 +4230,7 @@ process.exit(1);
           INPUT_COMMIT_SHA: '',
           STEPS_RESOLVED_SHA: v101Sha,
           IS_MAIN_ANCESTOR: 'false',
-          DOCKERHUB_USERNAME: 'demo',
+          DOCKERHUB_USERNAME_CONFIGURED: 'true',
           DOCKERHUB_TOKEN: 'configured',
         },
       });
@@ -4111,6 +4238,8 @@ process.exit(1);
       const metaOutputs = fs.readFileSync(outFile, 'utf8');
       expect(metaOutputs).toContain('tag_name=v1.0.1');
       expect(metaOutputs).toContain('ghcr.io/fderuiter/wedding_website:v1.0.1');
+      expect(metaOutputs).toContain('dockerhub_enabled=true');
+      expect(metaOutputs).toContain('publish_latest=false');
       expect(metaOutputs).not.toContain(':latest');
 
       const alignV101 = spawnSync('bash', ['-eo', 'pipefail', '-c', publishAlignRun], {
@@ -4718,7 +4847,7 @@ process.exit(1);
     }
   });
 
-  it('fails closed in ci-complete when APP_OR_TESTS or DOCKER_OR_DEPS is missing, invalid, or expected-but-skipped while permitting intentional false skips', async () => {
+  it('fails closed in ci-complete when APP_OR_TESTS, DOCKER_OR_DEPS, or PAGES_VERIFY is missing, invalid, or expected-but-skipped while permitting intentional false skips', async () => {
     const ciJobs = parseWorkflowJobs(ciWorkflow);
     const gateStep = ciJobs['ci-complete']?.steps?.find(
       (step) => step.name === 'Verify All Required CI Quality Gates Succeeded'
@@ -4729,6 +4858,7 @@ process.exit(1);
     const baseSuccessEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
+      PAGES_VERIFY: 'true',
       IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
       DEPENDENCY_REVIEW_RESULT: 'success',
@@ -4767,17 +4897,14 @@ process.exit(1);
     expect(fullPass.status).toBe(0);
     expect(fullPass.stdout).toContain('All required CI verification gates passed.');
 
-    // 2. Missing APP_OR_TESTS or DOCKER_OR_DEPS -> fails closed even if conditional jobs are skipped
+    // 2. Missing APP_OR_TESTS, DOCKER_OR_DEPS, or PAGES_VERIFY -> fails closed even if conditional jobs are skipped
     const missingAppFlag = await runGate({
       APP_OR_TESTS: '',
       UNIT_TEST_RESULT: 'skipped',
       UNIT_TEST_DB_RESULT: 'skipped',
       NEXT_BUILD_RESULT: 'skipped',
-      STORYBOOK_BUILD_RESULT: 'skipped',
-      STATIC_EXPORT_BUILD_RESULT: 'skipped',
       E2E_TEST_RESULT: 'skipped',
       A11Y_REPORT_RESULT: 'skipped',
-      PAGES_VERIFY_RESULT: 'skipped',
     });
     expect(missingAppFlag.status).not.toBe(0);
     expect(missingAppFlag.stdout + missingAppFlag.stderr).toContain('APP_OR_TESTS=<missing>');
@@ -4789,6 +4916,24 @@ process.exit(1);
     });
     expect(unsetDockerFlag.status).not.toBe(0);
     expect(unsetDockerFlag.stdout + unsetDockerFlag.stderr).toContain('DOCKER_OR_DEPS=<missing>');
+
+    const missingPagesFlag = await runGate({
+      PAGES_VERIFY: '',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+    });
+    expect(missingPagesFlag.status).not.toBe(0);
+    expect(missingPagesFlag.stdout + missingPagesFlag.stderr).toContain('PAGES_VERIFY=<missing>');
+
+    const unsetPagesFlag = await runGate({
+      PAGES_VERIFY: undefined,
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'skipped',
+    });
+    expect(unsetPagesFlag.status).not.toBe(0);
+    expect(unsetPagesFlag.stdout + unsetPagesFlag.stderr).toContain('PAGES_VERIFY=<missing>');
 
     // 3. Invalid flag values -> fails closed even if conditional jobs are skipped
     for (const badValue of ['yes', '1', 'TRUE', 'false ', 'null']) {
@@ -4806,12 +4951,22 @@ process.exit(1);
       });
       expect(invalidDocker.status).not.toBe(0);
       expect(invalidDocker.stdout + invalidDocker.stderr).toContain('failed closed');
+
+      const invalidPages = await runGate({
+        PAGES_VERIFY: badValue,
+        STORYBOOK_BUILD_RESULT: 'skipped',
+        STATIC_EXPORT_BUILD_RESULT: 'skipped',
+        PAGES_VERIFY_RESULT: 'skipped',
+      });
+      expect(invalidPages.status).not.toBe(0);
+      expect(invalidPages.stdout + invalidPages.stderr).toContain('failed closed');
     }
 
     // 4. Intentional false -> passes when filtered jobs are skipped, fails if a filtered job failed
     const intentionalDocsOnly = await runGate({
       APP_OR_TESTS: 'false',
       DOCKER_OR_DEPS: 'false',
+      PAGES_VERIFY: 'false',
       UNIT_TEST_RESULT: 'skipped',
       UNIT_TEST_DB_RESULT: 'skipped',
       NEXT_BUILD_RESULT: 'skipped',
@@ -4826,6 +4981,25 @@ process.exit(1);
     expect(intentionalDocsOnly.status).toBe(0);
     expect(intentionalDocsOnly.stdout).toContain('All required CI verification gates passed.');
 
+    // Portal-only PR: APP_OR_TESTS=false, DOCKER_OR_DEPS=false, PAGES_VERIFY=true
+    const portalOnlyPr = await runGate({
+      APP_OR_TESTS: 'false',
+      DOCKER_OR_DEPS: 'false',
+      PAGES_VERIFY: 'true',
+      UNIT_TEST_RESULT: 'skipped',
+      UNIT_TEST_DB_RESULT: 'skipped',
+      NEXT_BUILD_RESULT: 'skipped',
+      E2E_TEST_RESULT: 'skipped',
+      A11Y_REPORT_RESULT: 'skipped',
+      BUILD_RESULT: 'skipped',
+      CONTAINER_ARM64_RESULT: 'skipped',
+      STORYBOOK_BUILD_RESULT: 'success',
+      STATIC_EXPORT_BUILD_RESULT: 'success',
+      PAGES_VERIFY_RESULT: 'success',
+    });
+    expect(portalOnlyPr.status).toBe(0);
+    expect(portalOnlyPr.stdout).toContain('All required CI verification gates passed.');
+
     const intentionalFalseWithFailure = await runGate({
       DOCKER_OR_DEPS: 'false',
       BUILD_RESULT: 'failure',
@@ -4835,6 +5009,17 @@ process.exit(1);
     expect(intentionalFalseWithFailure.stdout + intentionalFalseWithFailure.stderr).toContain(
       'build (failure)'
     );
+
+    const intentionalPagesFalseWithFailure = await runGate({
+      PAGES_VERIFY: 'false',
+      STORYBOOK_BUILD_RESULT: 'skipped',
+      STATIC_EXPORT_BUILD_RESULT: 'skipped',
+      PAGES_VERIFY_RESULT: 'failure',
+    });
+    expect(intentionalPagesFalseWithFailure.status).not.toBe(0);
+    expect(
+      intentionalPagesFalseWithFailure.stdout + intentionalPagesFalseWithFailure.stderr
+    ).toContain('pages-verify (failure)');
 
     // 5. Expected-but-skipped (flag is true, but gated job was skipped) -> fails closed
     const expectedAppSkipped = await runGate({
@@ -4850,6 +5035,30 @@ process.exit(1);
     });
     expect(expectedDockerSkipped.status).not.toBe(0);
     expect(expectedDockerSkipped.stdout + expectedDockerSkipped.stderr).toContain('build (skipped)');
+
+    for (const [envKey, jobName] of [
+      ['STORYBOOK_BUILD_RESULT', 'storybook-build'],
+      ['STATIC_EXPORT_BUILD_RESULT', 'static-export-build'],
+      ['PAGES_VERIFY_RESULT', 'pages-verify'],
+    ] as const) {
+      const expectedPagesSkipped = await runGate({
+        APP_OR_TESTS: 'false',
+        DOCKER_OR_DEPS: 'false',
+        PAGES_VERIFY: 'true',
+        UNIT_TEST_RESULT: 'skipped',
+        UNIT_TEST_DB_RESULT: 'skipped',
+        NEXT_BUILD_RESULT: 'skipped',
+        E2E_TEST_RESULT: 'skipped',
+        A11Y_REPORT_RESULT: 'skipped',
+        BUILD_RESULT: 'skipped',
+        CONTAINER_ARM64_RESULT: 'skipped',
+        [envKey]: 'skipped',
+      });
+      expect(expectedPagesSkipped.status).not.toBe(0);
+      expect(expectedPagesSkipped.stdout + expectedPagesSkipped.stderr).toContain(
+        `${jobName} (skipped)`
+      );
+    }
 
     // 6. IS_PULL_REQUEST flag validation and dependency-review conditional gating
     const missingPrFlag = await runGate({
@@ -5020,8 +5229,12 @@ process.exit(1);
     );
     expect(filterStep?.id).toBe('filter');
     expect(filterStep?.run?.trim()).toBe('node scripts/classify-ci-changes.mjs');
+    expect(ciJobs.changes?.outputs?.pages_verify).toBe('${{ steps.filter.outputs.pages_verify }}');
     expect(ciJobs.build?.if).toContain("needs.changes.outputs.docker_or_deps == 'true'");
     expect(ciJobs['container-arm64']?.if).toContain("needs.changes.outputs.docker_or_deps == 'true'");
+    expect(ciJobs['storybook-build']?.if).toBe("needs.changes.outputs.pages_verify == 'true'");
+    expect(ciJobs['static-export-build']?.if).toBe("needs.changes.outputs.pages_verify == 'true'");
+    expect(ciJobs['pages-verify']?.if).toBe("needs.changes.outputs.pages_verify == 'true'");
 
     const tempRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-classify-step-'));
     const outputFile = path.join(tempRepo, 'github_output.txt');
@@ -5074,6 +5287,7 @@ process.exit(1);
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
 
       // 2. Empty diff fails closed to full matrix
@@ -5082,9 +5296,10 @@ process.exit(1);
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
 
-      // 3. Docs-only commit skips app and container jobs, unless ci:container label or non-PR event
+      // 3. Docs-only commit skips app, pages, and container jobs, unless ci:container label or non-PR event
       fs.writeFileSync(path.join(tempRepo, 'README.md'), '# Docs update\n');
       git(['add', 'README.md']);
       git(['commit', '-m', 'Docs update']);
@@ -5092,17 +5307,35 @@ process.exit(1);
         docs_only: 'true',
         app_or_tests: 'false',
         docker_or_deps: 'false',
+        pages_verify: 'false',
       });
       expect(await runFilterStep('pull_request', 'true')).toEqual({
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
       expect(await runFilterStep('push', 'false')).toEqual({
         docs_only: 'false',
         app_or_tests: 'true',
         docker_or_deps: 'true',
+        pages_verify: 'true',
       });
+
+      // 3b. Portal and docs/assets commits enable pages_verify=true while keeping app_or_tests=false and docker_or_deps=false
+      for (const pagesPath of ['docs-portal/.vitepress/config.mts', 'docs/assets/social-preview.png']) {
+        const absPagesPath = path.join(tempRepo, pagesPath);
+        fs.mkdirSync(path.dirname(absPagesPath), { recursive: true });
+        fs.writeFileSync(absPagesPath, `# touched ${pagesPath}\n`);
+        git(['add', pagesPath]);
+        git(['commit', '-m', `Touch ${pagesPath}`]);
+        expect(await runFilterStep('pull_request', 'false')).toEqual({
+          docs_only: 'true',
+          app_or_tests: 'false',
+          docker_or_deps: 'false',
+          pages_verify: 'true',
+        });
+      }
 
       // 4. All 19 container inputs + classifier itself trigger docker_or_deps=true
       const containerInputs = [
@@ -5141,6 +5374,7 @@ process.exit(1);
           docs_only: 'false',
           app_or_tests: 'true',
           docker_or_deps: 'true',
+          pages_verify: 'true',
         });
       }
     } finally {

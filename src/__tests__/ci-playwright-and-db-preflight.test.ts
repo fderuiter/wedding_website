@@ -57,7 +57,7 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
     expect(setupPlaywrightSteps.find((step) => step.id === 'playwright-cache')).toBeUndefined();
     expect(cacheStep?.with?.path).toBe('~/.cache/ms-playwright');
     expect(cacheStep?.with?.key).toBe(
-      "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
+      "${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}"
     );
     expect(cacheStep?.with?.['restore-keys']).toBeUndefined();
 

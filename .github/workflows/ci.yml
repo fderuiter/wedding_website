@@ -29,6 +29,7 @@ jobs:
       docs_only: ${{ steps.filter.outputs.docs_only }}
       app_or_tests: ${{ steps.filter.outputs.app_or_tests }}
       docker_or_deps: ${{ steps.filter.outputs.docker_or_deps }}
+      pages_verify: ${{ steps.filter.outputs.pages_verify }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -635,11 +636,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Setup Node.js and install dependencies
+      - name: Set up Node.js
         timeout-minutes: 5
-        uses: ./.github/actions/setup-node-deps
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          skip-next-typegen: 'true'
+          node-version-file: '.nvmrc'
 
       - name: Configure Docker Hub Registry Mirror
         timeout-minutes: 2
@@ -777,7 +778,7 @@ jobs:
         env:
           SKIP_IMAGE_BUILD: 'true'
           GHA_CACHE_SCOPE: app-amd64
-        run: npm run test:container -- --container-migration
+        run: node scripts/test-container.mjs --container-migration
 
   container-arm64:
     needs: [changes]
@@ -935,7 +936,7 @@ jobs:
 
   storybook-build:
     needs: [changes]
-    if: needs.changes.outputs.app_or_tests == 'true'
+    if: needs.changes.outputs.pages_verify == 'true'
     permissions:
       contents: read
       id-token: write
@@ -947,7 +948,7 @@ jobs:
 
   static-export-build:
     needs: [changes]
-    if: needs.changes.outputs.app_or_tests == 'true'
+    if: needs.changes.outputs.pages_verify == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -1299,7 +1300,7 @@ jobs:
 
   pages-verify:
     needs: [changes, docs-build, static-export-build, storybook-build]
-    if: needs.changes.outputs.app_or_tests == 'true'
+    if: needs.changes.outputs.pages_verify == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1427,6 +1428,7 @@ jobs:
         env:
           APP_OR_TESTS: ${{ needs.changes.outputs.app_or_tests }}
           DOCKER_OR_DEPS: ${{ needs.changes.outputs.docker_or_deps }}
+          PAGES_VERIFY: ${{ needs.changes.outputs.pages_verify }}
           IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
@@ -1457,6 +1459,7 @@ jobs:
 
           validate_flag "APP_OR_TESTS" "${APP_OR_TESTS:-}"
           validate_flag "DOCKER_OR_DEPS" "${DOCKER_OR_DEPS:-}"
+          validate_flag "PAGES_VERIFY" "${PAGES_VERIFY:-}"
           validate_flag "IS_PULL_REQUEST" "${IS_PULL_REQUEST:-}"
 
           if [ "${#INVALID_FLAGS[@]}" -gt 0 ]; then
@@ -1501,11 +1504,11 @@ jobs:
           check_conditional "unit-test" "$UNIT_TEST_RESULT" "$APP_OR_TESTS"
           check_conditional "unit-test-db" "$UNIT_TEST_DB_RESULT" "$APP_OR_TESTS"
           check_conditional "next-build" "$NEXT_BUILD_RESULT" "$APP_OR_TESTS"
-          check_conditional "storybook-build" "$STORYBOOK_BUILD_RESULT" "$APP_OR_TESTS"
-          check_conditional "static-export-build" "$STATIC_EXPORT_BUILD_RESULT" "$APP_OR_TESTS"
+          check_conditional "storybook-build" "$STORYBOOK_BUILD_RESULT" "$PAGES_VERIFY"
+          check_conditional "static-export-build" "$STATIC_EXPORT_BUILD_RESULT" "$PAGES_VERIFY"
           check_conditional "e2e-test" "$E2E_TEST_RESULT" "$APP_OR_TESTS"
           check_conditional "a11y-report" "$A11Y_REPORT_RESULT" "$APP_OR_TESTS"
-          check_conditional "pages-verify" "$PAGES_VERIFY_RESULT" "$APP_OR_TESTS"
+          check_conditional "pages-verify" "$PAGES_VERIFY_RESULT" "$PAGES_VERIFY"
 
           check_conditional "build" "$BUILD_RESULT" "$DOCKER_OR_DEPS"
           check_conditional "container-arm64" "$CONTAINER_ARM64_RESULT" "$DOCKER_OR_DEPS"
