@@ -69,6 +69,7 @@ interface ParsedWorkflowJob {
   'timeout-minutes'?: number;
   concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
   permissions?: Record<string, string>;
+  strategy?: { 'fail-fast'?: boolean | string; matrix?: Record<string, unknown> };
   env?: Record<string, string>;
   steps?: ParsedWorkflowStep[];
 }
@@ -2735,6 +2736,17 @@ process.exit(1);
       expect(failA11y.stdout + failA11y.stderr).toContain(`${jobName} (failure)`);
     }
 
+    for (const unitTestStatus of ['failure', 'cancelled'] as const) {
+      const failA11yUnitTest = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yUpstreamScript!], {
+        encoding: 'utf8',
+        env: { ...process.env, ...baseA11yEnv, UNIT_TEST_RESULT: unitTestStatus },
+      });
+      expect(failA11yUnitTest.status).toBe(1);
+      expect(failA11yUnitTest.stdout + failA11yUnitTest.stderr).toContain(
+        `unit-test (${unitTestStatus})`
+      );
+    }
+
     const baseCiEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
@@ -2803,6 +2815,31 @@ process.exit(1);
       expect(failCi.status).toBe(1);
       expect(failCi.stdout + failCi.stderr).toContain(`${jobName} (skipped)`);
     }
+
+    for (const unitTestStatus of ['failure', 'cancelled'] as const) {
+      const failCiUnitTest = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
+        encoding: 'utf8',
+        env: { ...process.env, ...baseCiEnv, UNIT_TEST_RESULT: unitTestStatus },
+      });
+      expect(failCiUnitTest.status).toBe(1);
+      expect(failCiUnitTest.stdout + failCiUnitTest.stderr).toContain(
+        `unit-test (${unitTestStatus})`
+      );
+    }
+  });
+
+  it('scopes unit-test fail-fast to pull requests in ci.yml while preserving fail-fast: false on publish-artifact.yml release matrices', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const publishJobs = parseWorkflowJobs(publishWorkflow);
+
+    expect(ciJobs['unit-test']?.['timeout-minutes']).toBe(20);
+    expect(ciJobs['unit-test']?.strategy?.['fail-fast']).toBe(
+      "${{ github.event_name == 'pull_request' }}"
+    );
+    expect(ciJobs['unit-test']?.strategy?.matrix).toEqual({ shard: [1, 2, 3] });
+
+    expect(publishJobs.build?.strategy?.['fail-fast']).toBe(false);
+    expect(publishJobs['upload-sarif']?.strategy?.['fail-fast']).toBe(false);
   });
 
   it('verifies SHA256SUMS for pages-bundle, storybook-static, and release.yml assets and fails closed on modified or deleted files', () => {
