@@ -557,5 +557,6 @@ Configure the following GitHub Environment and repository **Variables** (**Setti
 | `GCP_SERVICE_ACCOUNT` | Google Cloud Service Account email impersonated via Workload Identity Federation | `deploy-provider.yml` |
 | `PRODUCTION_ROLLBACK_ENVIRONMENT` | Optional unguarded GitHub Environment name (e.g., `production-rollback`) for automated production rollback credential resolution | `deploy.yml` |
 | `STAGING_ROLLBACK_ENVIRONMENT` | Optional unguarded GitHub Environment name for automated staging rollback credential resolution | `deploy.yml` |
+| `DOCKERHUB_REPOSITORY` | Optional lowercase Docker Hub `<namespace>/<repository>` slug override (defaults to `${DOCKERHUB_USERNAME}/<repo-name>` derived from `GITHUB_REPOSITORY`) | `publish-artifact.yml` |
 
 Application runtime secrets (`ADMIN_PASSWORD`, `GUEST_PASSCODE`, `GUEST_SESSION_SECRET`, `S3_*`, `STRIPE_*`) are configured directly in the target hosting provider rather than GitHub Actions.

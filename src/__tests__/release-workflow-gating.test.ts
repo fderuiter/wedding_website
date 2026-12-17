@@ -1185,7 +1185,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           execFileSync('git', ['tag', '-d', t], { cwd: repoDir, stdio: 'ignore' });
         }
 
-        // 1. First stable v0.1.0 tag push publishes version, SHA, and :latest across registries
+        // 1. First stable v0.1.0 tag push publishes version, SHA, and :latest across separated GHCR and Docker Hub outputs
         execFileSync('git', ['tag', 'v0.1.0'], { cwd: repoDir, stdio: 'ignore' });
         const initialOutputs = runComputeMeta(computeTagScript, {
           GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
@@ -1194,8 +1194,60 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         });
         expect(initialOutputs).toContain('tag_name=v0.1.0');
         expect(initialOutputs).toContain('primary_uri=ghcr.io/fderuiter/wedding_website:v0.1.0');
+        expect(initialOutputs).toContain('dockerhub_repository=fderuiter/wedding_website');
         expect(initialOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:v0.1.0,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest,fderuiter/wedding-website:v0.1.0,fderuiter/wedding-website:${sampleSha},fderuiter/wedding-website:latest`
+          `tags=ghcr.io/fderuiter/wedding_website:v0.1.0,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest`
+        );
+        expect(initialOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:v0.1.0,fderuiter/wedding_website:${sampleSha},fderuiter/wedding_website:latest`
+        );
+
+        // 1b. Optional VAR_DOCKERHUB_REPOSITORY overrides default slug; invalid slugs fail closed; missing secrets emit empty dockerhub outputs
+        const customSlugOutputs = runComputeMeta(computeTagScript, {
+          GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
+          GITHUB_REF: 'refs/tags/v0.1.0',
+          GITHUB_REF_NAME: 'v0.1.0',
+          VAR_DOCKERHUB_REPOSITORY: 'custom-org/wedding-site',
+        });
+        expect(customSlugOutputs).toContain('dockerhub_repository=custom-org/wedding-site');
+        expect(customSlugOutputs).toContain(
+          `dockerhub_tags=custom-org/wedding-site:v0.1.0,custom-org/wedding-site:${sampleSha},custom-org/wedding-site:latest`
+        );
+
+        const noSecretsOutputs = runComputeMeta(computeTagScript, {
+          GITHUB_REPOSITORY: 'FdeRuiter/Wedding_Website',
+          GITHUB_REF: 'refs/tags/v0.1.0',
+          GITHUB_REF_NAME: 'v0.1.0',
+          DOCKERHUB_USERNAME: '',
+          DOCKERHUB_TOKEN: '',
+          VAR_DOCKERHUB_REPOSITORY: 'custom-org/wedding-site',
+        });
+        expect(noSecretsOutputs).toContain('dockerhub_repository=\n');
+        expect(noSecretsOutputs).toContain('dockerhub_tags=\n');
+
+        fs.writeFileSync(outputFile, '');
+        const invalidSlugRes = spawnSync('bash', ['-eo', 'pipefail', '-c', computeTagScript], {
+          cwd: repoDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GITHUB_OUTPUT: outputFile,
+            REGISTRY: 'ghcr.io',
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            GITHUB_SHA: sampleSha,
+            EVENT_NAME: 'push',
+            GITHUB_REF: 'refs/tags/v0.1.0',
+            GITHUB_REF_NAME: 'v0.1.0',
+            RAW_INPUT_TAG: '',
+            INPUT_COMMIT_SHA: '',
+            DOCKERHUB_USERNAME: 'fderuiter',
+            DOCKERHUB_TOKEN: 'dckr_pat_test',
+            VAR_DOCKERHUB_REPOSITORY: 'Invalid_Upper/Bad Repo',
+          },
+        });
+        expect(invalidSlugRes.status).not.toBe(0);
+        expect(invalidSlugRes.stdout + invalidSlugRes.stderr).toContain(
+          'Invalid Docker Hub repository slug'
         );
 
         // 2. Pre-release v* tag publishes version + SHA without overwriting :latest on either registry
@@ -1205,7 +1257,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           GITHUB_REF_NAME: 'v0.2.0-rc.1',
         });
         expect(preReleaseOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:v0.2.0-rc.1,ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:v0.2.0-rc.1,fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:v0.2.0-rc.1,ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(preReleaseOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:v0.2.0-rc.1,fderuiter/wedding_website:${sampleSha}`
         );
         expect(preReleaseOutputs).not.toContain(':latest');
 
@@ -1218,7 +1273,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         });
         expect(maintenanceOutputs).toContain('tag_name=v1.4.3');
         expect(maintenanceOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:v1.4.3,ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:v1.4.3,fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:v1.4.3,ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(maintenanceOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:v1.4.3,fderuiter/wedding_website:${sampleSha}`
         );
         expect(maintenanceOutputs).not.toContain(':latest');
 
@@ -1230,7 +1288,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           GITHUB_REF_NAME: 'v2.1.0',
         });
         expect(highestStableOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:v2.1.0,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest,fderuiter/wedding-website:v2.1.0,fderuiter/wedding-website:${sampleSha},fderuiter/wedding-website:latest`
+          `tags=ghcr.io/fderuiter/wedding_website:v2.1.0,ghcr.io/fderuiter/wedding_website:${sampleSha},ghcr.io/fderuiter/wedding_website:latest`
+        );
+        expect(highestStableOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:v2.1.0,fderuiter/wedding_website:${sampleSha},fderuiter/wedding_website:latest`
         );
 
         // 5. Default-branch build without version tag and manual workflow_dispatch runs never publish :latest
@@ -1240,7 +1301,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           GITHUB_REF_NAME: 'main',
         });
         expect(mainUntaggedOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(mainUntaggedOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
         );
         expect(mainUntaggedOutputs).not.toContain(':latest');
 
@@ -1251,7 +1315,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           INPUT_COMMIT_SHA: sampleSha,
         });
         expect(manualMainDispatchOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(manualMainDispatchOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
         );
         expect(manualMainDispatchOutputs).not.toContain(':latest');
 
@@ -1270,7 +1337,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           GITHUB_REF_NAME: 'feature/test-branch',
         });
         expect(branchOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(branchOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
         );
         expect(branchOutputs).not.toContain(':latest');
 
@@ -1285,7 +1355,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         });
         expect(manualCommitShaOutputs).toContain(`tag_name=${sampleSha}`);
         expect(manualCommitShaOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(manualCommitShaOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
         );
         expect(manualCommitShaOutputs).not.toContain(':latest');
 
@@ -1300,7 +1373,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         });
         expect(manualCustomTagOutputs).toContain('tag_name=hotfix-20261122');
         expect(manualCustomTagOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:hotfix-20261122,ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:hotfix-20261122,fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:hotfix-20261122,ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(manualCustomTagOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:hotfix-20261122,fderuiter/wedding_website:${sampleSha}`
         );
         expect(manualCustomTagOutputs).not.toContain(':latest');
 
@@ -1315,7 +1391,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         });
         expect(shaOutputs).toContain(`tag_name=${sampleSha}`);
         expect(shaOutputs).toContain(
-          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha},fderuiter/wedding-website:${sampleSha}`
+          `tags=ghcr.io/fderuiter/wedding_website:${sampleSha}`
+        );
+        expect(shaOutputs).toContain(
+          `dockerhub_tags=fderuiter/wedding_website:${sampleSha}`
         );
         expect(shaOutputs).not.toContain(':latest');
       }
@@ -1394,12 +1473,19 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(uploadSarifJobSection).toContain("category: 'trivy-${{ matrix.arch }}'");
     expect(uploadSarifJobSection).not.toContain('actions/checkout');
 
-    // Verify publish job step ordering: download -> verify SBOMs -> scoped DOCKER_CONFIG -> login -> skopeo inspect & copy --preserve-digests -> merge -> index SBOM -> v4.2.2 per-arch & index provenance + SPDX SBOM attestations -> DOCKER_CONFIG cleanup
+    // Verify publish job step ordering (GHCR-only, fail-closed): download -> verify SBOMs -> scoped DOCKER_CONFIG -> GHCR login -> skopeo inspect & copy --preserve-digests -> merge -> index SBOM -> v4.2.2 per-arch & index GHCR provenance + SPDX SBOM attestations -> upload verified SBOM artifact -> DOCKER_CONFIG cleanup -> summary
     const publishJobSection = extractJobSection(publishWorkflow, 'publish');
+    const mirrorJobSection = extractJobSection(publishWorkflow, 'mirror-dockerhub');
     expect(publishJobSection).toContain('needs: [preflight, build]');
     expect(publishJobSection).toContain(
       "(needs.build.result == 'success' || (needs.preflight.outputs.promote_existing == 'true' && needs.build.result == 'skipped'))"
     );
+
+    // Canonical publish job must contain zero references to Docker Hub
+    expect(publishJobSection).not.toContain('DOCKERHUB_USERNAME');
+    expect(publishJobSection).not.toContain('DOCKERHUB_TOKEN');
+    expect(publishJobSection).not.toContain('dockerhub_repository');
+    expect(publishJobSection).not.toContain('docker.io');
 
     const downloadIdx = publishJobSection.indexOf('actions/download-artifact@');
     const verifySbomIdx = publishJobSection.indexOf('- name: Verify Per-Architecture SPDX SBOM Artifacts');
@@ -1415,9 +1501,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const primaryAmd64SbomIdx = publishJobSection.indexOf('- name: Attest amd64 SPDX SBOM');
     const primaryArm64SbomIdx = publishJobSection.indexOf('- name: Attest arm64 SPDX SBOM');
     const primaryIndexSbomIdx = publishJobSection.indexOf('- name: Attest Index SPDX SBOM');
-    const secondaryAttestIdx = publishJobSection.indexOf(
-      '- name: Attest Docker Hub Build Provenance (optional)'
-    );
+    const uploadSbomArtifactIdx = publishJobSection.indexOf('- name: Upload Verified SPDX SBOM Artifact');
 
     expect(downloadIdx).toBeGreaterThan(-1);
     expect(verifySbomIdx).toBeGreaterThan(downloadIdx);
@@ -1433,43 +1517,90 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(primaryAmd64SbomIdx).toBeGreaterThan(primaryAttestIdx);
     expect(primaryArm64SbomIdx).toBeGreaterThan(primaryAmd64SbomIdx);
     expect(primaryIndexSbomIdx).toBeGreaterThan(primaryArm64SbomIdx);
-    expect(secondaryAttestIdx).toBeGreaterThan(primaryIndexSbomIdx);
+    expect(uploadSbomArtifactIdx).toBeGreaterThan(primaryIndexSbomIdx);
 
     expect(publishJobSection).not.toContain('c0744595e72338575084a4bf85ed76e1eb521ddf');
     expect(
       publishJobSection.match(
         /uses:\s*actions\/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4\.2\.2/g
       )
-    ).toHaveLength(6);
+    ).toHaveLength(3);
     expect(
       publishJobSection.match(
         /uses:\s*actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4\.2\.2/g
       )
-    ).toHaveLength(6);
+    ).toHaveLength(3);
     expect(publishJobSection).toContain('subject-digest: ${{ steps.merge.outputs.amd64_digest }}');
     expect(publishJobSection).toContain('subject-digest: ${{ steps.merge.outputs.arm64_digest }}');
     expect(publishJobSection).toContain('sbom-path: /tmp/oci-handoff/sbom-amd64.spdx.json');
     expect(publishJobSection).toContain('sbom-path: /tmp/oci-handoff/sbom-arm64.spdx.json');
     expect(publishJobSection).toContain('sbom-path: /tmp/oci-handoff/sbom-index.spdx.json');
-    expect(publishJobSection).toContain('subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}');
-    expect(publishJobSection).toContain('subject-digest: ${{ steps.merge.outputs.dockerhub_digest }}');
-    expect(publishJobSection).toContain('create-storage-record: false');
+    expect(publishJobSection).toContain('name: published-spdx-sboms');
     expect(publishJobSection).toContain('image_uri: ${{ needs.preflight.outputs.primary_uri }}');
     expect(publishJobSection).toContain('image_tag: ${{ needs.preflight.outputs.tag_name }}');
     expect(publishJobSection).toContain('image_digest: ${{ steps.merge.outputs.digest }}');
+    expect(publishJobSection).toContain('amd64_digest: ${{ steps.merge.outputs.amd64_digest }}');
+    expect(publishJobSection).toContain('arm64_digest: ${{ steps.merge.outputs.arm64_digest }}');
     const cleanupDockerIdx = publishJobSection.indexOf('- name: Clean Up Scoped Registry Auth Directory');
     const summaryIdx = publishJobSection.indexOf('- name: Summary');
-    expect(cleanupDockerIdx).toBeGreaterThan(secondaryAttestIdx);
+    expect(cleanupDockerIdx).toBeGreaterThan(uploadSbomArtifactIdx);
     expect(summaryIdx).toBeGreaterThan(cleanupDockerIdx);
 
-    // Verify GHCR per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations and Docker Hub per-architecture provenance always stay active
+    // Verify mirror-dockerhub job is isolated, checkout-free, non-blocking, least-privilege, and preserves all 6 Docker Hub attestations
+    expect(mirrorJobSection).toContain('needs: [preflight, publish]');
+    expect(mirrorJobSection).toContain("if: needs.preflight.outputs.dockerhub_repository != ''");
+    expect(mirrorJobSection).toContain('continue-on-error: true');
+    expect(mirrorJobSection).not.toContain('actions/checkout');
+    expect(mirrorJobSection).not.toContain('packages: write');
+    expect(mirrorJobSection).not.toContain('security-events: write');
+    expect(
+      mirrorJobSection.match(
+        /uses:\s*actions\/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4\.2\.2/g
+      )
+    ).toHaveLength(3);
+    expect(
+      mirrorJobSection.match(
+        /uses:\s*actions\/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4\.2\.2/g
+      )
+    ).toHaveLength(3);
+    expect(mirrorJobSection).toContain('subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}');
+    expect(mirrorJobSection).toContain('subject-digest: ${{ steps.merge-dockerhub.outputs.dockerhub_digest }}');
+    expect(mirrorJobSection).toContain('create-storage-record: false');
+    expect(mirrorJobSection).toContain('::warning::');
+
+    // Verify GHCR per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations and mirror-dockerhub attestations stay active
     const parsedPublishDoc = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
+      on?: {
+        workflow_call?: {
+          outputs?: Record<string, { value?: string }>;
+        };
+      };
       jobs?: {
         publish?: {
+          'continue-on-error'?: boolean;
           steps?: Array<{ name?: string; if?: string; uses?: string }>;
+        };
+        'mirror-dockerhub'?: {
+          needs?: string[];
+          if?: string;
+          'continue-on-error'?: boolean;
+          'timeout-minutes'?: number;
+          permissions?: Record<string, string>;
+          steps?: Array<{ name?: string; if?: string; uses?: string; 'timeout-minutes'?: number }>;
         };
       };
     };
+    expect(parsedPublishDoc.jobs?.publish?.['continue-on-error']).toBeUndefined();
+    expect(parsedPublishDoc.on?.workflow_call?.outputs?.image_uri?.value).toBe(
+      '${{ jobs.publish.outputs.image_uri }}'
+    );
+    expect(parsedPublishDoc.on?.workflow_call?.outputs?.image_tag?.value).toBe(
+      '${{ jobs.publish.outputs.image_tag }}'
+    );
+    expect(parsedPublishDoc.on?.workflow_call?.outputs?.image_digest?.value).toBe(
+      '${{ jobs.publish.outputs.image_digest }}'
+    );
+
     const publishSteps = parsedPublishDoc.jobs?.publish?.steps ?? [];
     const findPublishStep = (name: string) => publishSteps.find((step) => step.name === name);
 
@@ -1486,21 +1617,44 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     for (const activeStepName of [
       'Attest Build Provenance',
       'Attest Index SPDX SBOM',
-      'Attest Docker Hub amd64 Build Provenance (optional)',
-      'Attest Docker Hub arm64 Build Provenance (optional)',
-      'Attest Docker Hub Build Provenance (optional)',
-      'Attest Docker Hub Index SPDX SBOM (optional)',
     ]) {
       expect(findPublishStep(activeStepName)?.if ?? '').not.toContain('promote_existing');
     }
-    for (const dockerHubPerArchProvenanceStepName of [
+
+    const mirrorJob = parsedPublishDoc.jobs?.['mirror-dockerhub'];
+    expect(mirrorJob?.needs).toEqual(['preflight', 'publish']);
+    expect(mirrorJob?.if).toBe("needs.preflight.outputs.dockerhub_repository != ''");
+    expect(mirrorJob?.['continue-on-error']).toBe(true);
+    expect(mirrorJob?.['timeout-minutes']).toBeGreaterThanOrEqual(1);
+    expect(mirrorJob?.['timeout-minutes']).toBeLessThanOrEqual(60);
+    expect(mirrorJob?.permissions).toEqual({
+      contents: 'read',
+      packages: 'read',
+      'id-token': 'write',
+      attestations: 'write',
+    });
+
+    const mirrorSteps = mirrorJob?.steps ?? [];
+    const findMirrorStep = (name: string) => mirrorSteps.find((step) => step.name === name);
+    for (const dockerHubAttestStepName of [
       'Attest Docker Hub amd64 Build Provenance (optional)',
       'Attest Docker Hub arm64 Build Provenance (optional)',
+      'Attest Docker Hub Build Provenance (optional)',
+      'Attest Docker Hub amd64 SPDX SBOM (optional)',
+      'Attest Docker Hub arm64 SPDX SBOM (optional)',
+      'Attest Docker Hub Index SPDX SBOM (optional)',
     ]) {
-      expect(findPublishStep(dockerHubPerArchProvenanceStepName)?.if ?? '').toBe(
-        "needs.preflight.outputs.dockerhub_repository != '' && steps.merge.outputs.dockerhub_digest != ''"
+      expect(findMirrorStep(dockerHubAttestStepName)?.if ?? '').toBe(
+        "steps.merge-dockerhub.outputs.dockerhub_digest != ''"
       );
     }
+    expect(findMirrorStep('Clean Up Scoped Registry Auth Directory')?.if).toBe('always()');
+    expect(findMirrorStep('Report Docker Hub Mirror Failure')?.if).toBe('failure()');
+
+    // Downstream release.yml and deploy.yml gate on canonical GHCR workflow completion/publish outputs and remain unblocked when mirror-dockerhub fails with continue-on-error: true
+    expect(releaseWorkflow).toContain("github.event.workflow_run.conclusion == 'success'");
+    expect(deployWorkflow).toContain('needs.publish-artifact.outputs.image_digest');
+    expect(deployWorkflow).toContain("needs.publish-artifact.result == 'success'");
   });
 
   it('isolates GHA cache_from in docker-compose.ci.yml, persists BuildKit cache mounts, skips PR mode=max writes, deduplicates amd64 Next.js and Storybook builds, and smoke-tests arm64 in CI', () => {
@@ -1685,7 +1839,7 @@ process.exit(1);
       expect(tamperRes.stdout + tamperRes.stderr).toContain('OCI archive digest mismatch');
       expect(fs.readFileSync(callsFile, 'utf8')).not.toContain('copy --preserve-digests');
 
-      // 2. Valid amd64 + arm64 archives push via skopeo copy --preserve-digests to GHCR and docker.io/
+      // 2. Valid amd64 + arm64 archives push via skopeo copy --preserve-digests to GHCR only (Docker Hub mirroring is isolated to mirror-dockerhub)
       fs.writeFileSync(callsFile, '');
       const okRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyAndPushScript!], {
         encoding: 'utf8',
@@ -1693,7 +1847,6 @@ process.exit(1);
           ...process.env,
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-          DOCKERHUB_REPOSITORY: 'fderuiter/wedding-website',
         },
       });
       expect(okRes.status).toBe(0);
@@ -1702,14 +1855,9 @@ process.exit(1);
         `copy --preserve-digests oci-archive:/tmp/oci-handoff/oci-amd64.tar docker://ghcr.io/fderuiter/wedding_website@${amd64Digest}`
       );
       expect(calls).toContain(
-        `copy --preserve-digests oci-archive:/tmp/oci-handoff/oci-amd64.tar docker://docker.io/fderuiter/wedding-website@${amd64Digest}`
-      );
-      expect(calls).toContain(
         `copy --preserve-digests oci-archive:/tmp/oci-handoff/oci-arm64.tar docker://ghcr.io/fderuiter/wedding_website@${arm64Digest}`
       );
-      expect(calls).toContain(
-        `copy --preserve-digests oci-archive:/tmp/oci-handoff/oci-arm64.tar docker://docker.io/fderuiter/wedding-website@${arm64Digest}`
-      );
+      expect(calls).not.toContain('docker.io/');
     } finally {
       fs.rmSync(handoffDir, { recursive: true, force: true });
       fs.rmSync(digestsDir, { recursive: true, force: true });
@@ -1717,16 +1865,25 @@ process.exit(1);
     }
   });
 
-  it('merges verified amd64 and arm64 digests into multi-platform OCI indexes on GHCR and Docker Hub and fails closed if either architecture manifest is missing', () => {
-    const runBlocks = extractRunBlocks(publishWorkflow);
-    const mergeScript = runBlocks.find((block) => block.includes('docker buildx imagetools create'));
+  it('merges verified amd64 and arm64 digests into multi-platform OCI indexes on GHCR and mirrors separately in mirror-dockerhub while failing closed if either architecture manifest or revision is missing', () => {
+    const publishRunBlocks = extractRunBlocks(extractJobSection(publishWorkflow, 'publish'));
+    const mirrorRunBlocks = extractRunBlocks(extractJobSection(publishWorkflow, 'mirror-dockerhub'));
+    const mergeScript = publishRunBlocks.find((block) => block.includes('docker buildx imagetools create'));
+    const mirrorCopyScript = mirrorRunBlocks.find((block) => block.includes('skopeo copy --preserve-digests'));
+    const mirrorMergeScript = mirrorRunBlocks.find((block) => block.includes('docker buildx imagetools create'));
+    const mirrorFailureScript = mirrorRunBlocks.find((block) => block.includes('::warning::'));
     expect(mergeScript).toBeDefined();
+    expect(mirrorCopyScript).toBeDefined();
+    expect(mirrorMergeScript).toBeDefined();
+    expect(mirrorFailureScript).toBeDefined();
 
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-merge-test-'));
     const binDir = path.join(tempDir, 'bin');
     const digestsDir = path.join('/tmp', 'digests');
     const outputFile = path.join(tempDir, 'github_output.txt');
+    const summaryFile = path.join(tempDir, 'github_step_summary.md');
     const callsFile = path.join(tempDir, 'docker_calls.log');
+    const skopeoCallsFile = path.join(tempDir, 'skopeo_calls.log');
 
     const amd64Digest = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
     const arm64Digest = 'sha256:2222222222222222222222222222222222222222222222222222222222222222';
@@ -1739,7 +1896,21 @@ process.exit(1);
       fs.writeFileSync(path.join(digestsDir, 'amd64.digest'), `${amd64Digest}\n`);
       fs.writeFileSync(path.join(digestsDir, 'arm64.digest'), `${arm64Digest}\n`);
       fs.writeFileSync(outputFile, '');
+      fs.writeFileSync(summaryFile, '');
       fs.writeFileSync(callsFile, '');
+      fs.writeFileSync(skopeoCallsFile, '');
+
+      const skopeoShim = path.join(binDir, 'skopeo');
+      fs.writeFileSync(
+        skopeoShim,
+        `#!/usr/bin/env node
+const fs = require('fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(skopeoCallsFile)}, args.join(' ') + '\\n');
+process.exit(0);
+`,
+        { mode: 0o755 }
+      );
 
       const dockerShim = path.join(binDir, 'docker');
       fs.writeFileSync(
@@ -1784,6 +1955,7 @@ process.exit(1);
       );
       fs.chmodSync(dockerShim, 0o755);
 
+      // 1. Canonical GHCR merge in publish job handles GHCR tags only
       const okRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mergeScript!], {
         encoding: 'utf8',
         env: {
@@ -1791,50 +1963,110 @@ process.exit(1);
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           GITHUB_OUTPUT: outputFile,
           IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-          DOCKERHUB_REPOSITORY: 'fderuiter/wedding-website',
           PRIMARY_URI: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
-          TAGS: 'ghcr.io/fderuiter/wedding_website:v0.1.0,ghcr.io/fderuiter/wedding_website:latest,fderuiter/wedding-website:v0.1.0,fderuiter/wedding-website:latest',
+          TAGS: 'ghcr.io/fderuiter/wedding_website:v0.1.0,ghcr.io/fderuiter/wedding_website:latest',
           RESOLVED_SHA: resolvedSha,
         },
       });
       expect(okRes.status).toBe(0);
       const mergeOutputs = fs.readFileSync(outputFile, 'utf8');
+      expect(mergeOutputs).toContain(`amd64_digest=${amd64Digest}`);
+      expect(mergeOutputs).toContain(`arm64_digest=${arm64Digest}`);
       expect(mergeOutputs).toContain(`digest=${mergedDigest}`);
-      expect(mergeOutputs).toContain(`dockerhub_digest=${mergedDigest}`);
+      expect(mergeOutputs).not.toContain('dockerhub_digest=');
 
       const calls = fs.readFileSync(callsFile, 'utf8');
       expect(calls).toContain(
         `buildx imagetools create --tag ghcr.io/fderuiter/wedding_website:v0.1.0 --tag ghcr.io/fderuiter/wedding_website:latest --annotation index:org.opencontainers.image.revision=${resolvedSha} ghcr.io/fderuiter/wedding_website@${amd64Digest} ghcr.io/fderuiter/wedding_website@${arm64Digest}`
       );
-      expect(calls).toContain(
-        `buildx imagetools create --tag fderuiter/wedding-website:v0.1.0 --tag fderuiter/wedding-website:latest --annotation index:org.opencontainers.image.revision=${resolvedSha} fderuiter/wedding-website@${amd64Digest} fderuiter/wedding-website@${arm64Digest}`
-      );
-      expect(calls).toContain(
-        'buildx imagetools inspect --format {{.Manifest.Digest}} fderuiter/wedding-website:v0.1.0'
-      );
-      expect(calls).toContain('buildx imagetools inspect --raw fderuiter/wedding-website:v0.1.0');
+      expect(calls).not.toContain('wedding-website');
 
-      // Verify missing linux/arm64 manifest on Docker Hub also fails closed
-      const dockerHubFailRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mergeScript!], {
+      // 2. mirror-dockerhub copies immutable digests from GHCR to Docker Hub and merges/verifies the Docker Hub index
+      const mirrorCopyRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mirrorCopyScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
+          DOCKERHUB_REPOSITORY: 'fderuiter/wedding_website',
+          AMD64_DIGEST: amd64Digest,
+          ARM64_DIGEST: arm64Digest,
+        },
+      });
+      expect(mirrorCopyRes.status).toBe(0);
+      const skopeoCalls = fs.readFileSync(skopeoCallsFile, 'utf8');
+      expect(skopeoCalls).toContain(
+        `copy --preserve-digests docker://ghcr.io/fderuiter/wedding_website@${amd64Digest} docker://docker.io/fderuiter/wedding_website@${amd64Digest}`
+      );
+      expect(skopeoCalls).toContain(
+        `copy --preserve-digests docker://ghcr.io/fderuiter/wedding_website@${arm64Digest} docker://docker.io/fderuiter/wedding_website@${arm64Digest}`
+      );
+
+      fs.writeFileSync(outputFile, '');
+      fs.writeFileSync(callsFile, '');
+      const mirrorMergeRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mirrorMergeScript!], {
         encoding: 'utf8',
         env: {
           ...process.env,
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           GITHUB_OUTPUT: outputFile,
-          IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-          DOCKERHUB_REPOSITORY: 'fderuiter/wedding-website',
-          PRIMARY_URI: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
-          TAGS: 'ghcr.io/fderuiter/wedding_website:v0.1.0,fderuiter/wedding-website:v0.1.0',
+          DOCKERHUB_REPOSITORY: 'fderuiter/wedding_website',
+          DOCKERHUB_TAGS: 'fderuiter/wedding_website:v0.1.0,fderuiter/wedding_website:latest',
+          AMD64_DIGEST: amd64Digest,
+          ARM64_DIGEST: arm64Digest,
+          RESOLVED_SHA: resolvedSha,
+        },
+      });
+      expect(mirrorMergeRes.status).toBe(0);
+      expect(fs.readFileSync(outputFile, 'utf8')).toContain(`dockerhub_digest=${mergedDigest}`);
+      const mirrorCalls = fs.readFileSync(callsFile, 'utf8');
+      expect(mirrorCalls).toContain(
+        `buildx imagetools create --tag fderuiter/wedding_website:v0.1.0 --tag fderuiter/wedding_website:latest --annotation index:org.opencontainers.image.revision=${resolvedSha} fderuiter/wedding_website@${amd64Digest} fderuiter/wedding_website@${arm64Digest}`
+      );
+      expect(mirrorCalls).toContain(
+        'buildx imagetools inspect --format {{.Manifest.Digest}} fderuiter/wedding_website:v0.1.0'
+      );
+      expect(mirrorCalls).toContain('buildx imagetools inspect --raw fderuiter/wedding_website:v0.1.0');
+
+      // 3. Missing linux/arm64 manifest on Docker Hub fails mirror-dockerhub merge step
+      const dockerHubFailRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mirrorMergeScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
+          GITHUB_OUTPUT: outputFile,
+          DOCKERHUB_REPOSITORY: 'fderuiter/wedding_website',
+          DOCKERHUB_TAGS: 'fderuiter/wedding_website:v0.1.0',
+          AMD64_DIGEST: amd64Digest,
+          ARM64_DIGEST: arm64Digest,
           RESOLVED_SHA: resolvedSha,
           OMIT_DOCKERHUB_ARM64: 'true',
         },
       });
       expect(dockerHubFailRes.status).not.toBe(0);
       expect(dockerHubFailRes.stdout + dockerHubFailRes.stderr).toContain(
-        "Published multi-platform index 'fderuiter/wedding-website:v0.1.0' is missing linux/arm64 manifest"
+        "Published multi-platform index 'fderuiter/wedding_website:v0.1.0' is missing linux/arm64 manifest"
       );
 
-      // Verify index:org.opencontainers.image.revision annotation is stamped on GHCR and Docker Hub indexes when REVISION is set
+      // 4. Failure reporter in mirror-dockerhub emits a GitHub Actions warning annotation and step summary
+      const failureReportRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mirrorFailureScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_STEP_SUMMARY: summaryFile,
+          DOCKERHUB_REPOSITORY: 'fderuiter/wedding_website',
+          PRIMARY_URI: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
+          IMAGE_DIGEST: mergedDigest,
+        },
+      });
+      expect(failureReportRes.status).toBe(0);
+      expect(failureReportRes.stdout).toContain('::warning::');
+      expect(failureReportRes.stdout).toContain('fderuiter/wedding_website');
+      const failureSummary = fs.readFileSync(summaryFile, 'utf8');
+      expect(failureSummary).toContain('Docker Hub Mirror Failed (Non-Blocking)');
+      expect(failureSummary).toContain(mergedDigest);
+
+      // 5. Verify index:org.opencontainers.image.revision annotation is stamped on GHCR and Docker Hub indexes when REVISION is set
       fs.writeFileSync(callsFile, '');
       const revisionSha = 'abcdef0123456789abcdef0123456789abcdef01';
       const revRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mergeScript!], {
@@ -1844,10 +2076,9 @@ process.exit(1);
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           GITHUB_OUTPUT: outputFile,
           IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-          DOCKERHUB_REPOSITORY: 'fderuiter/wedding-website',
           PRIMARY_URI: `ghcr.io/fderuiter/wedding_website:${revisionSha}`,
           REVISION: revisionSha,
-          TAGS: `ghcr.io/fderuiter/wedding_website:${revisionSha},fderuiter/wedding-website:${revisionSha}`,
+          TAGS: `ghcr.io/fderuiter/wedding_website:${revisionSha}`,
         },
       });
       expect(revRes.status).toBe(0);
@@ -1855,11 +2086,8 @@ process.exit(1);
       expect(revCalls).toContain(
         `buildx imagetools create --tag ghcr.io/fderuiter/wedding_website:${revisionSha} --annotation index:org.opencontainers.image.revision=${revisionSha} ghcr.io/fderuiter/wedding_website@${amd64Digest} ghcr.io/fderuiter/wedding_website@${arm64Digest}`
       );
-      expect(revCalls).toContain(
-        `buildx imagetools create --tag fderuiter/wedding-website:${revisionSha} --annotation index:org.opencontainers.image.revision=${revisionSha} fderuiter/wedding-website@${amd64Digest} fderuiter/wedding-website@${arm64Digest}`
-      );
 
-      // Verify missing linux/arm64 manifest in merged index fails closed
+      // 6. Verify missing linux/arm64 manifest in merged GHCR index fails closed
       const failRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mergeScript!], {
         encoding: 'utf8',
         env: {
@@ -1867,7 +2095,6 @@ process.exit(1);
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           GITHUB_OUTPUT: outputFile,
           IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-          DOCKERHUB_REPOSITORY: '',
           PRIMARY_URI: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
           TAGS: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
           RESOLVED_SHA: resolvedSha,
@@ -1876,7 +2103,7 @@ process.exit(1);
       });
       expect(failRes.status).not.toBe(0);
 
-      // Verify missing org.opencontainers.image.revision annotation in merged index fails closed before attestation
+      // 7. Verify missing org.opencontainers.image.revision annotation in merged GHCR index fails closed before attestation
       const missingRevRes = spawnSync('bash', ['-eo', 'pipefail', '-c', mergeScript!], {
         encoding: 'utf8',
         env: {
@@ -1884,7 +2111,6 @@ process.exit(1);
           PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,
           GITHUB_OUTPUT: outputFile,
           IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
-          DOCKERHUB_REPOSITORY: '',
           PRIMARY_URI: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
           TAGS: 'ghcr.io/fderuiter/wedding_website:v0.1.0',
           RESOLVED_SHA: resolvedSha,
