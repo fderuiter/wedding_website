@@ -173,7 +173,7 @@
     "@types/jest": "^30.0.0",
     "@types/jest-axe": "^3.5.9",
     "@types/leaflet": "^1.9.23",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "@types/pdfkit": "^0.17.7",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.3",
