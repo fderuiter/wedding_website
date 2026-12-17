@@ -71,6 +71,7 @@ jobs:
       primary_uri: ${{ steps.meta.outputs.primary_uri }}
       tags: ${{ steps.meta.outputs.tags }}
       dockerhub_tags: ${{ steps.meta.outputs.dockerhub_tags }}
+      mirror_enabled: ${{ steps.meta.outputs.mirror_enabled }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -353,6 +354,11 @@ jobs:
             fi
           fi
 
+          MIRROR_ENABLED="false"
+          if [ -n "$DOCKERHUB_REPO" ]; then
+            MIRROR_ENABLED="true"
+          fi
+
           echo "image_repository=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
           echo "dockerhub_repository=${DOCKERHUB_REPO}" >> "$GITHUB_OUTPUT"
           echo "revision=${RESOLVED_SHA}" >> "$GITHUB_OUTPUT"
@@ -361,6 +367,7 @@ jobs:
           echo "primary_uri=${GHCR_PRIMARY}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
           echo "dockerhub_tags=${DOCKERHUB_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "mirror_enabled=${MIRROR_ENABLED}" >> "$GITHUB_OUTPUT"
 
       - name: Inspect Existing Attested GHCR Release Image
         id: inspect-ghcr
@@ -806,6 +813,7 @@ jobs:
       image_digest: ${{ steps.merge.outputs.digest }}
       amd64_digest: ${{ steps.merge.outputs.amd64_digest }}
       arm64_digest: ${{ steps.merge.outputs.arm64_digest }}
+      sboms_manifest_sha256: ${{ steps.sbom-sums.outputs.sboms_manifest_sha256 }}
     steps:
       - name: Download Verified OCI Archive Artifacts
         if: needs.preflight.outputs.promote_existing != 'true'
@@ -1261,7 +1269,28 @@ jobs:
           sbom-path: /tmp/oci-handoff/sbom-index.spdx.json
           push-to-registry: true
 
+      - name: Generate SPDX SBOM Checksum Manifest
+        id: sbom-sums
+        if: needs.preflight.outputs.mirror_enabled == 'true'
+        timeout-minutes: 2
+        run: |
+          (
+            cd /tmp/oci-handoff
+            sha256sum \
+              sbom-amd64.spdx.json \
+              sbom-arm64.spdx.json \
+              sbom-index.spdx.json > sha256-sboms.sums
+            sha256sum --check --strict sha256-sboms.sums
+          )
+          MANIFEST_SHA256=$(sha256sum /tmp/oci-handoff/sha256-sboms.sums | awk '{print $1}')
+          if [[ ! "$MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for /tmp/oci-handoff/sha256-sboms.sums."
+            exit 1
+          fi
+          echo "sboms_manifest_sha256=${MANIFEST_SHA256}" >> "$GITHUB_OUTPUT"
+
       - name: Upload Verified SPDX SBOM Artifact
+        if: needs.preflight.outputs.mirror_enabled == 'true'
         timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1270,6 +1299,7 @@ jobs:
             /tmp/oci-handoff/sbom-amd64.spdx.json
             /tmp/oci-handoff/sbom-arm64.spdx.json
             /tmp/oci-handoff/sbom-index.spdx.json
+            /tmp/oci-handoff/sha256-sboms.sums
           if-no-files-found: error
           retention-days: 1
 
@@ -1316,9 +1346,49 @@ jobs:
 
       - name: Verify Downloaded SPDX SBOM Artifacts
         timeout-minutes: 2
+        env:
+          EXPECTED_SBOMS_MANIFEST_SHA256: ${{ needs.publish.outputs.sboms_manifest_sha256 }}
         run: |
           if [ -n "$(find /tmp/oci-handoff -type l -print -quit 2>/dev/null || true)" ]; then
             echo "::error::Symbolic links are forbidden inside /tmp/oci-handoff."
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SBOMS_MANIFEST_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected SPDX SBOM checksum manifest digest '${EXPECTED_SBOMS_MANIFEST_SHA256:-}'."
+            exit 1
+          fi
+          SUMS_FILE="/tmp/oci-handoff/sha256-sboms.sums"
+          if [ ! -s "$SUMS_FILE" ]; then
+            echo "::error::Missing or empty checksum manifest '${SUMS_FILE}'."
+            exit 1
+          fi
+          ACTUAL_MANIFEST_SHA256=$(sha256sum "$SUMS_FILE" | awk '{print $1}')
+          if [ "$ACTUAL_MANIFEST_SHA256" != "$EXPECTED_SBOMS_MANIFEST_SHA256" ]; then
+            echo "::error::SPDX SBOM checksum manifest digest mismatch (expected '${EXPECTED_SBOMS_MANIFEST_SHA256}', got '${ACTUAL_MANIFEST_SHA256}')."
+            exit 1
+          fi
+          while IFS= read -r line || [ -n "$line" ]; do
+            if [[ "$line" == *$'\r'* ]] || [[ ! "$line" =~ ^[a-f0-9]{64}\ \ ([^/].+)$ ]]; then
+              echo "::error::Malformed entry in '${SUMS_FILE}'."
+              exit 1
+            fi
+            entry_path="${BASH_REMATCH[1]}"
+            if [[ "$entry_path" == *".."* ]] || [[ "$entry_path" == *"/"* ]]; then
+              echo "::error::Unexpected path '${entry_path}' in '${SUMS_FILE}'."
+              exit 1
+            fi
+          done < "$SUMS_FILE"
+          EXPECTED_LIST=$(printf '%s\n' \
+            "sbom-amd64.spdx.json" \
+            "sbom-arm64.spdx.json" \
+            "sbom-index.spdx.json" | LC_ALL=C sort)
+          ACTUAL_LIST=$(sed 's/^[a-f0-9]\{64\}  //' "$SUMS_FILE" | LC_ALL=C sort)
+          if [ "$EXPECTED_LIST" != "$ACTUAL_LIST" ]; then
+            echo "::error::Checksum manifest '${SUMS_FILE}' does not match expected SPDX SBOM handoff files."
+            exit 1
+          fi
+          if ! (cd /tmp/oci-handoff && sha256sum --check --strict sha256-sboms.sums); then
+            echo "::error::SHA-256 checksum verification failed for '${SUMS_FILE}'."
             exit 1
           fi
           for sbom_name in sbom-amd64.spdx.json sbom-arm64.spdx.json sbom-index.spdx.json; do
