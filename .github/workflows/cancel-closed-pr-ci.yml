@@ -1,0 +1,20 @@
+permissions: {}
+
+name: Cancel Closed PR CI
+
+on:
+  pull_request:
+    types: [closed]
+
+concurrency:
+  group: ${{ format('CI-{0}', github.ref) }}
+  cancel-in-progress: true
+
+jobs:
+  cancel:
+    if: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Cancel closed PR CI run
+        run: 'true'
