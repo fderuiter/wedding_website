@@ -325,15 +325,22 @@ export async function runSmokeRouteProbes({
   }
 
   // 6. Unauthenticated Data-Backed Schema Probe (/api/registry/validate-code)
-  const validatePath = '/api/registry/validate-code?code=SMOKE-NONEXISTENT-CODE';
-  console.log(`[${label}] Testing data-backed GET ${validatePath}...`);
-  const validateRes = await httpRequest(baseUrl, validatePath, { hostHeader });
+  const validatePath = '/api/registry/validate-code';
+  console.log(`[${label}] Testing data-backed POST ${validatePath}...`);
+  const validateRes = await httpRequest(baseUrl, validatePath, {
+    method: 'POST',
+    hostHeader,
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ code: 'SMOKE-NONEXISTENT-CODE' }),
+  });
   if (validateRes.statusCode !== 404) {
     throw new Error(
-      `[${label}] GET ${validatePath} returned ${validateRes.statusCode} (expected 404): ${validateRes.body}`
+      `[${label}] POST ${validatePath} returned ${validateRes.statusCode} (expected 404): ${validateRes.body}`
     );
   }
-  console.log(`✅ [${label}] ${validatePath} returned 404 (InvitationCode table verified)`);
+  console.log(`✅ [${label}] POST ${validatePath} returned 404 (InvitationCode table verified)`);
 
   // 7. Authenticated Guest Session + Data-Backed Registry Items Probe
   console.log(`[${label}] Authenticating guest session via POST /api/guest/login...`);

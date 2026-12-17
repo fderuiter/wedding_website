@@ -469,12 +469,9 @@ export async function handleRegistryCheckoutAndSessionRoutes(
     });
   }
 
-  if (pathname === '/api/registry/validate-code' && (method === 'GET' || method === 'POST')) {
-    const rawCode =
-      method === 'GET'
-        ? searchParams.get('code')
-        : String((await readJsonBody(request)).code ?? '');
-    const code = rawCode?.trim().toUpperCase();
+  if (pathname === '/api/registry/validate-code' && method === 'POST') {
+    const rawCode = String((await readJsonBody(request)).code ?? '');
+    const code = rawCode.trim().toUpperCase();
     if (!code) {
       return errorJson(400, 'Code is required.');
     }
@@ -502,28 +499,25 @@ export async function handleRegistryCheckoutAndSessionRoutes(
       }
       return errorJson(404, 'Invalid invitation code.');
     }
-    if (method === 'POST') {
-      store.mutate((draft) => {
-        const nowIso = new Date().toISOString();
-        draft.guestSession = {
-          code: invite.code,
-          guestName: invite.guestName,
-          sessionType: 'invite',
-        };
-        for (const rec of draft.broadcastRecipient) {
-          if (rec.invitationCodeId === invite.id && rec.status === 'SENT') {
-            rec.status = 'VIEWED';
-            rec.updatedAt = nowIso;
-          }
+    store.mutate((draft) => {
+      const nowIso = new Date().toISOString();
+      draft.guestSession = {
+        code: invite.code,
+        guestName: invite.guestName,
+        sessionType: 'invite',
+      };
+      for (const rec of draft.broadcastRecipient) {
+        if (rec.invitationCodeId === invite.id && rec.status === 'SENT') {
+          rec.status = 'VIEWED';
+          rec.updatedAt = nowIso;
         }
-      });
-    }
+      }
+    });
     const resolvedEmail =
       typeof invite.email === 'string' && invite.email.trim().length > 0
         ? invite.email.trim()
         : null;
-    const includeBootstrap =
-      method === 'POST' && isBootstrapFlagEnabled(searchParams.get('bootstrap'));
+    const includeBootstrap = isBootstrapFlagEnabled(searchParams.get('bootstrap'));
     const postMutateSnapshot = includeBootstrap ? store.getSnapshot() : snapshot;
     const postMutateInvite =
       includeBootstrap
