@@ -12,6 +12,17 @@ runs:
         TMP_JSON="$(mktemp)"
         trap 'rm -f "$TMP_JSON"' EXIT
 
+        if [ -f "$DAEMON_JSON" ] && jq -e '(."registry-mirrors" // []) | index("https://mirror.gcr.io") != null' "$DAEMON_JSON" >/dev/null 2>&1; then
+          echo "Docker daemon already configured with https://mirror.gcr.io registry mirror."
+          exit 0
+        fi
+
+        RUNNING_CONTAINERS="$(docker ps -q 2>/dev/null || true)"
+        if [ -n "$RUNNING_CONTAINERS" ]; then
+          echo "::error::Refusing to restart Docker daemon while containers are running (would terminate active GitHub Actions service containers). Remove configure-docker-mirror from jobs that declare services:."
+          exit 1
+        fi
+
         if [ -f "$DAEMON_JSON" ]; then
           jq '."registry-mirrors" = ((."registry-mirrors" // []) + ["https://mirror.gcr.io"] | unique)' "$DAEMON_JSON" > "$TMP_JSON"
         else

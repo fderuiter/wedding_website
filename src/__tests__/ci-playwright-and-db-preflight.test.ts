@@ -16,6 +16,7 @@ interface WorkflowStep {
 }
 
 interface WorkflowJob {
+  services?: Record<string, unknown>;
   steps?: WorkflowStep[];
 }
 
@@ -180,5 +181,47 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
         enforcesForbidOnly: true,
       });
     }
+  });
+
+  it('never restarts Docker via configure-docker-mirror in CI jobs that declare service containers', () => {
+    for (const [jobId, job] of Object.entries(jobs)) {
+      const hasServices = Boolean(job.services && Object.keys(job.services).length > 0);
+      if (!hasServices) {
+        continue;
+      }
+      const mirrorStep = (job.steps ?? []).find(
+        (step) => step.uses === './.github/actions/configure-docker-mirror'
+      );
+      expect({ jobId, usesConfigureDockerMirror: Boolean(mirrorStep) }).toEqual({
+        jobId,
+        usesConfigureDockerMirror: false,
+      });
+    }
+
+    for (const dockerJobId of ['build', 'container-arm64'] as const) {
+      const steps = jobs[dockerJobId]?.steps ?? [];
+      expect(
+        steps.some((step) => step.uses === './.github/actions/configure-docker-mirror')
+      ).toBe(true);
+    }
+
+    const actionPath = path.join(
+      process.cwd(),
+      '.github',
+      'actions',
+      'configure-docker-mirror',
+      'action.yml'
+    );
+    const rawAction = fs.readFileSync(actionPath, 'utf8');
+    const parsedAction = parseDocument(rawAction, { version: '1.2', strict: true }).toJS() as {
+      runs?: { steps?: WorkflowStep[] };
+    };
+    const actionRunScript = (parsedAction.runs?.steps ?? [])
+      .map((step) => step.run ?? '')
+      .join('\n');
+
+    expect(actionRunScript).toContain('index("https://mirror.gcr.io") != null');
+    expect(actionRunScript).toContain('docker ps -q');
+    expect(actionRunScript).toContain('Refusing to restart Docker daemon while containers are running');
   });
 });
