@@ -573,8 +573,8 @@ process.exit(1);
 
     expect(readmeMaintenanceDoc.concurrency).toEqual({
       group:
-        "${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref) }}",
-      'cancel-in-progress': true,
+        "${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || (github.event_name == 'schedule' && format('readme-maintenance-schedule-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref)) }}",
+      'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     });
     expect(readmeMaintenanceDoc.concurrency?.group ?? '').not.toContain('github.run_id');
     expect(readmeMaintenanceDoc.concurrency?.group ?? '').not.toContain('github.run_attempt');
