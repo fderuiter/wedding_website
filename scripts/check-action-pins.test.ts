@@ -1540,4 +1540,254 @@ describe('check-action-pins', () => {
       )
     ).toBe(true);
   });
+
+  it('enforces github-script, DOCKER_CONFIG, tar, curl, and GCP_SA_KEY/credentials_json policies on composite actions', () => {
+    const githubScriptSha = 'ed597411d8f924073f98dfc5c65a23a2325f34cd';
+    const dockerLoginSha = '65827bcbf780a503db4802a746dd7ef81ee58d33';
+    const gcpAuthSha = '7c6bc770dae815cd3e89ee6cdf493a5fab2cc093';
+
+    const unsafeActionDir = path.join(tempDir, '.github', 'actions', 'unsafe-composite');
+    fs.mkdirSync(unsafeActionDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(unsafeActionDir, 'action.yml'),
+      [
+        'name: Unsafe Composite Action',
+        'description: Exercises all five shared step policies',
+        'inputs:',
+        '  GCP_SA_KEY:',
+        '    description: Forbidden static key input',
+        '    required: false',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: Actions/GitHub-Script@${githubScriptSha} # v8.0.0`,
+        '      with:',
+        '        script: |',
+        '          console.log("${{ inputs.greeting }}");',
+        `    - uses: docker/login-action@${dockerLoginSha} # v4.1.0`,
+        '      with:',
+        '        registry: ghcr.io',
+        '    - shell: bash',
+        '      env:',
+        '        GH_TOKEN: ${{ github.token }}',
+        '      run: echo "$GH_TOKEN" | docker login ghcr.io -u octocat --password-stdin',
+        '    - shell: bash',
+        '      run: tar -xf /ctx/deps.tar -C /',
+        '    - shell: bash',
+        '      run: tar --no-same-owner --no-same-permissions -xf /ctx/deps.tar -C /',
+        '    - shell: bash',
+        '      env:',
+        '        DEPLOY_WEBHOOK_URL: ${{ inputs.webhook_url }}',
+        '      run: |',
+        '        curl --silent --location -X POST "$DEPLOY_WEBHOOK_URL"',
+        '    - shell: bash',
+        '      env:',
+        '        DEPLOY_WEBHOOK_URL: ${{ inputs.webhook_url }}',
+        '      run: |',
+        '        curl -fsSL -X POST "$DEPLOY_WEBHOOK_URL" -H "X-Deploy-Signature-256: sha256=abc"',
+        `    - uses: google-github-actions/auth@${gcpAuthSha} # v3.0.0`,
+        '      with:',
+        '        credentials_json: ${{ inputs.GCP_SA_KEY }}',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'GCP_SA_KEY',
+          reason: expect.stringContaining('Static Google Cloud key "GCP_SA_KEY"'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'credentials_json',
+          reason: expect.stringContaining('Static Google Cloud key "credentials_json"'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'runs.steps[0].with.script',
+          reason: expect.stringContaining(
+            'interpolates "${{ ... }}" directly inside an actions/github-script "with.script" block'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: `docker/login-action@${dockerLoginSha}`,
+          reason: expect.stringContaining(
+            'uses docker/login-action without binding a temporary "DOCKER_CONFIG"'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'runs.steps[2].docker-login',
+          reason: expect.stringContaining(
+            'runs "docker login" without scoping credentials to a temporary "DOCKER_CONFIG"'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'runs.tar',
+          reason: expect.stringContaining('--no-same-owner --no-same-permissions'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'runs.tar',
+          reason: expect.stringContaining('validate_cache_archive'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'runs.steps[5].curl',
+          reason: expect.stringContaining('invokes curl with "--location" / "-L" redirect following'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-composite/action.yml',
+          actionRef: 'runs.steps[6].curl',
+          reason: expect.stringContaining('invokes curl with "--location" / "-L" redirect following'),
+        }),
+      ])
+    );
+
+    // Replace with compliant composite action using safe patterns for all five policies
+    fs.writeFileSync(
+      path.join(unsafeActionDir, 'action.yml'),
+      [
+        'name: Hardened Composite Action',
+        'description: Compliant composite action',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: actions/github-script@${githubScriptSha} # v8.0.0`,
+        '      env:',
+        '        GREETING: ${{ inputs.greeting }}',
+        '      with:',
+        '        script: |',
+        '          console.log(process.env.GREETING ?? "");',
+        '    - id: docker-config',
+        '      shell: bash',
+        '      run: |',
+        '        SCOPED_DIR="$(mktemp -d)"',
+        '        chmod 700 "$SCOPED_DIR"',
+        '        echo "path=${SCOPED_DIR}" >> "$GITHUB_OUTPUT"',
+        `    - uses: docker/login-action@${dockerLoginSha} # v4.1.0`,
+        '      env:',
+        '        DOCKER_CONFIG: ${{ steps.docker-config.outputs.path }}',
+        '      with:',
+        '        registry: ghcr.io',
+        '    - if: always()',
+        '      shell: bash',
+        '      env:',
+        '        SCOPED_DOCKER_CONFIG: ${{ steps.docker-config.outputs.path }}',
+        '      run: rm -rf "$SCOPED_DOCKER_CONFIG"',
+        '    - shell: bash',
+        '      env:',
+        '        GH_TOKEN: ${{ github.token }}',
+        '      run: |',
+        '        SCOPED_DOCKER_CONFIG="$(mktemp -d)"',
+        '        export DOCKER_CONFIG="$SCOPED_DOCKER_CONFIG"',
+        '        trap \'rm -rf "$SCOPED_DOCKER_CONFIG"\' EXIT',
+        '        echo "$GH_TOKEN" | docker login ghcr.io -u octocat --password-stdin',
+        '    - shell: bash',
+        '      run: |',
+        '        validate_cache_archive /ctx/deps.tar',
+        '        tar --no-same-owner --no-same-permissions -xf /ctx/deps.tar -C /',
+        '    - shell: bash',
+        '      env:',
+        '        DEPLOY_WEBHOOK_URL: ${{ inputs.webhook_url }}',
+        '      run: curl --silent --show-error --fail-with-body -X POST "$DEPLOY_WEBHOOK_URL"',
+        '',
+      ].join('\n')
+    );
+
+    expect(checkActionPins(workflowsDir).violations).toEqual([]);
+  });
+
+  it('recursively discovers nested composite actions in deterministic order, skips directory symlinks, and validates nested paths in scoped CLI runs', () => {
+    const nestedYmlDir = path.join(tempDir, '.github', 'actions', 'nested', 'sub');
+    const deepYamlDir = path.join(tempDir, '.github', 'actions', 'alpha', 'deep', 'leaf');
+    const outsideDir = path.join(tempDir, 'outside-action');
+    fs.mkdirSync(nestedYmlDir, { recursive: true });
+    fs.mkdirSync(deepYamlDir, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(nestedYmlDir, 'action.yml'),
+      [
+        'name: Nested Unsafe Composite',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - shell: bash',
+        '      run: tar -xf archive.tar -C /tmp',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(deepYamlDir, 'action.yaml'),
+      [
+        'name: Deep Unsafe Composite',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - uses: actions/setup-node@v4 # v4.2.0',
+        '',
+      ].join('\n')
+    );
+
+    // Symlink pointing outside .github/actions and a cyclic symlink must both be ignored
+    fs.writeFileSync(
+      path.join(outsideDir, 'action.yml'),
+      [
+        'name: Outside Symlink Target',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - uses: actions/checkout@v4',
+        '',
+      ].join('\n')
+    );
+    fs.symlinkSync(outsideDir, path.join(tempDir, '.github', 'actions', 'symlinked-outside'));
+    fs.symlinkSync(
+      path.join(tempDir, '.github', 'actions'),
+      path.join(tempDir, '.github', 'actions', 'nested', 'cyclic-loop')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+    expect(violations).toEqual([
+      expect.objectContaining({
+        filePath: '.github/actions/alpha/deep/leaf/action.yaml',
+        actionRef: 'actions/setup-node@v4',
+        reason: expect.stringContaining('is not a 40-character commit SHA'),
+      }),
+      expect.objectContaining({
+        filePath: '.github/actions/nested/sub/action.yml',
+        actionRef: 'runs.tar',
+        reason: expect.stringContaining('--no-same-owner --no-same-permissions'),
+      }),
+    ]);
+
+    // Scoped CLI invocation validates nested composite action directly
+    const scopedNestedFail = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/actions/nested/sub/action.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(scopedNestedFail.status).toBe(1);
+    expect(scopedNestedFail.stderr).toContain('.github/actions/nested/sub/action.yml');
+    expect(scopedNestedFail.stderr).toContain('--no-same-owner --no-same-permissions');
+    expect(scopedNestedFail.stderr).not.toContain('.github/actions/alpha/deep/leaf/action.yaml');
+
+    // Full CLI invocation reports both nested composite actions and updated remediation text
+    const fullCliFail = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(fullCliFail.status).toBe(1);
+    expect(fullCliFail.stderr).toContain('.github/actions/alpha/deep/leaf/action.yaml');
+    expect(fullCliFail.stderr).toContain('.github/actions/nested/sub/action.yml');
+    expect(fullCliFail.stderr).toContain('.github/actions/**/action.yml');
+  });
 });

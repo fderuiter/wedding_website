@@ -526,7 +526,7 @@ for (const file of process.argv.slice(2)) {
       expect(pkg['lint-staged']).toEqual({
         '{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},.githooks/*}':
           'eslint --cache --cache-location .eslintcache --cache-strategy content --no-warn-ignored --no-error-on-unmatched-pattern --fix --max-warnings=0',
-        '{.github/workflows/*.{yml,yaml},.github/actions/*/action.{yml,yaml}}':
+        '{.github/workflows/*.{yml,yaml},.github/actions/**/action.{yml,yaml}}':
           'npm run check:action-pins',
         '{.github/ISSUE_TEMPLATE/**/*.{yml,yaml,md},.github/labels.json}':
           'npm run check:issue-templates',

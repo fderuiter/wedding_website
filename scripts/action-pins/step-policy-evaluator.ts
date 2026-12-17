@@ -1,0 +1,390 @@
+import { isMap, isPair, isScalar, isSeq, LineCounter } from 'yaml';
+import {
+  findMapPair,
+  getConditionString,
+  getNodeLineNumber,
+  getScalarString,
+  PinnedActionOccurrence,
+  Violation,
+} from './types';
+import { validateUsesPair } from './uses-validator';
+
+interface AstViolationContext {
+  lineCounter: LineCounter;
+  lines: string[];
+  relPath: string;
+  violations: Violation[];
+}
+
+interface EvaluateStepPoliciesParams extends AstViolationContext {
+  stepNode: unknown;
+  stepsItems: unknown[];
+  stepIdx: number;
+  scopeKind: 'workflow' | 'composite';
+  scopePrefix: string;
+  stepPrefix: string;
+  subjectLabel: string;
+  fileLabel: string;
+  pinnedOccurrences: PinnedActionOccurrence[];
+  parentEnvNode?: unknown;
+  baseDir?: string;
+}
+
+interface EvaluatedStepNodes {
+  usesRaw: string;
+  usesNode: unknown;
+  withNode: unknown;
+  runNode: unknown;
+  runScript: string | null;
+  stepEnvNode: unknown;
+}
+
+const FORBIDDEN_GCP_KEY_PATTERN = /\b(GCP_SA_KEY|credentials_json)\b/;
+
+function pushAstViolation(
+  ctx: AstViolationContext,
+  node: unknown,
+  actionRef: string,
+  reason: string
+): void {
+  const lineNumber = getNodeLineNumber(node, ctx.lineCounter);
+  ctx.violations.push({
+    filePath: ctx.relPath,
+    lineNumber,
+    lineContent: (ctx.lines[lineNumber - 1] ?? '').trim(),
+    actionRef,
+    reason,
+  });
+}
+
+export function collectScalarStrings(node: unknown, out: string[] = []): string[] {
+  if (isScalar(node)) {
+    const str = getScalarString(node);
+    if (str !== null) {
+      out.push(str);
+    }
+    return out;
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) {
+      collectScalarStrings(item, out);
+    }
+    return out;
+  }
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (isPair(pair)) {
+        collectScalarStrings(pair.key, out);
+        collectScalarStrings(pair.value, out);
+      }
+    }
+  }
+  return out;
+}
+
+function getScopedDockerConfigBinding(envNode: unknown): string | null {
+  if (!isMap(envNode) || !envNode.has('DOCKER_CONFIG')) {
+    return null;
+  }
+  const val = getScalarString(envNode.get('DOCKER_CONFIG', true))?.trim() ?? '';
+  if (!val || /^~\/\.docker\b|^\$HOME\/\.docker\b|^\$\{HOME\}\/\.docker\b/.test(val)) {
+    return null;
+  }
+  return val;
+}
+
+function subsequentStepCleansDockerConfig(
+  stepsItems: unknown[],
+  fromIdx: number
+): boolean {
+  for (let idx = fromIdx + 1; idx < stepsItems.length; idx += 1) {
+    const candidate = stepsItems[idx];
+    if (!isMap(candidate)) {
+      continue;
+    }
+    const candidateIf = getConditionString(candidate.get('if', true)) ?? '';
+    const candidateRun = getScalarString(candidate.get('run', true)) ?? '';
+    if (
+      /\balways\s*\(\s*\)/.test(candidateIf) &&
+      /\brm\s+-rf\b/.test(candidateRun) &&
+      (/DOCKER_CONFIG/.test(candidateRun) ||
+        Boolean(getScopedDockerConfigBinding(candidate.get('env', true))) ||
+        (isMap(candidate.get('env', true)) &&
+          collectScalarStrings(candidate.get('env', true)).some((s) =>
+            /docker-config|DOCKER_CONFIG/i.test(s)
+          )))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function evaluateForbiddenGcpAuth(
+  node: unknown,
+  ctx: AstViolationContext
+): void {
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      if (!isPair(pair)) {
+        continue;
+      }
+      const keyStr = getScalarString(pair.key)?.trim() ?? '';
+      if (keyStr === 'GCP_SA_KEY' || keyStr === 'credentials_json') {
+        pushAstViolation(
+          ctx,
+          pair.key,
+          keyStr,
+          `Static Google Cloud key "${keyStr}" is prohibited in workflows; authenticate via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) instead.`
+        );
+        continue;
+      }
+      evaluateForbiddenGcpAuth(pair.value, ctx);
+    }
+    return;
+  }
+  if (isSeq(node)) {
+    for (const item of node.items) {
+      evaluateForbiddenGcpAuth(item, ctx);
+    }
+    return;
+  }
+  if (isScalar(node)) {
+    const str = getScalarString(node);
+    if (str !== null) {
+      const match = str.match(FORBIDDEN_GCP_KEY_PATTERN);
+      if (match) {
+        pushAstViolation(
+          ctx,
+          node,
+          match[1],
+          `Static Google Cloud key reference "${match[1]}" is prohibited in workflows; authenticate via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) instead.`
+        );
+      }
+    }
+  }
+}
+
+export function evaluateStepPolicies(
+  params: EvaluateStepPoliciesParams
+): EvaluatedStepNodes {
+  const {
+    stepNode,
+    stepsItems,
+    stepIdx,
+    scopeKind,
+    scopePrefix,
+    stepPrefix,
+    subjectLabel,
+    fileLabel,
+    lineCounter,
+    lines,
+    relPath,
+    violations,
+    pinnedOccurrences,
+    parentEnvNode,
+    baseDir,
+  } = params;
+
+  if (!isMap(stepNode)) {
+    return {
+      usesRaw: '',
+      usesNode: undefined,
+      withNode: undefined,
+      runNode: undefined,
+      runScript: null,
+      stepEnvNode: undefined,
+    };
+  }
+
+  const stepUsesPair = findMapPair(stepNode, 'uses');
+  const usesNode: unknown = stepUsesPair?.value;
+  const usesRaw = stepUsesPair
+    ? validateUsesPair(
+      stepUsesPair,
+      `${stepPrefix}.uses`,
+      lineCounter,
+      lines,
+      relPath,
+      violations,
+      pinnedOccurrences,
+      baseDir
+    )
+    : '';
+
+  const withNode: unknown = stepNode.get('with', true);
+  const runNode: unknown = stepNode.get('run', true);
+  const runScript = getScalarString(runNode);
+  const stepEnvNode: unknown = stepNode.get('env', true);
+
+  // Rule: Every actions/checkout step must set with.persist-credentials: false
+  if (
+    usesRaw === 'actions/checkout' ||
+    usesRaw.startsWith('actions/checkout@')
+  ) {
+    const persistCredsNode: unknown = isMap(withNode)
+      ? withNode.get('persist-credentials', true)
+      : undefined;
+    const hasPersistFalse =
+      isScalar(persistCredsNode) && persistCredsNode.value === false;
+    if (!hasPersistFalse) {
+      pushAstViolation(
+        params,
+        usesNode ?? stepNode,
+        usesRaw,
+        'actions/checkout must set "with.persist-credentials: false" to avoid persisting GITHUB_TOKEN in .git/config.'
+      );
+    }
+  }
+
+  // Rule: steps[].run must never interpolate ${{ ... }} expressions directly
+  if (runScript && /\$\{\{/.test(runScript)) {
+    const runTargetPhrase =
+      scopeKind === 'workflow' ? 'a step "run" script' : 'a "run" script';
+    pushAstViolation(
+      params,
+      runNode ?? stepNode,
+      `${stepPrefix}.run`,
+      `${subjectLabel} interpolates "\${{ ... }}" directly inside ${runTargetPhrase}; bind GitHub Actions expressions via "env:" instead.`
+    );
+  }
+
+  // Rule: actions/github-script with.script must never interpolate ${{ ... }} expressions directly
+  const usesLower = usesRaw.toLowerCase();
+  if (
+    (usesLower === 'actions/github-script' ||
+      usesLower.startsWith('actions/github-script@')) &&
+    isMap(withNode)
+  ) {
+    const githubScriptNode: unknown = withNode.get('script', true);
+    const githubScript = getScalarString(githubScriptNode);
+    if (githubScript && /\$\{\{/.test(githubScript)) {
+      pushAstViolation(
+        params,
+        githubScriptNode ?? withNode ?? stepNode,
+        `${stepPrefix}.with.script`,
+        `${subjectLabel} interpolates "\${{ ... }}" directly inside an actions/github-script "with.script" block; bind GitHub Actions expressions via "env:" and read them from "process.env" instead.`
+      );
+    }
+  }
+
+  // Rule: Scoped temporary DOCKER_CONFIG isolation and cleanup for docker/login-action and docker login
+  const effectiveStepDockerConfig =
+    getScopedDockerConfigBinding(stepEnvNode) ??
+    getScopedDockerConfigBinding(parentEnvNode);
+
+  if (
+    usesRaw === 'docker/login-action' ||
+    usesRaw.startsWith('docker/login-action@')
+  ) {
+    if (
+      !effectiveStepDockerConfig ||
+      !subsequentStepCleansDockerConfig(stepsItems, stepIdx)
+    ) {
+      pushAstViolation(
+        params,
+        usesNode ?? stepNode,
+        usesRaw,
+        `${subjectLabel} uses docker/login-action without binding a temporary "DOCKER_CONFIG" directory and deleting it in a subsequent "if: always()" cleanup step.`
+      );
+    }
+  }
+
+  if (runScript && /\bdocker\s+login\b/.test(runScript)) {
+    const inlineScopedAndCleaned =
+      /\bmktemp\s+-d\b/.test(runScript) &&
+      /\bDOCKER_CONFIG=/.test(runScript) &&
+      /\btrap\b[^\n]*\brm\s+-rf\b/.test(runScript);
+    const envScopedAndCleaned =
+      Boolean(effectiveStepDockerConfig) &&
+      subsequentStepCleansDockerConfig(stepsItems, stepIdx);
+    if (!inlineScopedAndCleaned && !envScopedAndCleaned) {
+      pushAstViolation(
+        params,
+        runNode ?? stepNode,
+        `${stepPrefix}.docker-login`,
+        `${subjectLabel} runs "docker login" without scoping credentials to a temporary "DOCKER_CONFIG" directory and deleting it on step exit.`
+      );
+    }
+  }
+
+  // Rule: Safe tar extraction (--no-same-owner --no-same-permissions and validate_cache_archive)
+  if (
+    runScript &&
+    /\btar\b[^\n]*(?:\s-[a-zA-Z]*x[a-zA-Z]*\b|\s--extract\b)/.test(runScript)
+  ) {
+    if (
+      !runScript.includes('--no-same-owner') ||
+      !runScript.includes('--no-same-permissions')
+    ) {
+      pushAstViolation(
+        params,
+        runNode ?? stepNode,
+        `${scopePrefix}.tar`,
+        `tar archive extraction in ${fileLabel} must pass "--no-same-owner --no-same-permissions".`
+      );
+    } else if (
+      (runScript.includes('mounts.tar') ||
+        runScript.includes('/ctx/deps.tar') ||
+        runScript.includes('/ctx/next.tar')) &&
+      !runScript.includes('validate_cache_archive')
+    ) {
+      pushAstViolation(
+        params,
+        runNode ?? stepNode,
+        `${scopePrefix}.tar`,
+        `BuildKit cache archive extraction in ${fileLabel} must run "validate_cache_archive" before extracting tar archives.`
+      );
+    }
+  }
+
+  // Rule: Ban redirecting curl calls (--location, --location-trusted, and webhook -L)
+  if (runScript && /\bcurl\b/.test(runScript)) {
+    const flattenedRun = runScript.replace(/\\\r?\n/g, ' ');
+    const stepEnvHasWebhook =
+      isMap(stepEnvNode) &&
+      stepEnvNode.items.some(
+        (pair) =>
+          isPair(pair) &&
+          isScalar(pair.key) &&
+          /webhook/i.test(String(pair.key.value))
+      );
+    const stepReferencesWebhook =
+      stepEnvHasWebhook ||
+      /DEPLOY_WEBHOOK_URL|WEBHOOK_URL|X-Hub-Signature|X-Deploy-Signature/i.test(
+        flattenedRun
+      );
+    for (const statement of flattenedRun.split(/\r?\n|;|&&|\|\|/)) {
+      if (!/\bcurl\b/.test(statement)) {
+        continue;
+      }
+      const hasLongLocation = /(?:^|\s)--location(?:-trusted)?(?:\s|$)/.test(
+        statement
+      );
+      const hasShortLocation = /(?:^|\s)-[a-zA-Z]*L[a-zA-Z]*(?:\s|$)/.test(
+        statement
+      );
+      const statementTargetsWebhook =
+        /WEBHOOK|X-Hub-Signature|X-Deploy-Signature/i.test(statement) ||
+        (stepReferencesWebhook && !/\bAPI_BASE\b|api\.github\.com/i.test(statement));
+      if (hasLongLocation || (hasShortLocation && statementTargetsWebhook)) {
+        pushAstViolation(
+          params,
+          runNode ?? stepNode,
+          `${stepPrefix}.curl`,
+          `${subjectLabel} invokes curl with "--location" / "-L" redirect following; signed webhook requests must fail on redirects without following them.`
+        );
+        break;
+      }
+    }
+  }
+
+  return {
+    usesRaw,
+    usesNode,
+    withNode,
+    runNode,
+    runScript,
+    stepEnvNode,
+  };
+}
