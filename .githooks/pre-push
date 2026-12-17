@@ -9,6 +9,7 @@ import {
   runBoundedPool,
   spawnBufferedCommand,
 } from '../scripts/quality/parallel-pool.mjs';
+import { prePushSteps } from '../scripts/quality/quality-steps.mjs';
 import {
   ensurePrismaClientReady,
   hydrateWorktreeCaches,
@@ -30,35 +31,34 @@ const LOCAL_GIT_ENV_VARS = [
   'GIT_PREFIX',
 ];
 
-// Aligned with shared pre-push profile: npm run check:pre-push (scripts/check-quality.ts --pre-push)
-const checks = [
-  { name: 'TypeScript type check', script: 'type-check' },
-  { name: 'ESLint code linting', script: 'lint' },
-  { name: 'Knip dead-code analysis', script: 'lint:unused' },
-  { name: 'Environment variables documentation check', script: 'check:env-docs' },
-  { name: 'Deployment runbooks verification check', script: 'check:runbooks' },
-  { name: 'Setup and contributor guides contract check', script: 'check:setup-guides' },
-  { name: 'Personal/Template identifier isolation check', script: 'check:identifiers' },
-  { name: 'Third-party action pin commit SHAs check', script: 'check:action-pins' },
-  { name: 'GitHub issue templates and labels check', script: 'check:issue-templates' },
-  {
-    name: 'Standalone and container portability static check',
-    script: 'check:standalone',
-    args: ['--', '--static-only'],
-  },
-  { name: 'Documentation relative links check', script: 'check:links' },
-  { name: 'Specification route and symbol contracts check', script: 'check:spec-contracts' },
-  {
-    name: 'Prisma schema validation',
-    script: 'check:prisma',
-    args: ['--', '--skip-generate'],
-  },
-  { name: 'Migration compatibility check', script: 'lint:migrations' },
-  { name: 'Release version parity check', script: 'check:version-parity' },
-  { name: 'Documentation synchronization check', script: 'check:doc-sync' },
-];
+const PRIORITY_CHECK_SCRIPTS = ['typecheck', 'type-check', 'lint', 'lint:unused'];
 
-const lockfileAuditCheck = { name: 'Security dependency audit', script: 'check:audit' };
+function toHookCheck(step) {
+  const args = [];
+  if (step.command.includes('--static-only')) {
+    args.push('--', '--static-only');
+  } else if (step.command.includes('--skip-generate')) {
+    args.push('--', '--skip-generate');
+  }
+  return args.length > 0
+    ? { name: step.name, script: step.script, args }
+    : { name: step.name, script: step.script };
+}
+
+// Derived directly from shared pre-push profile: npm run check:pre-push (scripts/quality/quality-steps.mjs -> scripts/check-quality.ts --pre-push)
+const derivedPrePushChecks = prePushSteps.map(toHookCheck);
+const lockfileAuditCheck =
+  derivedPrePushChecks.find((item) => item.script === 'check:audit') ?? {
+    name: 'Security Dependency Audit',
+    script: 'check:audit',
+  };
+const nonAuditChecks = derivedPrePushChecks.filter((item) => item.script !== 'check:audit');
+const checks = [
+  ...PRIORITY_CHECK_SCRIPTS.map((script) =>
+    nonAuditChecks.find((item) => item.script === script)
+  ).filter(Boolean),
+  ...nonAuditChecks.filter((item) => !PRIORITY_CHECK_SCRIPTS.includes(item.script)),
+];
 
 function runGit(args, cwd) {
   return spawnSync('git', args, {
