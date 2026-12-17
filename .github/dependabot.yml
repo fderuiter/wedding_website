@@ -4,7 +4,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
     groups:
       github-actions:
         patterns:
@@ -17,6 +19,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
     ignore:
       - dependency-name: "node"
         versions: [">= 23.0.0"]
@@ -32,6 +37,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
     ignore:
       - dependency-name: "postgres"
         update-types:
@@ -45,7 +53,9 @@ updates:
       - "/docker/prisma-cli"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
     ignore:
       - dependency-name: "@types/node"
         versions: [">= 23.0.0"]

@@ -2678,6 +2678,20 @@ export function verifyDeploymentRunbooks(
     );
   }
 
+  const parsePositiveIntegerScalar = (node: unknown): number | null => {
+    if (!isScalar(node)) {
+      return null;
+    }
+    if (typeof node.value === 'number') {
+      return Number.isInteger(node.value) && node.value > 0 ? node.value : null;
+    }
+    if (typeof node.value === 'string' && /^\d+$/.test(node.value.trim())) {
+      const parsed = Number(node.value.trim());
+      return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+    }
+    return null;
+  };
+
   const hasGithubActionsGroupingAndLimit = (): boolean => {
     const updatesNode: unknown = isMap(dependabotDoc.contents)
       ? dependabotDoc.contents.get('updates', true)
@@ -2693,8 +2707,8 @@ export function verifyDeploymentRunbooks(
       if (!isScalar(ecoNode) || String(ecoNode.value).trim() !== 'github-actions') {
         continue;
       }
-      const limitNode: unknown = updateEntry.get('open-pull-requests-limit', true);
-      if (!isScalar(limitNode) || Number(limitNode.value) !== 10) {
+      const limit = parsePositiveIntegerScalar(updateEntry.get('open-pull-requests-limit', true));
+      if (limit === null || limit > 5) {
         return false;
       }
       const groupsNode: unknown = updateEntry.get('groups', true);
@@ -2712,8 +2726,68 @@ export function verifyDeploymentRunbooks(
   };
   if (!hasGithubActionsGroupingAndLimit()) {
     errors.push(
-      '.github/dependabot.yml: `github-actions` ecosystem must configure `open-pull-requests-limit: 10` and a minor/patch update group'
+      '.github/dependabot.yml: `github-actions` ecosystem must configure `open-pull-requests-limit` <= 5 and a minor/patch update group'
     );
+  }
+
+  const dependabotUpdatesNode: unknown = isMap(dependabotDoc.contents)
+    ? dependabotDoc.contents.get('updates', true)
+    : null;
+  if (!isSeq(dependabotUpdatesNode) || dependabotUpdatesNode.items.length === 0) {
+    errors.push('.github/dependabot.yml: Expected a non-empty `updates` sequence');
+  } else {
+    for (const [index, updateEntry] of dependabotUpdatesNode.items.entries()) {
+      if (!isMap(updateEntry)) {
+        errors.push(
+          `.github/dependabot.yml: Update entry #${index + 1} must be a YAML mapping with \`cooldown.default-days\` >= 7`
+        );
+        continue;
+      }
+      const ecoNode: unknown = updateEntry.get('package-ecosystem', true);
+      const ecosystemLabel =
+        isScalar(ecoNode) && String(ecoNode.value).trim()
+          ? String(ecoNode.value).trim()
+          : `entry #${index + 1}`;
+      const cooldownNode: unknown = updateEntry.get('cooldown', true);
+      const defaultDaysNode: unknown = isMap(cooldownNode)
+        ? cooldownNode.get('default-days', true)
+        : null;
+      const defaultDays = parsePositiveIntegerScalar(defaultDaysNode);
+      if (defaultDays === null || defaultDays < 7) {
+        errors.push(
+          `.github/dependabot.yml: \`${ecosystemLabel}\` ecosystem must configure \`cooldown.default-days\` >= 7`
+        );
+      }
+    }
+
+    const expectedDependabotPrCaps: ReadonlyArray<readonly [string, number]> = [
+      ['npm', 5],
+      ['docker', 2],
+      ['docker-compose', 2],
+    ];
+    for (const [ecosystem, maxLimit] of expectedDependabotPrCaps) {
+      let matchedEntryCount = 0;
+      let allWithinCap = true;
+      for (const updateEntry of dependabotUpdatesNode.items) {
+        if (!isMap(updateEntry)) {
+          continue;
+        }
+        const ecoNode: unknown = updateEntry.get('package-ecosystem', true);
+        if (!isScalar(ecoNode) || String(ecoNode.value).trim() !== ecosystem) {
+          continue;
+        }
+        matchedEntryCount += 1;
+        const limit = parsePositiveIntegerScalar(updateEntry.get('open-pull-requests-limit', true));
+        if (limit === null || limit > maxLimit) {
+          allWithinCap = false;
+        }
+      }
+      if (matchedEntryCount === 0 || !allWithinCap) {
+        errors.push(
+          `.github/dependabot.yml: \`${ecosystem}\` ecosystem must configure \`open-pull-requests-limit\` <= ${maxLimit}`
+        );
+      }
+    }
   }
 
   const hasPrismaSecurityGroup = (): boolean => {

@@ -701,7 +701,7 @@ describe('verify-deployment-runbooks', () => {
       dependabotPath,
       fs
         .readFileSync(dependabotPath, 'utf8')
-        .replace('open-pull-requests-limit: 10', 'open-pull-requests-limit: 5')
+        .replace('open-pull-requests-limit: 5', 'open-pull-requests-limit: 10')
         .replace(
           /\s*- dependency-name: "node"\n\s*update-types:\n\s*- "version-update:semver-minor"\n\s*- "version-update:semver-patch"/,
           ''
@@ -739,7 +739,7 @@ describe('verify-deployment-runbooks', () => {
           '.github/dependabot.yml: Missing unscoped `version-update:semver-minor` ignore rule for `postgres` under `docker-compose` ecosystem'
         ),
         expect.stringContaining(
-          '.github/dependabot.yml: `github-actions` ecosystem must configure `open-pull-requests-limit: 10` and a minor/patch update group'
+          '.github/dependabot.yml: `github-actions` ecosystem must configure `open-pull-requests-limit` <= 5 and a minor/patch update group'
         ),
         expect.stringContaining(
           '.github/dependabot.yml: Missing `applies-to: "security-updates"` Prisma group declaring `prisma`, `@prisma/*`, and `effect` under `npm` ecosystem'
@@ -748,6 +748,61 @@ describe('verify-deployment-runbooks', () => {
         expect.stringContaining('docker/prisma-cli/package.json: `overrides["effect"]` ("3.22.5") must match'),
         expect.stringContaining(
           'ARCHITECTURE.md: Must specify major release line `- **Next.js**: 16.x` instead of raw semver range'
+        ),
+      ])
+    );
+  });
+
+  it('rejects missing or sub-7-day Dependabot cooldowns and over-limit or omitted PR caps across ecosystems', () => {
+    const dependabotPath = path.join(tempDir, '.github/dependabot.yml');
+    const originalDependabot = fs.readFileSync(dependabotPath, 'utf8');
+
+    // Remove cooldown from github-actions, lower cooldown below 7 on docker,
+    // exceed cap on docker (3), omit cap on docker-compose, and exceed cap on npm (10)
+    const mutatedDependabot = originalDependabot
+      .replace(
+        '  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 5',
+        '  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    open-pull-requests-limit: 10'
+      )
+      .replace(
+        '  - package-ecosystem: "docker"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 2',
+        '  - package-ecosystem: "docker"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 6\n    open-pull-requests-limit: 3'
+      )
+      .replace(
+        '  - package-ecosystem: "docker-compose"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 2',
+        '  - package-ecosystem: "docker-compose"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 0'
+      )
+      .replace(
+        '  - package-ecosystem: "npm"\n    directories:\n      - "/"\n      - "/docker/prisma-cli"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 5',
+        '  - package-ecosystem: "npm"\n    directories:\n      - "/"\n      - "/docker/prisma-cli"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 10'
+      );
+
+    expect(mutatedDependabot).not.toBe(originalDependabot);
+    fs.writeFileSync(dependabotPath, mutatedDependabot, 'utf8');
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          '.github/dependabot.yml: `github-actions` ecosystem must configure `open-pull-requests-limit` <= 5 and a minor/patch update group'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `github-actions` ecosystem must configure `cooldown.default-days` >= 7'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `docker` ecosystem must configure `cooldown.default-days` >= 7'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `docker-compose` ecosystem must configure `cooldown.default-days` >= 7'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `docker` ecosystem must configure `open-pull-requests-limit` <= 2'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `docker-compose` ecosystem must configure `open-pull-requests-limit` <= 2'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `npm` ecosystem must configure `open-pull-requests-limit` <= 5'
         ),
       ])
     );
