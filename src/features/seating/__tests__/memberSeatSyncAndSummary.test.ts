@@ -886,7 +886,7 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
     expect(txMock.$executeRaw).not.toHaveBeenCalled();
   });
 
-  it('validates occupied chairs and capacity before persisting per-member restoreSeatAssignments', async () => {
+  it('validates capacity and duplicate seats while displacing colliding relational occupants during per-member restoreSeatAssignments', async () => {
     const familyRecord = {
       id: 'g-riv',
       code: 'RIV26',
@@ -956,22 +956,7 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
 
     const service = new SeatingTableAdminService();
 
-    // Conflict: Kids Table Seat 2 is already occupied by Mia Chen
-    await expect(
-      service.restoreSeatAssignments([
-        {
-          invitationCodeId: 'g-riv',
-          tableId: 'tbl-4',
-          seatNumber: 1,
-          memberAssignments: [
-            { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
-            { memberId: 'm-lucas', tableId: 'tbl-kids', seatNumber: 2 },
-          ],
-        },
-      ])
-    ).rejects.toThrow('Seat 2 at table "Kids Table" is already occupied.');
-
-    // Out-of-bounds seat exceeding Kids Table capacity (4)
+    // Out-of-bounds seat exceeding Kids Table capacity (4) still fails validation
     await expect(
       service.restoreSeatAssignments([
         {
@@ -986,12 +971,137 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
       ])
     ).rejects.toThrow('Seat 5 exceeds capacity 4 for table "Kids Table".');
 
+    // Duplicate seat within the same restore payload still fails validation
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-riv',
+          tableId: 'tbl-4',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+            { memberId: 'm-lucas', tableId: 'tbl-4', seatNumber: 1 },
+          ],
+        },
+      ])
+    ).rejects.toThrow('Seat 1 at table "Table 4" is assigned to multiple attendees.');
+
+    // Headcount capacity check still rejects when table has no spare capacity
+    txMock.seatingTable.findMany.mockResolvedValueOnce([
+      {
+        id: 'tbl-4',
+        name: 'Table 4',
+        shape: 'round',
+        capacity: 4,
+        isSample: false,
+        invitationCodes: [familyRecord],
+        householdMembers: [],
+      },
+      {
+        id: 'tbl-kids',
+        name: 'Kids Table',
+        shape: 'round',
+        capacity: 1,
+        isSample: false,
+        invitationCodes: [otherKid],
+        householdMembers: [],
+      },
+    ]);
+    await expect(
+      service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'g-riv',
+          tableId: 'tbl-4',
+          seatNumber: 1,
+          memberAssignments: [
+            { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+            { memberId: 'm-lucas', tableId: 'tbl-kids', seatNumber: 1 },
+          ],
+        },
+      ])
+    ).rejects.toThrow('Validation Error:');
+
     expect(txMock.invitationCode.update).not.toHaveBeenCalled();
     expect(txMock.householdMember.update).not.toHaveBeenCalled();
     expect(txMock.householdMember.updateMany).not.toHaveBeenCalled();
     expect(txMock.$executeRaw).not.toHaveBeenCalled();
 
-    // Valid split-household restore to unoccupied chair (Kids Table Seat 3) succeeds
+    // Restoring Lucas onto occupied Kids Table Seat 2 displaces Mia Chen's seatNumber to null
+    // while preserving Mia Chen's tableId and persisting + auditing both guests in one transaction
+    txMock.$executeRaw.mockResolvedValueOnce(3).mockResolvedValueOnce(2);
+
+    const displacedRestore = await service.restoreSeatAssignments([
+      {
+        invitationCodeId: 'g-riv',
+        tableId: 'tbl-4',
+        seatNumber: 1,
+        memberAssignments: [
+          { memberId: 'm-elena', tableId: 'tbl-4', seatNumber: 1 },
+          { memberId: 'm-lucas', tableId: 'tbl-kids', seatNumber: 2 },
+        ],
+      },
+    ]);
+
+    expect(txMock.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(txMock.invitationCode.update).not.toHaveBeenCalled();
+    expect(createBatchAuditSnapshots).toHaveBeenCalledTimes(1);
+    expect(createBatchAuditSnapshots).toHaveBeenCalledWith(
+      'InvitationCode',
+      [
+        {
+          entityId: 'g-riv',
+          data: {
+            tableId: 'tbl-4',
+            seatNumber: 1,
+            plusOneSeatNumbers: [],
+            action: 'undo',
+          },
+        },
+        {
+          entityId: 'g-other-kid',
+          data: {
+            tableId: 'tbl-kids',
+            seatNumber: null,
+            plusOneSeatNumbers: [],
+            action: 'undo',
+          },
+        },
+      ],
+      'Admin',
+      txMock
+    );
+    expect(displacedRestore.updatedGuests).toHaveLength(2);
+    const restoredRiv = displacedRestore.updatedGuests.find((g: { id: string }) => g.id === 'g-riv');
+    const displacedMia = displacedRestore.updatedGuests.find(
+      (g: { id: string }) => g.id === 'g-other-kid'
+    );
+    expect(
+      restoredRiv.members.map(
+        (m: { id: string; tableId?: string | null; seatNumber: number | null }) => [
+          m.id,
+          m.tableId,
+          m.seatNumber,
+        ]
+      )
+    ).toEqual([
+      ['m-elena', 'tbl-4', 1],
+      ['m-lucas', 'tbl-kids', 2],
+    ]);
+    expect(displacedMia.tableId).toBe('tbl-kids');
+    expect(displacedMia.seatNumber).toBeNull();
+    expect(
+      displacedMia.members.map(
+        (m: { id: string; tableId?: string | null; seatNumber: number | null }) => [
+          m.id,
+          m.tableId,
+          m.seatNumber,
+        ]
+      )
+    ).toEqual([['m-mia', 'tbl-kids', null]]);
+
+    // Valid split-household restore to unoccupied chair (Kids Table Seat 3) succeeds without displacing Mia
+    txMock.$executeRaw.mockClear();
+    (createBatchAuditSnapshots as jest.Mock).mockClear();
     txMock.$executeRaw.mockResolvedValueOnce(2).mockResolvedValueOnce(1);
 
     const restored = await service.restoreSeatAssignments([
@@ -1756,17 +1866,35 @@ describe('Member seat synchronization, split-household summaries, and atomic swa
       });
       expect(findUniqueArgs.include.householdMembers).not.toHaveProperty('include');
 
-      // 2. restoreSeatAssignments: Seat 1 at tbl-kids is occupied by lazily hydrated Lucas
-      await expect(
-        service.restoreSeatAssignments([
-          {
-            invitationCodeId: 'inv-incoming',
-            tableId: 'tbl-kids',
-            seatNumber: 1,
-            memberAssignments: [{ memberId: 'mem-noah', tableId: 'tbl-kids', seatNumber: 1 }],
-          },
-        ])
-      ).rejects.toThrow(/Seat 1 at table "Kids Table" is already occupied/i);
+      // 2. restoreSeatAssignments: Seat 1 at tbl-kids is occupied by lazily hydrated Lucas,
+      //    so restoring Noah to Seat 1 displaces Lucas's seatNumber to null while preserving
+      //    Lucas's tableId and leaving Elena/Mateo at tbl-main untouched
+      const restoreResult = await service.restoreSeatAssignments([
+        {
+          invitationCodeId: 'inv-incoming',
+          tableId: 'tbl-kids',
+          seatNumber: 1,
+          memberAssignments: [{ memberId: 'mem-noah', tableId: 'tbl-kids', seatNumber: 1 }],
+        },
+      ]);
+
+      const displacedSplitFam = restoreResult.updatedGuests.find(
+        (g: { id: string }) => g.id === 'inv-split-fam'
+      );
+      expect(displacedSplitFam).toBeDefined();
+      expect(
+        displacedSplitFam.members.map(
+          (m: { id: string; tableId?: string | null; seatNumber: number | null }) => [
+            m.id,
+            m.tableId,
+            m.seatNumber,
+          ]
+        )
+      ).toEqual([
+        ['mem-elena', 'tbl-main', 1],
+        ['mem-mateo', 'tbl-main', 2],
+        ['mem-lucas', 'tbl-kids', null],
+      ]);
 
       const findManyArgs = txMock.seatingTable.findMany.mock.calls[0][0];
       expect(findManyArgs.include.householdMembers).toEqual({

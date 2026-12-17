@@ -2278,6 +2278,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         ...(currentGuest.members ? { members: currentGuest.members } : {}),
       };
       const isUnassign = !targetTableId && Boolean(currentGuest.tableId);
+      const isFreshAssign = Boolean(targetTableId && !currentGuest.tableId);
       const isSeatMove = Boolean(
         targetTableId &&
           currentGuest.tableId &&
@@ -2286,14 +2287,16 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
             requestedSwapSeat !== null ||
             (targetSeatNumber !== null && currentGuest.seatNumber !== targetSeatNumber))
       );
-      const shouldPushUndo = isUnassign || isSeatMove;
+      const shouldPushUndo = isUnassign || isFreshAssign || isSeatMove;
       const snapshotLabel = isUnassign
         ? `Unassign ${currentGuest.guestName}`
-        : requestedSwapSeat !== null
-          ? `Swap ${currentGuest.guestName}`
-          : isSeatMove
-            ? `Move ${currentGuest.guestName}`
-            : undefined;
+        : isFreshAssign
+          ? `Assign ${currentGuest.guestName}`
+          : requestedSwapSeat !== null
+            ? `Swap ${currentGuest.guestName}`
+            : isSeatMove
+              ? `Move ${currentGuest.guestName}`
+              : undefined;
 
       if (!displacedGuest && !optimisticMembers && targetTableId && targetSeatNumber) {
         const existingOccupant = currentState.guests.find(
@@ -2775,6 +2778,8 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
 
     dispatch({ type: 'APPLY_UNDO_OPTIMISTIC' });
 
+    let isUnrecoverableClientError = false;
+
     try {
       const res = await fetch(withBasePath('/api/admin/seating/assign'), {
         method: 'POST',
@@ -2787,7 +2792,9 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
 
       if (!res.ok) {
         const errorData = await res.json().catch(() => ({}));
-        if (errorData.error && res.status === 400) {
+        isUnrecoverableClientError =
+          res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+        if (errorData.error && isUnrecoverableClientError) {
           throw new Error(errorData.error);
         }
         throw new Error('Failed to undo seat assignments');
@@ -2810,7 +2817,7 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
         type: 'REVERT_BATCH_ASSIGN',
         payload: {
           previousAssignments: preUndoAssignments,
-          restoreUndoSnapshot: snapshot,
+          ...(isUnrecoverableClientError ? {} : { restoreUndoSnapshot: snapshot }),
         },
       });
       const message =

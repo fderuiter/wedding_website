@@ -2872,7 +2872,12 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       }
 
       const targetTableIds = Array.from(targetTableIdSet);
-      const displacedSeatUpdates: PlannedSeatUpdate[] = [];
+      const displacedLegacyUpdatesById = new Map<string, PlannedSeatUpdate>();
+      const displacedMemberRowsById = new Map<
+        string,
+        { id: string; tableId: string | null; seatNumber: number | null }
+      >();
+      const displacedMemberGuestMap = new Map<string, { guest: any; members: any[] }>();
       const clampedEntryMap = new Map<string, PartySeatAllocation>();
 
       if (targetTableIds.length > 0) {
@@ -2914,25 +2919,16 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             totalIncomingHeadcount
           );
 
-          // 2. Validate final per-member seating plan against destination table capacity and occupants
+          // 2. Validate final per-member seating plan against destination table capacity
+          //    and displace any colliding non-batch occupants to seatNumber: null
           const claimedMemberSeats = new Set<number>();
+          let effectiveOtherOccupants: TableOccupantRecord[] = otherOccupants;
           if (incomingMembersForTable.length > 0) {
-            const resolvedOtherSeats = resolveDetailedSeatAssignments(
-              otherOccupants as InvitationCodeDTO[],
-              table.capacity,
-              tid
-            );
-
             for (const memberPlan of incomingMembersForTable) {
               if (memberPlan.seatNumber !== null) {
                 if (memberPlan.seatNumber > table.capacity) {
                   throw new Error(
                     `Validation Error: Seat ${memberPlan.seatNumber} exceeds capacity ${table.capacity} for table "${table.name}".`
-                  );
-                }
-                if (resolvedOtherSeats.has(memberPlan.seatNumber)) {
-                  throw new Error(
-                    `Validation Error: Seat ${memberPlan.seatNumber} at table "${table.name}" is already occupied.`
                   );
                 }
                 if (claimedMemberSeats.has(memberPlan.seatNumber)) {
@@ -2942,6 +2938,91 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
                 }
                 claimedMemberSeats.add(memberPlan.seatNumber);
               }
+            }
+
+            if (claimedMemberSeats.size > 0) {
+              effectiveOtherOccupants = otherOccupants.map((occ) => {
+                const existingMemberDisplacement = displacedMemberGuestMap.get(occ.id);
+                const occMembers: any[] = existingMemberDisplacement
+                  ? existingMemberDisplacement.members
+                  : Array.isArray((occ as any).members)
+                    ? (occ as any).members
+                    : [];
+                const hasExplicitMemberTables =
+                  occMembers.length > 0 &&
+                  occMembers.some(
+                    (m: any) => typeof m?.tableId === 'string' && m.tableId.length > 0
+                  );
+
+                if (hasExplicitMemberTables) {
+                  let anyMemberCollides = false;
+                  const nextMembers = occMembers.map((m: any) => {
+                    if (
+                      m?.tableId === tid &&
+                      typeof m?.seatNumber === 'number' &&
+                      claimedMemberSeats.has(m.seatNumber)
+                    ) {
+                      anyMemberCollides = true;
+                      if (typeof m.id === 'string' && m.id.length > 0) {
+                        displacedMemberRowsById.set(m.id, {
+                          id: m.id,
+                          tableId: tid,
+                          seatNumber: null,
+                        });
+                      }
+                      return { ...m, seatNumber: null };
+                    }
+                    return m;
+                  });
+
+                  if (anyMemberCollides) {
+                    displacedMemberGuestMap.set(occ.id, { guest: occ, members: nextMembers });
+                    guestById.set(occ.id, occ);
+                    const synced = this.computeSyncedInvitationLegacyFields(occ, nextMembers);
+                    return {
+                      ...occ,
+                      tableId: synced.tableId,
+                      seatNumber: synced.seatNumber,
+                      plusOneSeatNumbers: synced.plusOneSeatNumbers,
+                      members: nextMembers,
+                    } as TableOccupantRecord;
+                  }
+                  return occ;
+                }
+
+                const primaryCollides =
+                  typeof occ.seatNumber === 'number' && claimedMemberSeats.has(occ.seatNumber);
+                const plusOnes = Array.isArray(occ.plusOneSeatNumbers)
+                  ? occ.plusOneSeatNumbers
+                  : [];
+                const plusOneCollides = plusOnes.some(
+                  (ps) => typeof ps === 'number' && claimedMemberSeats.has(ps)
+                );
+                const memberSeatCollides = occMembers.some(
+                  (m: any) => typeof m?.seatNumber === 'number' && claimedMemberSeats.has(m.seatNumber)
+                );
+
+                if (primaryCollides || plusOneCollides || memberSeatCollides) {
+                  const nextPrimary = primaryCollides ? null : (occ.seatNumber ?? null);
+                  const nextPlusOnes = plusOneCollides
+                    ? plusOnes.filter((ps) => !claimedMemberSeats.has(ps))
+                    : plusOnes;
+                  displacedLegacyUpdatesById.set(occ.id, {
+                    guestId: occ.id,
+                    tableId: tid,
+                    seatNumber: nextPrimary,
+                    plusOneSeatNumbers: nextPlusOnes,
+                  });
+                  guestById.set(occ.id, occ);
+                  return syncGuestMemberSeatNumbers(
+                    { ...occ, seatNumber: nextPrimary, plusOneSeatNumbers: nextPlusOnes },
+                    tid,
+                    nextPrimary,
+                    nextPlusOnes
+                  ) as TableOccupantRecord;
+                }
+                return occ;
+              });
             }
           }
 
@@ -2979,7 +3060,50 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
             }
 
             const remainingOccupants: TableOccupantRecord[] = [];
-            for (const occ of otherOccupants) {
+            for (const occ of effectiveOtherOccupants) {
+              const existingMemberDisplacement = displacedMemberGuestMap.get(occ.id);
+              if (existingMemberDisplacement) {
+                let anyMemberCollides = false;
+                const nextMembers = existingMemberDisplacement.members.map((m: any) => {
+                  if (
+                    m?.tableId === tid &&
+                    typeof m?.seatNumber === 'number' &&
+                    incomingSeats.has(m.seatNumber)
+                  ) {
+                    anyMemberCollides = true;
+                    if (typeof m.id === 'string' && m.id.length > 0) {
+                      displacedMemberRowsById.set(m.id, {
+                        id: m.id,
+                        tableId: tid,
+                        seatNumber: null,
+                      });
+                    }
+                    return { ...m, seatNumber: null };
+                  }
+                  return m;
+                });
+                if (anyMemberCollides) {
+                  displacedMemberGuestMap.set(occ.id, {
+                    guest: existingMemberDisplacement.guest,
+                    members: nextMembers,
+                  });
+                  const synced = this.computeSyncedInvitationLegacyFields(
+                    existingMemberDisplacement.guest,
+                    nextMembers
+                  );
+                  remainingOccupants.push({
+                    ...occ,
+                    tableId: synced.tableId,
+                    seatNumber: synced.seatNumber,
+                    plusOneSeatNumbers: synced.plusOneSeatNumbers,
+                    members: nextMembers,
+                  } as TableOccupantRecord);
+                } else {
+                  remainingOccupants.push(occ);
+                }
+                continue;
+              }
+
               const primaryCollides =
                 typeof occ.seatNumber === 'number' && incomingSeats.has(occ.seatNumber);
               const plusOnes = Array.isArray(occ.plusOneSeatNumbers)
@@ -2998,7 +3122,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
                 const nextPlusOnes = plusOneCollides
                   ? plusOnes.filter((ps) => !incomingSeats.has(ps))
                   : plusOnes;
-                displacedSeatUpdates.push({
+                displacedLegacyUpdatesById.set(occ.id, {
                   guestId: occ.id,
                   tableId: tid,
                   seatNumber: nextPrimary,
@@ -3051,7 +3175,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
       }
 
       const allUpdates: PlannedSeatUpdate[] = [
-        ...displacedSeatUpdates,
+        ...Array.from(displacedLegacyUpdatesById.values()),
         ...legacyEntries.map((e) => ({
           guestId: e.invitationCodeId,
           tableId: e.tableId,
@@ -3069,9 +3193,14 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           ? await this.applyBatchSeatUpdates(client, allUpdates, guestById, actionLabel, author)
           : [];
 
-      // 3. Persist validated per-member tableId/seatNumber restorations and sync legacy invitation fields
-      if (memberEntries.length > 0) {
-        await this.persistMemberTableSeats(client, explicitMemberRows);
+      // 3. Persist validated per-member tableId/seatNumber restorations, displaced relational
+      //    occupants, and sync legacy invitation fields
+      if (memberEntries.length > 0 || displacedMemberGuestMap.size > 0) {
+        const allMemberRowsToPersist = [
+          ...explicitMemberRows,
+          ...Array.from(displacedMemberRowsById.values()),
+        ];
+        await this.persistMemberTableSeats(client, allMemberRowsToPersist);
         const memberLegacyUpdates: PlannedSeatUpdate[] = [];
         const memberAuditRecords: Array<{
           entityId: string;
@@ -3105,6 +3234,32 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
           });
           restoredMemberGuests.push({
             ...g,
+            tableId: synced.tableId,
+            seatNumber: synced.seatNumber,
+            plusOneSeatNumbers: synced.plusOneSeatNumbers,
+            members: nextMembers,
+          });
+        }
+
+        for (const { guest: displacedGuest, members: nextMembers } of displacedMemberGuestMap.values()) {
+          const synced = this.computeSyncedInvitationLegacyFields(displacedGuest, nextMembers);
+          memberLegacyUpdates.push({
+            guestId: displacedGuest.id,
+            tableId: synced.tableId,
+            seatNumber: synced.seatNumber,
+            plusOneSeatNumbers: synced.plusOneSeatNumbers,
+          });
+          memberAuditRecords.push({
+            entityId: displacedGuest.id,
+            data: {
+              tableId: synced.tableId,
+              seatNumber: synced.seatNumber,
+              plusOneSeatNumbers: synced.plusOneSeatNumbers,
+              action: actionLabel,
+            },
+          });
+          restoredMemberGuests.push({
+            ...displacedGuest,
             tableId: synced.tableId,
             seatNumber: synced.seatNumber,
             plusOneSeatNumbers: synced.plusOneSeatNumbers,
