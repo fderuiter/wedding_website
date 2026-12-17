@@ -52,14 +52,18 @@ function resolvePortalLinkTarget(
   rootDir: string
 ): string | null {
   const trimmedTarget = rawTarget.trim();
+  const lowerTarget = trimmedTarget.toLowerCase();
 
   if (
     !trimmedTarget ||
-    trimmedTarget.startsWith('http://') ||
-    trimmedTarget.startsWith('https://') ||
-    trimmedTarget.startsWith('mailto:') ||
-    trimmedTarget.startsWith('tel:') ||
-    trimmedTarget.startsWith('javascript:')
+    trimmedTarget.startsWith('//') ||
+    lowerTarget.startsWith('http://') ||
+    lowerTarget.startsWith('https://') ||
+    lowerTarget.startsWith('mailto:') ||
+    lowerTarget.startsWith('tel:') ||
+    lowerTarget.startsWith('javascript:') ||
+    lowerTarget.startsWith('data:') ||
+    lowerTarget.startsWith('vbscript:')
   ) {
     return null;
   }

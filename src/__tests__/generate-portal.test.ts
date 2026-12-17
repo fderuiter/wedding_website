@@ -409,6 +409,38 @@ describe('Portal Documentation Generator & Development Section', () => {
         '<a href="/wedding_website/development/testing.html">.github/TESTING.md</a>'
       );
     });
+
+    it('skips dangerous and case-insensitive URI schemes (javascript:, data:, vbscript:) and protocol-relative URLs', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-scheme-check-'));
+      try {
+        // Create files whose names collide with URI schemes so an incomplete scheme guard would rewrite them
+        fs.writeFileSync(path.join(tmp, 'README.md'), '# Test\n', 'utf8');
+        fs.writeFileSync(path.join(tmp, 'data:text'), 'x', 'utf8');
+        fs.writeFileSync(path.join(tmp, 'vbscript:msgbox'), 'x', 'utf8');
+        fs.writeFileSync(path.join(tmp, 'JAVASCRIPT:alert'), 'x', 'utf8');
+
+        const md = [
+          '<a href="javascript:void(0)">js</a>',
+          '<a href="JAVASCRIPT:alert">js-upper</a>',
+          '<a href="data:text">data</a>',
+          '<a href="DATA:text/plain;base64,SGVsbG8=">data-upper</a>',
+          '<a href="vbscript:msgbox">vbs</a>',
+          '<a href="VBSCRIPT:msgbox(1)">vbs-upper</a>',
+          '<a href="//example.com/path">proto-rel</a>',
+        ].join('\n');
+
+        expect(rewriteHtmlAnchorLinks(md, 'README.md', tmp, {})).toBe(md);
+        expect(
+          rewriteMarkdownLinks(
+            '[d](data:text) [v](vbscript:msgbox) [j](JAVASCRIPT:alert) [p](//example.com/path)',
+            'README.md',
+            tmp
+          )
+        ).toBe('[d](data:text) [v](vbscript:msgbox) [j](JAVASCRIPT:alert) [p](//example.com/path)');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
   });
 
   describe('escapeVueMustache', () => {
