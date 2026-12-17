@@ -61,6 +61,7 @@ done
 
 normalize_pg_url_env() {
   local env_name="$1"
+  # shellcheck disable=SC2016
   PG_URL_ENV_NAME="$env_name" node --input-type=module -e '
     import { pathToFileURL } from "node:url";
     const envName = process.env.PG_URL_ENV_NAME ?? "DATABASE_URL";

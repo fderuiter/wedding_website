@@ -16,7 +16,7 @@ import pathlib
 import re
 import sys
 import xml.etree.ElementTree as ET
-from typing import Iterable
+from collections.abc import Iterable
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 

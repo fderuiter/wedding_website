@@ -68,6 +68,13 @@ export const staticSteps = [
       'Documentation prose or SVG label quality violation detected.\nRun "npm run check:prose" (or "python3 scripts/check-doc-prose.py") locally and remove any em dashes, en dashes, prose double hyphens, or banned buzzwords in "README.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", and "docs/assets/*.svg".',
   },
   {
+    name: 'Validate Shell & Python Scripts',
+    script: 'check:scripts',
+    command: 'npm run check:scripts',
+    remediation:
+      'Shell or Python script syntax or lint violation detected.\nRun "npm run check:scripts" locally (or "npm run check:scripts -- --strict" with shellcheck and ruff installed) and fix any bash/sh syntax errors, shellcheck findings, Python syntax errors, or ruff lint issues in tracked "*.sh" and "*.py" files.',
+  },
+  {
     name: 'Verify Specification Route & Symbol Contracts',
     script: 'check:spec-contracts',
     command: 'npm run check:spec-contracts',

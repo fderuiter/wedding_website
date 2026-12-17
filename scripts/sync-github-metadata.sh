@@ -260,6 +260,7 @@ fi
 if [ -n "$SOCIAL_PREVIEW_PATH" ]; then
   REPO_OWNER="${TARGET_REPO%%/*}"
   REPO_NAME="${TARGET_REPO#*/}"
+  # shellcheck disable=SC2016
   GRAPHQL_QUERY='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { usesCustomOpenGraphImage openGraphImageUrl } }'
 
   if ! GRAPHQL_JSON="$(gh api graphql \
