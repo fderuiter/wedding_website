@@ -46,6 +46,112 @@ export interface ApiMiddlewareOptions {
 }
 
 const DEFAULT_MAX_AUTH_QUEUE_PER_IP = 10;
+const DEFAULT_PRIVATE_NO_STORE = 'private, no-store';
+
+function hasResponseSetCookie(res: NextResponse | Response): boolean {
+  if (typeof res.headers?.getSetCookie === 'function') {
+    if (res.headers.getSetCookie().length > 0) {
+      return true;
+    }
+  }
+  const setCookieHeader = res.headers?.get?.('set-cookie');
+  if (setCookieHeader && setCookieHeader.trim() !== '') {
+    return true;
+  }
+  if (
+    'cookies' in res &&
+    typeof (res as NextResponse).cookies?.getAll === 'function' &&
+    (res as NextResponse).cookies.getAll().length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function requestHasCookie(req?: NextRequest): boolean {
+  const cookieHeader = req?.headers?.get?.('cookie');
+  return Boolean(cookieHeader && cookieHeader.trim() !== '');
+}
+
+function mergeVaryHeader(existingVary: string | null, token: string): string {
+  if (!existingVary || !existingVary.trim()) {
+    return token;
+  }
+  const tokens = existingVary
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const lowerToken = token.toLowerCase();
+  if (tokens.some((part) => part.toLowerCase() === lowerToken)) {
+    return existingVary;
+  }
+  return [...tokens, token].join(', ');
+}
+
+function applyDefaultCacheHeaders(
+  res: NextResponse | Response,
+  req?: NextRequest
+): NextResponse {
+  if (
+    !res?.headers ||
+    typeof res.headers.get !== 'function' ||
+    typeof res.headers.set !== 'function'
+  ) {
+    return res as NextResponse;
+  }
+
+  const emitsSetCookie = hasResponseSetCookie(res);
+  const existingCacheControl = res.headers.get('cache-control');
+  const shouldSetDefaultCacheControl =
+    emitsSetCookie || !existingCacheControl || !existingCacheControl.trim();
+  const effectiveCacheControl = shouldSetDefaultCacheControl
+    ? DEFAULT_PRIVATE_NO_STORE
+    : existingCacheControl;
+
+  const hasNoStore = Boolean(
+    effectiveCacheControl &&
+      effectiveCacheControl
+        .toLowerCase()
+        .split(',')
+        .map((directive) => directive.trim())
+        .includes('no-store')
+  );
+
+  const existingVary = res.headers.get('vary');
+  const shouldMergeVaryCookie = hasNoStore || requestHasCookie(req) || emitsSetCookie;
+  const mergedVary = shouldMergeVaryCookie
+    ? mergeVaryHeader(existingVary, 'Cookie')
+    : existingVary;
+  const shouldUpdateVary = Boolean(shouldMergeVaryCookie && mergedVary && mergedVary !== existingVary);
+
+  if (!shouldSetDefaultCacheControl && !shouldUpdateVary) {
+    return res as NextResponse;
+  }
+
+  try {
+    if (shouldSetDefaultCacheControl) {
+      res.headers.set('Cache-Control', DEFAULT_PRIVATE_NO_STORE);
+    }
+    if (shouldUpdateVary && mergedVary) {
+      res.headers.set('Vary', mergedVary);
+    }
+    return res as NextResponse;
+  } catch {
+    // Handle responses with immutable Headers (e.g. Response.redirect)
+    const clonedHeaders = new Headers(res.headers);
+    if (shouldSetDefaultCacheControl) {
+      clonedHeaders.set('Cache-Control', DEFAULT_PRIVATE_NO_STORE);
+    }
+    if (shouldUpdateVary && mergedVary) {
+      clonedHeaders.set('Vary', mergedVary);
+    }
+    return new NextResponse(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: clonedHeaders,
+    });
+  }
+}
 
 function isAuthLockoutRoute(pathname: string, method: string): boolean {
   const upperMethod = method.toUpperCase();
@@ -214,9 +320,12 @@ export function withApiMiddleware(
       if (req) {
         const originViolation = validateMutatingRequestOrigin(req);
         if (originViolation) {
-          return NextResponse.json(
-            { success: false, error: originViolation },
-            { status: 403 }
+          return applyDefaultCacheHeaders(
+            NextResponse.json(
+              { success: false, error: originViolation },
+              { status: 403 }
+            ),
+            req
           );
         }
       }
@@ -240,9 +349,12 @@ export function withApiMiddleware(
                   : options?.keyPrefix;
               releaseAuthIpLock = await acquireAuthIpLock(req, maxQueued, lockScope);
               if (!releaseAuthIpLock) {
-                return NextResponse.json(
-                  { success: false, error: 'Too many requests, please try again later.' },
-                  { status: 429 }
+                return applyDefaultCacheHeaders(
+                  NextResponse.json(
+                    { success: false, error: 'Too many requests, please try again later.' },
+                    { status: 429 }
+                  ),
+                  req
                 );
               }
             }
@@ -283,9 +395,12 @@ export function withApiMiddleware(
         if (rateLimitResponse) {
           // If rate limit exceeded, standardise its error response
           const data = await rateLimitResponse.json().catch(() => ({}));
-          return NextResponse.json(
-            { success: false, error: data.error || 'Rate limit exceeded' },
-            { status: 429 }
+          return applyDefaultCacheHeaders(
+            NextResponse.json(
+              { success: false, error: data.error || 'Rate limit exceeded' },
+              { status: 429 }
+            ),
+            req
           );
         }
       }
@@ -329,7 +444,7 @@ export function withApiMiddleware(
               if (signedPhoto && photoRouteAllowed) {
                 clearSessionCookie(unauthorizedResponse, GUEST_PHOTO_COOKIE, req);
               }
-              return unauthorizedResponse;
+              return applyDefaultCacheHeaders(unauthorizedResponse, req);
             }
           }
         }
@@ -372,25 +487,25 @@ export function withApiMiddleware(
             typeof (response as NextResponse).cookies?.set === 'function'
           ) {
             expireRevokedInviteCookie(response as NextResponse);
-            return response as NextResponse;
-          }
-          const tempCookieCarrier = NextResponse.json({});
-          expireRevokedInviteCookie(tempCookieCarrier);
-          const clearCookieHeaders =
-            typeof tempCookieCarrier.headers.getSetCookie === 'function'
-              ? tempCookieCarrier.headers.getSetCookie()
-              : [tempCookieCarrier.headers.get('set-cookie')].filter(
-                (header): header is string => Boolean(header)
-              );
-          if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
-            clearCookieHeaders.forEach((header) => {
-              response.headers.append('set-cookie', header);
-            });
-          } else if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
-            response.headers.set('set-cookie', clearCookieHeaders[0]);
+          } else {
+            const tempCookieCarrier = NextResponse.json({});
+            expireRevokedInviteCookie(tempCookieCarrier);
+            const clearCookieHeaders =
+              typeof tempCookieCarrier.headers.getSetCookie === 'function'
+                ? tempCookieCarrier.headers.getSetCookie()
+                : [tempCookieCarrier.headers.get('set-cookie')].filter(
+                  (header): header is string => Boolean(header)
+                );
+            if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
+              clearCookieHeaders.forEach((header) => {
+                response.headers.append('set-cookie', header);
+              });
+            } else if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
+              response.headers.set('set-cookie', clearCookieHeaders[0]);
+            }
           }
         }
-        return response as NextResponse;
+        return applyDefaultCacheHeaders(response, req);
       }
 
       // Pass-through attachments (e.g. backup files) and HTTP redirects
@@ -410,29 +525,25 @@ export function withApiMiddleware(
             typeof (response as NextResponse).cookies?.set === 'function'
           ) {
             expireRevokedInviteCookie(response as NextResponse);
-            return response as NextResponse;
+          } else {
+            const tempCookieCarrier = NextResponse.json({});
+            expireRevokedInviteCookie(tempCookieCarrier);
+            const clearCookieHeaders =
+              typeof tempCookieCarrier.headers.getSetCookie === 'function'
+                ? tempCookieCarrier.headers.getSetCookie()
+                : [tempCookieCarrier.headers.get('set-cookie')].filter(
+                  (header): header is string => Boolean(header)
+                );
+            if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
+              clearCookieHeaders.forEach((header) => {
+                response.headers.append('set-cookie', header);
+              });
+            } else if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
+              response.headers.set('set-cookie', clearCookieHeaders[0]);
+            }
           }
-          const tempCookieCarrier = NextResponse.json({});
-          expireRevokedInviteCookie(tempCookieCarrier);
-          const clearCookieHeaders =
-            typeof tempCookieCarrier.headers.getSetCookie === 'function'
-              ? tempCookieCarrier.headers.getSetCookie()
-              : [tempCookieCarrier.headers.get('set-cookie')].filter(
-                (header): header is string => Boolean(header)
-              );
-          if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
-            clearCookieHeaders.forEach((header) => {
-              response.headers.append('set-cookie', header);
-            });
-            return response as NextResponse;
-          }
-          if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
-            response.headers.set('set-cookie', clearCookieHeaders[0]);
-            return response as NextResponse;
-          }
-          return response as NextResponse;
         }
-        return response as NextResponse;
+        return applyDefaultCacheHeaders(response, req);
       }
 
       const apiResponseMeta = getApiResponseMeta(response);
@@ -440,7 +551,7 @@ export function withApiMiddleware(
         await recordLockoutIfNeeded(undefined, apiResponseMeta.skipAuthLockout);
         response.headers.set('x-api-version', 'v2');
         expireRevokedInviteCookie(response as NextResponse);
-        return response as NextResponse;
+        return applyDefaultCacheHeaders(response, req);
       }
 
       const data = await response.json().catch(() => ({}));
@@ -564,7 +675,7 @@ export function withApiMiddleware(
 
       expireRevokedInviteCookie(finalResponse);
 
-      return finalResponse;
+      return applyDefaultCacheHeaders(finalResponse, req);
       
     } catch (error: any) {
       const errorStatus = error instanceof ApiError ? error.statusCode : 500;
@@ -599,7 +710,7 @@ export function withApiMiddleware(
           { status: error.statusCode }
         );
         expireRevokedInviteCookie(operationalErrorResponse);
-        return operationalErrorResponse;
+        return applyDefaultCacheHeaders(operationalErrorResponse, req);
       }
 
       const apiVersion = 'v2';
@@ -630,13 +741,16 @@ export function withApiMiddleware(
         const referenceId = generateSecureUUID();
         logger.error('Unhandled API Error:', error, { apiVersion, route, referenceId });
 
-        return NextResponse.json(
-          { 
-            success: false, 
-            error: 'An unexpected error occurred. Please try again later.',
-            referenceId 
-          },
-          { status: 500 }
+        return applyDefaultCacheHeaders(
+          NextResponse.json(
+            { 
+              success: false, 
+              error: 'An unexpected error occurred. Please try again later.',
+              referenceId 
+            },
+            { status: 500 }
+          ),
+          req
         );
       }
 
@@ -644,9 +758,12 @@ export function withApiMiddleware(
       
       const errorMessage = error instanceof Error ? error.message : 'Internal Server Error';
       
-      return NextResponse.json(
-        { success: false, error: errorMessage },
-        { status: 500 }
+      return applyDefaultCacheHeaders(
+        NextResponse.json(
+          { success: false, error: errorMessage },
+          { status: 500 }
+        ),
+        req
       );
     } finally {
       if (releaseAuthIpLock) {
