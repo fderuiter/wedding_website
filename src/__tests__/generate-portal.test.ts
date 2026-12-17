@@ -11,6 +11,7 @@ import {
   type GeneratePortalOptions,
   prependGeneratedPortalComment,
   prependPortalFrontmatterTitle,
+  rewriteHtmlAnchorLinks,
   rewriteMarkdownLinks,
   stagePortalDoc,
   watchPortalDocs,
@@ -371,6 +372,71 @@ describe('Portal Documentation Generator & Development Section', () => {
         fs.writeFileSync(path.join(tmp, 'doc.md'), '## Setup & Installation\n');
         const out = rewriteMarkdownLinks('[Missing](./nonexistent.ts) and [Self](#setup--installation)', 'doc.md', tmp);
         expect(out).toBe('[Missing](./nonexistent.ts) and [Self](#setup-installation)');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('rewriteHtmlAnchorLinks', () => {
+    it('rewrites relative HTML anchor hrefs via DOC_LOOKUP and GitHub blob/tree fallback while skipping code blocks', () => {
+      const md = [
+        '<td>(<a href="./.github/TESTING.md">.github/TESTING.md</a>)</td>',
+        '<td><a class="ref" href="./src/features/">Features</a> and <a href=\'./package.json\'>pkg</a></td>',
+        'Inline code `<a href="./.github/TESTING.md">ignored</a>` stays intact.',
+        '```html',
+        '<a href="./.github/TESTING.md">fenced-ignored</a>',
+        '```',
+        '<a href="https://example.com">external</a>',
+      ].join('\n');
+
+      const rootResult = rewriteHtmlAnchorLinks(md, 'README.md', rootDir, {});
+      expect(rootResult).toContain('<a href="/development/testing">.github/TESTING.md</a>');
+      expect(rootResult).toContain(
+        '<a class="ref" href="https://github.com/fderuiter/wedding_website/tree/main/src/features">Features</a>'
+      );
+      expect(rootResult).toContain(
+        "<a href='https://github.com/fderuiter/wedding_website/blob/main/package.json'>pkg</a>"
+      );
+      expect(rootResult).toContain('`<a href="./.github/TESTING.md">ignored</a>`');
+      expect(rootResult).toContain('<a href="./.github/TESTING.md">fenced-ignored</a>');
+      expect(rootResult).toContain('<a href="https://example.com">external</a>');
+
+      const subpathResult = rewriteHtmlAnchorLinks(md, 'README.md', rootDir, {
+        VITEPRESS_BASE: '/wedding_website/',
+      });
+      expect(subpathResult).toContain(
+        '<a href="/wedding_website/development/testing.html">.github/TESTING.md</a>'
+      );
+    });
+
+    it('skips dangerous and case-insensitive URI schemes (javascript:, data:, vbscript:) and protocol-relative URLs', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'portal-scheme-check-'));
+      try {
+        // Create files whose names collide with URI schemes so an incomplete scheme guard would rewrite them
+        fs.writeFileSync(path.join(tmp, 'README.md'), '# Test\n', 'utf8');
+        fs.writeFileSync(path.join(tmp, 'data:text'), 'x', 'utf8');
+        fs.writeFileSync(path.join(tmp, 'vbscript:msgbox'), 'x', 'utf8');
+        fs.writeFileSync(path.join(tmp, 'JAVASCRIPT:alert'), 'x', 'utf8');
+
+        const md = [
+          '<a href="javascript:void(0)">js</a>',
+          '<a href="JAVASCRIPT:alert">js-upper</a>',
+          '<a href="data:text">data</a>',
+          '<a href="DATA:text/plain;base64,SGVsbG8=">data-upper</a>',
+          '<a href="vbscript:msgbox">vbs</a>',
+          '<a href="VBSCRIPT:msgbox(1)">vbs-upper</a>',
+          '<a href="//example.com/path">proto-rel</a>',
+        ].join('\n');
+
+        expect(rewriteHtmlAnchorLinks(md, 'README.md', tmp, {})).toBe(md);
+        expect(
+          rewriteMarkdownLinks(
+            '[d](data:text) [v](vbscript:msgbox) [j](JAVASCRIPT:alert) [p](//example.com/path)',
+            'README.md',
+            tmp
+          )
+        ).toBe('[d](data:text) [v](vbscript:msgbox) [j](JAVASCRIPT:alert) [p](//example.com/path)');
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }

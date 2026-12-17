@@ -164,26 +164,57 @@ describe('generateMetadata', () => {
     expect(serialized).not.toContain('private-couple-photo.jpg');
   });
 
-  it('preserves full showcase metadata during STATIC_EXPORT=true builds without session cookies', async () => {
+  it('emits open-source showcase metadata with social-preview.png during STATIC_EXPORT=true builds without session cookies', async () => {
     mockIsAdminRequest.mockResolvedValue(false);
     mockIsGuestRequest.mockResolvedValue(false);
     mockGetGuestInviteSession.mockResolvedValue(null);
 
     const prevStaticExport = process.env.STATIC_EXPORT;
+    const prevBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
     process.env.STATIC_EXPORT = 'true';
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
     try {
       const metadata = await generateMetadata();
-      const title =
-        typeof metadata.title === 'object' && metadata.title !== null && 'default' in metadata.title
-          ? metadata.title.default
-          : metadata.title;
-      expect(title).toBe("TestBride & TestGroom's Wedding");
+      expect(metadata.title).toEqual({
+        default: 'Wedding Website & Custom Registry — Live Demo',
+        template: '%s | Wedding Website & Custom Registry',
+      });
+      expect(metadata.description).toContain('open-source');
       expect(metadata.robots).toBeUndefined();
+      expect(metadata.openGraph).toEqual(
+        expect.objectContaining({
+          title: 'Wedding Website & Custom Registry — Live Demo',
+          siteName: 'Wedding Website & Custom Registry',
+          url: 'https://testsite.com/wedding_website/demo',
+          images: [
+            expect.objectContaining({
+              url: 'https://testsite.com/wedding_website/docs/assets/social-preview.png',
+              width: 1280,
+              height: 640,
+            }),
+          ],
+        })
+      );
+      expect(metadata.twitter).toEqual(
+        expect.objectContaining({
+          card: 'summary_large_image',
+          title: 'Wedding Website & Custom Registry — Live Demo',
+          images: ['https://testsite.com/wedding_website/docs/assets/social-preview.png'],
+        })
+      );
+      const serialized = JSON.stringify(metadata);
+      expect(serialized).not.toContain('TestBride');
+      expect(serialized).not.toContain('TestGroom');
     } finally {
       if (prevStaticExport === undefined) {
         delete process.env.STATIC_EXPORT;
       } else {
         process.env.STATIC_EXPORT = prevStaticExport;
+      }
+      if (prevBasePath === undefined) {
+        delete process.env.NEXT_PUBLIC_BASE_PATH;
+      } else {
+        process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath;
       }
     }
   });

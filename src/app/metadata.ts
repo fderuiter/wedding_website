@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import { getAppConfig, toUnauthenticatedAppConfig } from '@/lib/config';
 import {
+  getPortalBaseUrl,
   resolveAbsoluteUrl,
   resolveSiteBaseUrl,
   stripBasePath,
@@ -16,6 +17,38 @@ import { deriveBrandMonogram } from '@/features/content';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
+
+export const SHOWCASE_SITE_NAME = 'Wedding Website & Custom Registry';
+export const SHOWCASE_TITLE = 'Wedding Website & Custom Registry — Live Demo';
+export const SHOWCASE_DESCRIPTION =
+  'Interactive browser demo of the open-source, self-hostable wedding website and custom gift registry platform with multi-event RSVPs, seating charts, photo moderation, and interactive 3D scenes.';
+export const SHOWCASE_OG_IMAGE_ALT =
+  'Wedding Website & Custom Registry open-source platform preview';
+export const SHOWCASE_OG_IMAGE_WIDTH = 1280;
+export const SHOWCASE_OG_IMAGE_HEIGHT = 640;
+const SHOWCASE_BRAND = 'Wedding Website Contributors';
+const SHOWCASE_KEYWORDS = [
+  'open-source wedding website',
+  'self-hosted wedding website',
+  'custom gift registry',
+  'wedding rsvp',
+  'seating chart',
+  'nextjs',
+  'prisma',
+  'postgresql',
+  'docker',
+  'live demo',
+];
+
+export function resolveShowcaseSocialPreviewUrl(resolvedSiteUrl: string): string {
+  const portalBase = getPortalBaseUrl();
+  try {
+    const origin = new URL(resolvedSiteUrl).origin;
+    return `${origin}${portalBase}docs/assets/social-preview.png`;
+  } catch {
+    return `${portalBase}docs/assets/social-preview.png`;
+  }
+}
 
 function interpolateKeywords(templateStr: string, config: any): string[] {
   if (!templateStr) return [];
@@ -84,6 +117,52 @@ export async function generateMetadata(): Promise<Metadata> {
     // Fallback if headers are not available during static generation
   }
 
+  const resolvedSiteUrl = resolveSiteBaseUrl(siteUrl);
+
+  if (isStaticExport) {
+    const socialPreviewUrl = resolveShowcaseSocialPreviewUrl(resolvedSiteUrl);
+    const showcaseFavicon = withBasePath(faviconUrl);
+    return {
+      title: {
+        default: SHOWCASE_TITLE,
+        template: `%s | ${SHOWCASE_SITE_NAME}`,
+      },
+      description: SHOWCASE_DESCRIPTION,
+      keywords: SHOWCASE_KEYWORDS,
+      authors: [{ name: SHOWCASE_BRAND, url: resolvedSiteUrl }],
+      creator: SHOWCASE_BRAND,
+      publisher: SHOWCASE_BRAND,
+      icons: {
+        icon: showcaseFavicon,
+        shortcut: showcaseFavicon,
+        apple: showcaseFavicon,
+      },
+      openGraph: {
+        type: 'website',
+        url: resolvedSiteUrl,
+        title: SHOWCASE_TITLE,
+        description: SHOWCASE_DESCRIPTION,
+        images: [
+          {
+            url: socialPreviewUrl,
+            width: SHOWCASE_OG_IMAGE_WIDTH,
+            height: SHOWCASE_OG_IMAGE_HEIGHT,
+            alt: SHOWCASE_OG_IMAGE_ALT,
+          },
+        ],
+        locale: 'en_US',
+        siteName: SHOWCASE_SITE_NAME,
+      },
+      twitter: {
+        card: 'summary_large_image',
+        title: SHOWCASE_TITLE,
+        description: SHOWCASE_DESCRIPTION,
+        images: [socialPreviewUrl],
+      },
+      metadataBase: new URL(resolvedSiteUrl),
+    };
+  }
+
   let venueLoc = '';
   if (config.venueName) {
     venueLoc = ` at ${config.venueName}`;
@@ -103,7 +182,6 @@ export async function generateMetadata(): Promise<Metadata> {
     ? `Join ${partner1} and ${partner2} for their wedding celebration${venueLoc}.`
     : 'Welcome to our wedding website.';
 
-  const resolvedSiteUrl = resolveSiteBaseUrl(siteUrl);
   const unprefixedOgImageUrl = stripBasePath(ogImageUrl);
   const siteConfig = {
     title: config.seoTitle || defaultTitle,

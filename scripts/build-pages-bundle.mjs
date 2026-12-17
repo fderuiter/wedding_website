@@ -301,6 +301,10 @@ export function resolvePagesBundleConfig(options = {}) {
   const portalBasePath = normalizePagesBasePath(rawBase);
   const demoBasePath = resolveDemoBasePath(portalBasePath);
   const storybookBasePath = portalBasePath === '/' ? '/storybook/' : `${portalBasePath}storybook/`;
+  const pagesOrigin = resolveRepositoryPagesOrigin({
+    ...options,
+    rootDir,
+  });
   const demoSiteBaseUrl = resolveDemoSiteBaseUrl({
     ...options,
     rootDir,
@@ -320,6 +324,7 @@ export function resolvePagesBundleConfig(options = {}) {
     portalBasePath,
     demoBasePath,
     storybookBasePath,
+    pagesOrigin,
     demoSiteBaseUrl,
     distDir,
     nextOutDir,
@@ -328,6 +333,245 @@ export function resolvePagesBundleConfig(options = {}) {
     storybookDestDir,
     noJekyllFile,
   };
+}
+
+const STORYBOOK_BRAND_TITLE = 'Wedding Platform Storybook';
+const REPO_URL = 'https://github.com/fderuiter/wedding_website';
+const EXCLUDED_DEMO_SITEMAP_DIRS = new Set(['_next', '404', '_not-found', 'admin']);
+
+function escapeXml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeHtmlAttr(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function hasNoIndexRobotsMeta(html) {
+  return (
+    /<meta\b[^>]*\bname=["']robots["'][^>]*\bcontent=["'][^"']*\bnoindex\b[^"']*["'][^>]*>/i.test(
+      html
+    ) ||
+    /<meta\b[^>]*\bcontent=["'][^"']*\bnoindex\b[^"']*["'][^>]*\bname=["']robots["'][^>]*>/i.test(
+      html
+    )
+  );
+}
+
+/**
+ * Normalizes Storybook's built index.html so it contains a single branded <title>,
+ * resolved canonical and Open Graph URLs for the active base path, and static <noscript>
+ * sibling showcase links outside the React hydration root.
+ */
+export function normalizeStorybookHtml(html, options = {}) {
+  const portalBasePath = normalizePagesBasePath(options.portalBasePath ?? '/');
+  const origin = normalizePagesOrigin(options.origin ?? '');
+  const storybookPath = portalBasePath === '/' ? '/storybook/' : `${portalBasePath}storybook/`;
+  const demoPath = portalBasePath === '/' ? '/demo/' : `${portalBasePath}demo/`;
+  const apiPath = portalBasePath === '/' ? '/api/' : `${portalBasePath}api/`;
+
+  const canonicalUrl = origin ? `${origin}${storybookPath}` : storybookPath;
+  const socialPreviewUrl = origin
+    ? `${origin}${portalBasePath}docs/assets/social-preview.png`
+    : `${portalBasePath}docs/assets/social-preview.png`;
+
+  // Strip all existing <title> tags (including Storybook's default `<title>storybook - Storybook</title>`)
+  let updated = html.replace(/[ \t]*<title\b[^>]*>[\s\S]*?<\/title>[ \t]*\r?\n?/gi, '');
+
+  // Insert a single branded <title> right after <head> (or before </head>)
+  if (/<head\b[^>]*>/i.test(updated)) {
+    updated = updated.replace(
+      /(<head\b[^>]*>)(\r?\n)?/i,
+      (_match, openTag, newline) =>
+        `${openTag}\n    <title>${STORYBOOK_BRAND_TITLE}</title>${newline ?? '\n'}`
+    );
+  } else if (/<\/head>/i.test(updated)) {
+    updated = updated.replace(/<\/head>/i, `  <title>${STORYBOOK_BRAND_TITLE}</title>\n</head>`);
+  }
+
+  // Update or insert <link rel="canonical">
+  const canonicalTag = `<link rel="canonical" href="${escapeHtmlAttr(canonicalUrl)}" />`;
+  if (/<link\b[^>]*\brel=["']canonical["'][^>]*>/i.test(updated)) {
+    updated = updated.replace(/<link\b[^>]*\brel=["']canonical["'][^>]*>/gi, canonicalTag);
+  } else if (/<\/head>/i.test(updated)) {
+    updated = updated.replace(/<\/head>/i, `  ${canonicalTag}\n</head>`);
+  }
+
+  // Update og:url, og:image, and twitter:image for the active base path and origin
+  updated = updated.replace(
+    /(<meta\b[^>]*\bproperty=["']og:url["'][^>]*\bcontent=)(?:"[^"]*"|'[^']*')/gi,
+    `$1"${escapeHtmlAttr(canonicalUrl)}"`
+  );
+  updated = updated.replace(
+    /(<meta\b[^>]*\bproperty=["']og:image["'][^>]*\bcontent=)(?:"[^"]*"|'[^']*')/gi,
+    `$1"${escapeHtmlAttr(socialPreviewUrl)}"`
+  );
+  updated = updated.replace(
+    /(<meta\b[^>]*\bname=["']twitter:image["'][^>]*\bcontent=)(?:"[^"]*"|'[^']*')/gi,
+    `$1"${escapeHtmlAttr(socialPreviewUrl)}"`
+  );
+
+  // Add or replace static <noscript> sibling showcase fallback links outside #root
+  const noscriptBlock = [
+    '<noscript data-showcase-links="true">',
+    '  <nav aria-label="Showcase navigation">',
+    `    <a href="${escapeHtmlAttr(portalBasePath)}">Documentation Portal</a>`,
+    `    <a href="${escapeHtmlAttr(demoPath)}">Interactive Live Demo</a>`,
+    `    <a href="${escapeHtmlAttr(apiPath)}">API Explorer</a>`,
+    `    <a href="${REPO_URL}">GitHub Repository</a>`,
+    '  </nav>',
+    '</noscript>',
+  ].join('\n');
+
+  if (/<noscript\b[^>]*data-showcase-links=["']true["'][^>]*>[\s\S]*?<\/noscript>/i.test(updated)) {
+    updated = updated.replace(
+      /<noscript\b[^>]*data-showcase-links=["']true["'][^>]*>[\s\S]*?<\/noscript>/i,
+      noscriptBlock
+    );
+  } else if (/<\/body>/i.test(updated)) {
+    updated = updated.replace(/<\/body>/i, `${noscriptBlock}\n</body>`);
+  }
+
+  return updated;
+}
+
+/**
+ * Post-processes the copied Storybook index.html inside the unified Pages bundle.
+ */
+export function finalizeStorybookBundle(distDir, options = {}) {
+  const storybookIndexPath = path.join(distDir, 'storybook', 'index.html');
+  if (!fs.existsSync(storybookIndexPath)) {
+    return false;
+  }
+  const original = fs.readFileSync(storybookIndexPath, 'utf8');
+  const normalized = normalizeStorybookHtml(original, options);
+  if (normalized !== original) {
+    fs.writeFileSync(storybookIndexPath, normalized, 'utf8');
+    return true;
+  }
+  return false;
+}
+
+function collectPublicDemoRoutes(demoDir, currentDir = demoDir, routes = []) {
+  if (!fs.existsSync(currentDir)) {
+    return routes;
+  }
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith('_') || EXCLUDED_DEMO_SITEMAP_DIRS.has(entry.name)) {
+        continue;
+      }
+      collectPublicDemoRoutes(demoDir, path.join(currentDir, entry.name), routes);
+    } else if (entry.isFile() && entry.name === 'index.html') {
+      const htmlPath = path.join(currentDir, entry.name);
+      const html = fs.readFileSync(htmlPath, 'utf8');
+      if (hasNoIndexRobotsMeta(html)) {
+        continue;
+      }
+      const relDir = path.relative(demoDir, currentDir).split(path.sep).filter(Boolean).join('/');
+      routes.push(relDir ? `${relDir}/` : '');
+    }
+  }
+  return routes;
+}
+
+/**
+ * Merges public /demo/ routes and /storybook/ into VitePress's generated sitemap.xml,
+ * skipping any private/admin routes carrying noindex metadata and deduplicating existing <loc> URLs.
+ */
+export function mergeShowcaseSitemap(distDir, options = {}) {
+  const sitemapPath = path.join(distDir, 'sitemap.xml');
+  if (!fs.existsSync(sitemapPath)) {
+    return { added: 0, urls: [] };
+  }
+
+  const sitemapXml = fs.readFileSync(sitemapPath, 'utf8');
+  const closingTagMatch = sitemapXml.match(/<\/urlset\s*>/i);
+  if (!closingTagMatch || closingTagMatch.index === undefined) {
+    return { added: 0, urls: [] };
+  }
+
+  const existingUrls = new Set();
+  let inferredOrigin = '';
+  const locRegex = /<loc>([\s\S]*?)<\/loc>/gi;
+  let match;
+  while ((match = locRegex.exec(sitemapXml)) !== null) {
+    const loc = match[1].trim();
+    if (loc) {
+      existingUrls.add(loc);
+      if (!inferredOrigin) {
+        inferredOrigin = normalizePagesOrigin(loc);
+      }
+    }
+  }
+
+  const portalBasePath = normalizePagesBasePath(options.portalBasePath ?? '/');
+  const origin = normalizePagesOrigin(options.origin ?? '') || inferredOrigin;
+  if (!origin) {
+    return { added: 0, urls: [] };
+  }
+
+  const candidateUrls = [];
+  const demoDir = path.join(distDir, 'demo');
+  if (fs.existsSync(demoDir)) {
+    const demoRoutes = collectPublicDemoRoutes(demoDir).sort((a, b) => a.localeCompare(b));
+    for (const relRoute of demoRoutes) {
+      candidateUrls.push(`${origin}${portalBasePath}demo/${relRoute}`);
+    }
+  }
+
+  if (fs.existsSync(path.join(distDir, 'storybook', 'index.html'))) {
+    candidateUrls.push(`${origin}${portalBasePath}storybook/`);
+  }
+
+  const newUrls = [];
+  for (const url of candidateUrls) {
+    if (!existingUrls.has(url)) {
+      existingUrls.add(url);
+      newUrls.push(url);
+    }
+  }
+
+  if (newUrls.length === 0) {
+    return { added: 0, urls: [] };
+  }
+
+  const insertedEntries = newUrls.map((url) => `<url><loc>${escapeXml(url)}</loc></url>`).join('');
+  const nextXml =
+    sitemapXml.slice(0, closingTagMatch.index) +
+    insertedEntries +
+    sitemapXml.slice(closingTagMatch.index);
+
+  fs.writeFileSync(sitemapPath, nextXml, 'utf8');
+  return { added: newUrls.length, urls: newUrls };
+}
+
+/**
+ * Runs post-copy finalization steps on an assembled unified Pages bundle:
+ * normalizes Storybook HTML head/fallback links, merges showcase routes into sitemap.xml,
+ * and writes .nojekyll.
+ */
+export function finalizePagesBundle(config) {
+  const origin = config.pagesOrigin || normalizePagesOrigin(config.demoSiteBaseUrl ?? '');
+  finalizeStorybookBundle(config.distDir, {
+    portalBasePath: config.portalBasePath,
+    origin,
+  });
+  mergeShowcaseSitemap(config.distDir, {
+    portalBasePath: config.portalBasePath,
+    origin,
+  });
+  fs.writeFileSync(config.noJekyllFile, '', 'utf8');
 }
 
 function runStep(label, command, args, cwd, envOverrides = {}) {
@@ -429,8 +673,8 @@ export function buildPagesBundle(options = {}) {
     fs.rmSync(config.storybookDestDir, { recursive: true, force: true });
     fs.cpSync(config.storybookOutDir, config.storybookDestDir, { recursive: true });
 
-    // 4. Write .nojekyll so GitHub Pages serves _next/ and underscored assets directly
-    fs.writeFileSync(config.noJekyllFile, '', 'utf8');
+    // 4. Finalize Storybook HTML metadata, merge showcase routes into sitemap.xml, and write .nojekyll
+    finalizePagesBundle(config);
 
     console.log(`\nUnified GitHub Pages bundle ready at ${config.distDir}`);
     return config;
@@ -448,6 +692,7 @@ export function buildPagesBundle(options = {}) {
 export function parseCliArgs(argv = []) {
   const parsed = {
     resolveOnly: false,
+    finalizeOnly: false,
     format: 'github',
     pagesBasePath: undefined,
     repository: undefined,
@@ -461,6 +706,8 @@ export function parseCliArgs(argv = []) {
     const arg = argv[i];
     if (arg === '--resolve-base-paths' || arg === '--print-base-paths') {
       parsed.resolveOnly = true;
+    } else if (arg === '--finalize-bundle') {
+      parsed.finalizeOnly = true;
     } else if (arg === '--json') {
       parsed.format = 'json';
     } else if (arg === '--format' && i + 1 < argv.length) {
@@ -534,6 +781,21 @@ export function runPagesCli(argv = process.argv.slice(2), options = {}) {
     const output = formatPagesBasePathsOutput(resolved, cli.format);
     writeStdout(output);
     return resolved;
+  }
+
+  if (cli.finalizeOnly) {
+    const config = resolvePagesBundleConfig({
+      rootDir: cli.rootDir ?? options.rootDir,
+      pagesBasePath: cli.pagesBasePath ?? env.PAGES_BASE_PATH,
+      vitepressBase: env.VITEPRESS_BASE,
+      repository: cli.repository,
+      pagesApiJson: cli.pagesApiJson,
+      pagesOrigin: cli.pagesOrigin,
+      siteBaseUrl: cli.siteBaseUrl,
+      env,
+    });
+    finalizePagesBundle(config);
+    return config;
   }
 
   return buildPagesBundle({

@@ -152,10 +152,7 @@ describe('Partner Name Synchronization, Guided Overrides & Plain Admin Labels', 
     expect(meta.description).toBe(
       'Join Avery and Quinn for their wedding celebration at Harbor Glasshouse.'
     );
-
-    const jsonLdRaw = (meta.other as Record<string, string>)['application/ld+json'];
-    const jsonLd = JSON.parse(jsonLdRaw);
-    expect(jsonLd.name).toBe("Avery & Quinn's Wedding");
+    expect(meta.other?.['application/ld+json']).toBeUndefined();
   });
 
   it('refreshes profile switcher labels and saves guided theme overrides in Site Settings', async () => {

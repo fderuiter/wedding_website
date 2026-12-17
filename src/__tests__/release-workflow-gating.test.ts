@@ -362,6 +362,12 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook'
     );
     expect(pagesVerifySection).toContain(
+      'SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}'
+    );
+    expect(pagesVerifySection).toContain(
+      'bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist/storybook'
+    );
+    expect(pagesVerifySection).toContain(
       'bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist'
     );
     expect(pagesVerifySection).toContain('name: pages-bundle');

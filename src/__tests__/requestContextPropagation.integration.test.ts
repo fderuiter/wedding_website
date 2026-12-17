@@ -81,6 +81,32 @@ function extractSqlText(queryArg: unknown): string {
   return '';
 }
 
+type HomeContentNodeProp = { type?: string; data: { title?: string; isReadOnly?: boolean } };
+
+function extractHomeContentNodes(element: unknown): HomeContentNodeProp[] | undefined {
+  if (!element || typeof element !== 'object' || !('props' in element)) {
+    return undefined;
+  }
+  const props = (
+    element as { props?: { contentNodes?: HomeContentNodeProp[]; children?: unknown } }
+  ).props;
+  if (Array.isArray(props?.contentNodes)) {
+    return props.contentNodes;
+  }
+  const children = props?.children;
+  if (Array.isArray(children)) {
+    for (const child of children) {
+      const found = extractHomeContentNodes(child);
+      if (found) {
+        return found;
+      }
+    }
+  } else if (children) {
+    return extractHomeContentNodes(children);
+  }
+  return undefined;
+}
+
 describe('Per-request context propagation, guest session hydration, and AppConfig deduplication', () => {
   const counters: SqlCounters = {
     invitationCodeSelects: 0,
@@ -933,7 +959,7 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     expect(counters.contentNodeSelects).toBe(1);
     expect(counters.subEventSelects).toBe(1);
     expect(contentNodeParseSpy).toHaveBeenCalledTimes(2);
-    expect((homeElement as { props: { contentNodes: Array<{ data: { title?: string; isReadOnly?: boolean } }> } }).props.contentNodes).toEqual(
+    expect(extractHomeContentNodes(homeElement)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           type: 'Schedule',

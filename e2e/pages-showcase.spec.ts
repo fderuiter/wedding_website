@@ -253,7 +253,13 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     expect(sitemapResponse.status()).toBe(200);
     const sitemapBody = await sitemapResponse.text();
     expect(sitemapBody).toContain('<urlset');
+    expect(sitemapBody).toContain('</urlset>');
     expect(sitemapBody).toContain(`${PORTAL_BASE_PATH}architecture/architecture.html`);
+    expect(sitemapBody).toContain(`${PORTAL_BASE_PATH}demo/</loc>`);
+    expect(sitemapBody).toContain(`${PORTAL_BASE_PATH}demo/registry/</loc>`);
+    expect(sitemapBody).toContain(`${PORTAL_BASE_PATH}demo/heart/</loc>`);
+    expect(sitemapBody).toContain(`${PORTAL_BASE_PATH}storybook/</loc>`);
+    expect(sitemapBody).not.toContain(`${PORTAL_BASE_PATH}demo/admin/`);
 
     const robotsResponse = await page.request.get(`${origin}${PORTAL_BASE_PATH}robots.txt`);
     expect(robotsResponse.status()).toBe(200);
@@ -328,19 +334,58 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       'https://github.com/fderuiter/wedding_website/edit/main/ARCHITECTURE.md'
     );
 
+    await page.goto(`${origin}${PORTAL_BASE_PATH}development/readme.html`, {
+      waitUntil: 'domcontentloaded',
+    });
+    const testingDocLinks = page.locator('main a', { hasText: '.github/TESTING.md' });
+    const testingLinkCount = await testingDocLinks.count();
+    expect(testingLinkCount).toBeGreaterThan(0);
+    for (let i = 0; i < testingLinkCount; i += 1) {
+      const href = await testingDocLinks.nth(i).getAttribute('href');
+      expect(href).toBeTruthy();
+      expect(href).not.toContain('.github/TESTING.md');
+      expect(href).toMatch(
+        new RegExp(`^${escapeRegExp(PORTAL_BASE_PATH)}development/testing(?:\\.html)?$`)
+      );
+      const linkedRes = await page.request.get(`${origin}${href}`);
+      expect(linkedRes.status()).toBe(200);
+    }
+
     await page.goto(`${origin}${PORTAL_BASE_PATH}api/`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('body')).toContainText('API');
 
     const storybookHtmlResponse = await page.request.get(`${origin}${STORYBOOK_BASE_PATH}/`);
     expect(storybookHtmlResponse.status()).toBe(200);
     const storybookHtml = await storybookHtmlResponse.text();
-    expect(storybookHtml).toContain('Wedding Platform Storybook');
+    const storybookTitles = storybookHtml.match(/<title\b[^>]*>[\s\S]*?<\/title>/gi) ?? [];
+    expect(storybookTitles).toEqual(['<title>Wedding Platform Storybook</title>']);
+    expect(storybookHtml).not.toContain('storybook - Storybook');
     expect(storybookHtml).toContain('property="og:title"');
     expect(storybookHtml).toContain('docs/assets/social-preview.png');
+    expect(storybookHtml).toMatch(
+      new RegExp(
+        `<link[^>]+rel="canonical"[^>]+href="https?://[^"]+${escapeRegExp(STORYBOOK_BASE_PATH)}/"`
+      )
+    );
+    expect(storybookHtml).toContain(`href="${PORTAL_BASE_PATH}"`);
+    expect(storybookHtml).toContain(`href="${DEMO_BASE_PATH}/"`);
+    expect(storybookHtml).toContain(`href="${PORTAL_BASE_PATH}api/"`);
 
     await page.goto(`${origin}${STORYBOOK_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#root')).toBeVisible({ timeout: 15_000 });
     await expect(page).toHaveTitle(/Wedding Platform Storybook/i);
+    await expect(page.locator('nav[aria-label="Showcase navigation"]')).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(
+      page.locator(`nav[aria-label="Showcase navigation"] a[href="${PORTAL_BASE_PATH}"]`)
+    ).toBeVisible();
+    await expect(
+      page.locator(`nav[aria-label="Showcase navigation"] a[href="${DEMO_BASE_PATH}/"]`)
+    ).toBeVisible();
+    await expect(
+      page.locator(`nav[aria-label="Showcase navigation"] a[href="${PORTAL_BASE_PATH}api/"]`)
+    ).toBeVisible();
     await expect(
       page.locator('a[href="https://github.com/fderuiter/wedding_website"]').first()
     ).toBeVisible({ timeout: 15_000 });
@@ -377,9 +422,15 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     await page.goto(`${origin}${DEMO_BASE_PATH}/`, { waitUntil: 'domcontentloaded' });
     await waitForDemoHydration(page);
 
-    // Verify exported demo HTML metadata & accommodation links never point to example.com
+    // Verify exported demo HTML metadata uses open-source showcase branding, social-preview.png, and valid JSON-LD
     const demoIndexHtml = fs.readFileSync(path.join(BUNDLE_DIR, 'demo', 'index.html'), 'utf8');
     const canonicalHref = await page.locator('link[rel="canonical"]').first().getAttribute('href');
+    const demoTitle = await page.title();
+    const ogTitle = await page.locator('meta[property="og:title"]').first().getAttribute('content');
+    const ogDescription = await page
+      .locator('meta[property="og:description"]')
+      .first()
+      .getAttribute('content');
     const ogUrl = await page.locator('meta[property="og:url"]').first().getAttribute('content');
     const ogImage = await page.locator('meta[property="og:image"]').first().getAttribute('content');
     const twitterImage = await page
@@ -391,11 +442,42 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       expect(metaValue).not.toContain('example.com');
       expect(metaValue).not.toContain(`${DEMO_BASE_PATH}${DEMO_BASE_PATH}`);
     }
+    expect(demoTitle).toContain('Wedding Website & Custom Registry');
+    expect(demoTitle).not.toContain('Alex & Taylor');
+    expect(ogTitle).toContain('Wedding Website & Custom Registry');
+    expect(ogTitle).not.toContain('Alex & Taylor');
+    expect(ogDescription).toMatch(/open-source/i);
     expect(canonicalHref).toMatch(new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/?$`));
     expect(ogUrl).toMatch(new RegExp(`${escapeRegExp(DEMO_BASE_PATH)}/?$`));
-    expect(ogImage).toContain(`${DEMO_BASE_PATH}/images/`);
-    expect(twitterImage).toContain(`${DEMO_BASE_PATH}/images/`);
+    expect(ogImage).toMatch(
+      new RegExp(`^https?://.+${escapeRegExp(PORTAL_BASE_PATH)}docs/assets/social-preview\\.png$`)
+    );
+    expect(twitterImage).toBe(ogImage);
     expect(demoIndexHtml).not.toMatch(/href="https?:\/\/example\.com\b/i);
+
+    await expect(page.locator('meta[name="application/ld+json"]')).toHaveCount(0);
+    const jsonLdScripts = page.locator('script[type="application/ld+json"]');
+    await expect(jsonLdScripts).toHaveCount(1);
+    const parsedJsonLd = JSON.parse((await jsonLdScripts.first().textContent()) || '{}') as {
+      '@context'?: string;
+      '@type'?: string;
+      name?: string;
+      image?: string;
+    };
+    expect(parsedJsonLd['@context']).toBe('https://schema.org');
+    expect(parsedJsonLd['@type']).toBe('SoftwareApplication');
+    expect(parsedJsonLd.name).toBe('Wedding Website & Custom Registry');
+    expect(parsedJsonLd.image).toBe(ogImage);
+
+    // Verify public demo subroutes inherit open-source platform title template & social-preview.png
+    for (const subroute of ['registry', 'heart', 'guest']) {
+      const subrouteHtmlPath = path.join(BUNDLE_DIR, 'demo', subroute, 'index.html');
+      expect(fs.existsSync(subrouteHtmlPath)).toBe(true);
+      const subrouteHtml = fs.readFileSync(subrouteHtmlPath, 'utf8');
+      expect(subrouteHtml).toContain('Wedding Website &amp; Custom Registry');
+      expect(subrouteHtml).toContain(`${PORTAL_BASE_PATH}docs/assets/social-preview.png`);
+      expect(subrouteHtml).not.toMatch(/<title>[^<]*Alex &amp; Taylor/i);
+    }
 
     const projectInfoHtmlPath = path.join(BUNDLE_DIR, 'demo', 'project-info', 'index.html');
     if (fs.existsSync(projectInfoHtmlPath)) {
