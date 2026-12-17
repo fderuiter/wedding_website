@@ -1597,6 +1597,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const primaryAmd64SbomIdx = publishJobSection.indexOf('- name: Attest amd64 SPDX SBOM');
     const primaryArm64SbomIdx = publishJobSection.indexOf('- name: Attest arm64 SPDX SBOM');
     const primaryIndexSbomIdx = publishJobSection.indexOf('- name: Attest Index SPDX SBOM');
+    const generateSbomSumsIdx = publishJobSection.indexOf('- name: Generate SPDX SBOM Checksum Manifest');
     const uploadSbomArtifactIdx = publishJobSection.indexOf('- name: Upload Verified SPDX SBOM Artifact');
 
     expect(downloadIdx).toBeGreaterThan(-1);
@@ -1613,7 +1614,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(primaryAmd64SbomIdx).toBeGreaterThan(primaryAttestIdx);
     expect(primaryArm64SbomIdx).toBeGreaterThan(primaryAmd64SbomIdx);
     expect(primaryIndexSbomIdx).toBeGreaterThan(primaryArm64SbomIdx);
-    expect(uploadSbomArtifactIdx).toBeGreaterThan(primaryIndexSbomIdx);
+    expect(generateSbomSumsIdx).toBeGreaterThan(primaryIndexSbomIdx);
+    expect(uploadSbomArtifactIdx).toBeGreaterThan(generateSbomSumsIdx);
 
     expect(publishJobSection).not.toContain('c0744595e72338575084a4bf85ed76e1eb521ddf');
     expect(
@@ -1632,11 +1634,13 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(publishJobSection).toContain('sbom-path: /tmp/oci-handoff/sbom-arm64.spdx.json');
     expect(publishJobSection).toContain('sbom-path: /tmp/oci-handoff/sbom-index.spdx.json');
     expect(publishJobSection).toContain('name: published-spdx-sboms');
+    expect(publishJobSection).toContain('/tmp/oci-handoff/sha256-sboms.sums');
     expect(publishJobSection).toContain('image_uri: ${{ needs.preflight.outputs.primary_uri }}');
     expect(publishJobSection).toContain('image_tag: ${{ needs.preflight.outputs.tag_name }}');
     expect(publishJobSection).toContain('image_digest: ${{ steps.merge.outputs.digest }}');
     expect(publishJobSection).toContain('amd64_digest: ${{ steps.merge.outputs.amd64_digest }}');
     expect(publishJobSection).toContain('arm64_digest: ${{ steps.merge.outputs.arm64_digest }}');
+    expect(publishJobSection).toContain('sboms_manifest_sha256: ${{ steps.sbom-sums.outputs.sboms_manifest_sha256 }}');
     const cleanupDockerIdx = publishJobSection.indexOf('- name: Clean Up Scoped Registry Auth Directory');
     const summaryIdx = publishJobSection.indexOf('- name: Summary');
     expect(cleanupDockerIdx).toBeGreaterThan(uploadSbomArtifactIdx);
@@ -1665,6 +1669,10 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(mirrorJobSection).toContain('subject-digest: ${{ steps.merge-dockerhub.outputs.dockerhub_digest }}');
     expect(mirrorJobSection).toContain('create-storage-record: false');
     expect(mirrorJobSection).toContain('::warning::');
+    expect(mirrorJobSection).toContain(
+      'EXPECTED_SBOMS_MANIFEST_SHA256: ${{ needs.publish.outputs.sboms_manifest_sha256 }}'
+    );
+    expect(mirrorJobSection).toContain('sha256sum --check --strict sha256-sboms.sums');
 
     // Verify GHCR per-architecture provenance and GHCR per-architecture SBOM signing skip when promote_existing == 'true', while index attestations and mirror-dockerhub attestations stay active
     const parsedPublishDoc = parseDocument(publishWorkflow, { version: '1.2', strict: true }).toJS() as {
@@ -1674,9 +1682,13 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         };
       };
       jobs?: {
+        preflight?: {
+          outputs?: Record<string, string>;
+        };
         publish?: {
           'continue-on-error'?: boolean;
-          steps?: Array<{ name?: string; if?: string; uses?: string }>;
+          outputs?: Record<string, string>;
+          steps?: Array<{ id?: string; name?: string; if?: string; uses?: string; with?: Record<string, unknown> }>;
         };
         'mirror-dockerhub'?: {
           needs?: string[];
@@ -1684,10 +1696,22 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           'continue-on-error'?: boolean;
           'timeout-minutes'?: number;
           permissions?: Record<string, string>;
-          steps?: Array<{ name?: string; if?: string; uses?: string; 'timeout-minutes'?: number }>;
+          steps?: Array<{
+            name?: string;
+            if?: string;
+            uses?: string;
+            env?: Record<string, string>;
+            'timeout-minutes'?: number;
+          }>;
         };
       };
     };
+    expect(parsedPublishDoc.jobs?.preflight?.outputs?.dockerhub_enabled).toBe(
+      '${{ steps.meta.outputs.dockerhub_enabled }}'
+    );
+    expect(parsedPublishDoc.jobs?.publish?.outputs?.sboms_manifest_sha256).toBe(
+      '${{ steps.sbom-sums.outputs.sboms_manifest_sha256 }}'
+    );
     expect(parsedPublishDoc.jobs?.publish?.['continue-on-error']).toBeUndefined();
     expect(parsedPublishDoc.on?.workflow_call?.outputs?.image_uri?.value).toBe(
       '${{ jobs.publish.outputs.image_uri }}'
@@ -1718,6 +1742,13 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     ]) {
       expect(findPublishStep(activeStepName)?.if ?? '').not.toContain('promote_existing');
     }
+
+    const sbomSumsStep = findPublishStep('Generate SPDX SBOM Checksum Manifest');
+    expect(sbomSumsStep?.id).toBe('sbom-sums');
+    expect(sbomSumsStep?.if).toBe("needs.preflight.outputs.dockerhub_enabled == 'true'");
+    const uploadSbomStep = findPublishStep('Upload Verified SPDX SBOM Artifact');
+    expect(uploadSbomStep?.if).toBe("needs.preflight.outputs.dockerhub_enabled == 'true'");
+    expect(String(uploadSbomStep?.with?.path ?? '')).toContain('/tmp/oci-handoff/sha256-sboms.sums');
 
     const mirrorJob = parsedPublishDoc.jobs?.['mirror-dockerhub'];
     expect(mirrorJob?.needs).toEqual(['preflight', 'publish']);
@@ -1960,6 +1991,141 @@ process.exit(1);
     } finally {
       fs.rmSync(handoffDir, { recursive: true, force: true });
       fs.rmSync(digestsDir, { recursive: true, force: true });
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('generates and verifies SHA-256 checksum manifest for SPDX SBOM handoff between publish and mirror-dockerhub', () => {
+    const publishRunBlocks = extractRunBlocks(extractJobSection(publishWorkflow, 'publish'));
+    const mirrorRunBlocks = extractRunBlocks(extractJobSection(publishWorkflow, 'mirror-dockerhub'));
+    const generateSumsScript = publishRunBlocks.find((block) => block.includes('sboms_manifest_sha256='));
+    const verifyMirrorSbomsScript = mirrorRunBlocks.find((block) =>
+      block.includes('EXPECTED_SBOMS_MANIFEST_SHA256')
+    );
+    expect(generateSumsScript).toBeDefined();
+    expect(verifyMirrorSbomsScript).toBeDefined();
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbom-handoff-sums-test-'));
+    const handoffDir = path.join('/tmp', 'oci-handoff');
+    const outputFile = path.join(tempDir, 'github_output.txt');
+
+    const validSbom = (name: string) =>
+      JSON.stringify({
+        spdxVersion: 'SPDX-2.3',
+        SPDXID: 'SPDXRef-DOCUMENT',
+        name,
+        packages: [{ name: 'wedding_website', SPDXID: 'SPDXRef-App' }],
+      });
+
+    try {
+      fs.rmSync(handoffDir, { recursive: true, force: true });
+      fs.mkdirSync(handoffDir, { recursive: true });
+      fs.writeFileSync(path.join(handoffDir, 'sbom-amd64.spdx.json'), validSbom('amd64'));
+      fs.writeFileSync(path.join(handoffDir, 'sbom-arm64.spdx.json'), validSbom('arm64'));
+      fs.writeFileSync(path.join(handoffDir, 'sbom-index.spdx.json'), validSbom('index'));
+      fs.writeFileSync(outputFile, '');
+
+      // 1. Valid checksum manifest generation & verification succeeds
+      const genRes = spawnSync('bash', ['-eo', 'pipefail', '-c', generateSumsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: outputFile,
+        },
+      });
+      expect(genRes.status).toBe(0);
+      const outputLines = fs.readFileSync(outputFile, 'utf8');
+      const manifestMatch = outputLines.match(/^sboms_manifest_sha256=([a-f0-9]{64})$/m);
+      expect(manifestMatch).not.toBeNull();
+      const validManifestSha256 = manifestMatch![1];
+
+      const validVerifyRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_SBOMS_MANIFEST_SHA256: validManifestSha256,
+        },
+      });
+      expect(validVerifyRes.status).toBe(0);
+
+      // 2. Tampered SBOM file fails SHA-256 verification before jq checks
+      fs.writeFileSync(path.join(handoffDir, 'sbom-index.spdx.json'), validSbom('tampered-index'));
+      const tamperedSbomRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_SBOMS_MANIFEST_SHA256: validManifestSha256,
+        },
+      });
+      expect(tamperedSbomRes.status).not.toBe(0);
+      expect(tamperedSbomRes.stdout + tamperedSbomRes.stderr).toContain(
+        'SHA-256 checksum verification failed'
+      );
+      fs.writeFileSync(path.join(handoffDir, 'sbom-index.spdx.json'), validSbom('index'));
+
+      // 3. Tampered or invalid manifest digest fails before checksum verification
+      const tamperedDigestRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_SBOMS_MANIFEST_SHA256: '0'.repeat(64),
+        },
+      });
+      expect(tamperedDigestRes.status).not.toBe(0);
+      expect(tamperedDigestRes.stdout + tamperedDigestRes.stderr).toContain(
+        'SPDX SBOM checksum manifest digest mismatch'
+      );
+
+      const invalidDigestRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_SBOMS_MANIFEST_SHA256: 'not-a-valid-sha256',
+        },
+      });
+      expect(invalidDigestRes.status).not.toBe(0);
+      expect(invalidDigestRes.stdout + invalidDigestRes.stderr).toContain(
+        'Missing or invalid expected SPDX SBOM checksum manifest digest'
+      );
+
+      // 4. Missing SBOM file on disk fails verification
+      fs.rmSync(path.join(handoffDir, 'sbom-arm64.spdx.json'));
+      const missingFileRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_SBOMS_MANIFEST_SHA256: validManifestSha256,
+        },
+      });
+      expect(missingFileRes.status).not.toBe(0);
+      expect(missingFileRes.stdout + missingFileRes.stderr).toContain(
+        'SHA-256 checksum verification failed'
+      );
+
+      // 5. Manifest missing an expected SBOM entry fails file-list verification even with matching manifest digest
+      const partialSumsPath = path.join(handoffDir, 'sha256-sboms.sums');
+      const partialSums = fs
+        .readFileSync(partialSumsPath, 'utf8')
+        .split(/\r?\n/)
+        .filter((line) => line && !line.includes('sbom-arm64.spdx.json'))
+        .join('\n') + '\n';
+      fs.writeFileSync(partialSumsPath, partialSums);
+      const partialManifestDigest = execFileSync('sha256sum', [partialSumsPath], { encoding: 'utf8' })
+        .trim()
+        .split(/\s+/)[0];
+      const missingEntryRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_SBOMS_MANIFEST_SHA256: partialManifestDigest,
+        },
+      });
+      expect(missingEntryRes.status).not.toBe(0);
+      expect(missingEntryRes.stdout + missingEntryRes.stderr).toContain(
+        'does not match expected SPDX SBOM handoff files'
+      );
+    } finally {
+      fs.rmSync(handoffDir, { recursive: true, force: true });
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
