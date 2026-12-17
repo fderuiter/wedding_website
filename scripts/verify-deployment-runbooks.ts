@@ -194,7 +194,7 @@ function validateDocumentedPostgresUrlsInRunbook(
     .join('|');
   const assignmentRegex = envKeyPattern
     ? new RegExp(
-      `(?:^|[\\s"'(])(${envKeyPattern})=("([^"]*)"|'([^']*)'|([^\\s"',;)]*))`,
+      `(?:^|[\\s"'(])(${envKeyPattern})=(\\\\"([^"]*)\\\\"|"([^"]*)"|'([^']*)'|([^\\s"',;)]*))`,
       'g'
     )
     : null;
@@ -215,10 +215,12 @@ function validateDocumentedPostgresUrlsInRunbook(
         const fullRhs = assignMatch[2] ?? '';
         const unquotedValue =
           assignMatch[3] !== undefined
-            ? assignMatch[3]
+            ? assignMatch[3].replace(/\\$/, '')
             : assignMatch[4] !== undefined
               ? assignMatch[4]
-              : (assignMatch[5] ?? '');
+              : assignMatch[5] !== undefined
+                ? assignMatch[5]
+                : (assignMatch[6] ?? '');
 
         // Prose reference to `DATABASE_URL=` prefix without a value (as opposed to `DATABASE_URL=""`)
         if (fullRhs === '' && (snippet === `${envKey}=` || !isFencedBlock)) {
@@ -242,7 +244,8 @@ function validateDocumentedPostgresUrlsInRunbook(
           continue;
         }
 
-        if (isPureVariableReference(unquotedValue)) {
+        const normalizedPureRefCandidate = unquotedValue.replace(/^\\["']|\\["']$/g, '');
+        if (isPureVariableReference(normalizedPureRefCandidate)) {
           continue;
         }
 
@@ -3695,13 +3698,20 @@ export function verifyDeploymentRunbooks(
     }
   }
 
-  // 6. Vercel cron (`vercel.json`), Stripe webhook & CRON_SECRET scheduler instructions, and MULTISITE_ENABLED shared tables
+  // 6. Vercel cron (`vercel.json`), buildCommand migration hook, Deploy with Vercel URL params, Stripe webhook & CRON_SECRET scheduler instructions, and MULTISITE_ENABLED shared tables
+  const expectedVercelBuildCommand =
+    'DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build';
   const vercelJsonRaw = fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8');
   let vercelCronConfigured = false;
+  let vercelBuildCommandConfigured = false;
   try {
     const parsedVercel = JSON.parse(vercelJsonRaw) as {
+      buildCommand?: string;
       crons?: Array<{ path?: string; schedule?: string }>;
     };
+    vercelBuildCommandConfigured =
+      typeof parsedVercel.buildCommand === 'string' &&
+      parsedVercel.buildCommand.trim() === expectedVercelBuildCommand;
     vercelCronConfigured = Boolean(
       parsedVercel.crons?.some(
         (cron) =>
@@ -3713,11 +3723,59 @@ export function verifyDeploymentRunbooks(
   } catch {
     errors.push('vercel.json: Invalid JSON syntax');
   }
+  if (!vercelBuildCommandConfigured) {
+    errors.push(
+      `vercel.json: Must set \`buildCommand\` to \`${expectedVercelBuildCommand}\``
+    );
+  }
   if (!vercelCronConfigured) {
     errors.push('vercel.json: Must configure a valid 5-field cron schedule for `/api/cron/broadcasts`');
   }
   if (!vercelMd.includes('vercel.json')) {
     errors.push('docs/deployment/vercel.md: Must document root `vercel.json` cron schedule for `/api/cron/broadcasts`');
+  }
+
+  const requiredVercelDeployEnvParams = [
+    'DATABASE_URL',
+    'POSTGRES_URL_NON_POOLING',
+    'CRON_SECRET',
+    'TRUST_PROXY',
+    'ADMIN_SETUP_TOKEN',
+    'ADMIN_SESSION_SECRET',
+    'GUEST_PASSCODE',
+    'GUEST_SESSION_SECRET',
+  ] as const;
+  const vercelDeployDocs: Array<readonly [string, string]> = [
+    ['docs/deployment/vercel.md', vercelMd],
+  ];
+  const readmePath = path.join(repoRoot, 'README.md');
+  if (fs.existsSync(readmePath)) {
+    vercelDeployDocs.unshift(['README.md', fs.readFileSync(readmePath, 'utf8')]);
+  }
+  for (const [docLabel, docContent] of vercelDeployDocs) {
+    const vercelButtonMatch = docContent.match(/https:\/\/vercel\.com\/new\/clone\?[^\s)]+/);
+    if (!vercelButtonMatch) {
+      errors.push(`${docLabel}: Must include a Deploy with Vercel clone URL`);
+    } else {
+      try {
+        const parsedUrl = new URL(vercelButtonMatch[0]);
+        const envParams = new Set(
+          (parsedUrl.searchParams.get('env') ?? '')
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean)
+        );
+        for (const requiredParam of requiredVercelDeployEnvParams) {
+          if (!envParams.has(requiredParam)) {
+            errors.push(
+              `${docLabel}: Deploy with Vercel URL \`env\` query parameter is missing \`${requiredParam}\``
+            );
+          }
+        }
+      } catch {
+        errors.push(`${docLabel}: Deploy with Vercel URL is malformed`);
+      }
+    }
   }
 
   // 6b. Verify root Render blueprint (`render.yaml`) and Railway config (`railway.toml`)
@@ -3839,7 +3897,13 @@ export function verifyDeploymentRunbooks(
           errors.push('render.yaml: Must set `TRUST_PROXY` to `"1"`');
         }
 
-        for (const generatedKey of ['GUEST_SESSION_SECRET', 'CRON_SECRET'] as const) {
+        for (const generatedKey of [
+          'GUEST_SESSION_SECRET',
+          'CRON_SECRET',
+          'GUEST_PASSCODE',
+          'ADMIN_SETUP_TOKEN',
+          'ADMIN_SESSION_SECRET',
+        ] as const) {
           const entry = envMap.get(generatedKey);
           const genNode = isMap(entry) ? entry.get('generateValue', true) : undefined;
           const staticValNode = isMap(entry) ? entry.get('value', true) : undefined;
@@ -3850,13 +3914,10 @@ export function verifyDeploymentRunbooks(
           }
         }
 
-        for (const promptKey of ['ADMIN_PASSWORD', 'GUEST_PASSCODE', 'ALLOWED_HOSTS'] as const) {
-          const entry = envMap.get(promptKey);
-          const syncNode = isMap(entry) ? entry.get('sync', true) : undefined;
-          const staticValNode = isMap(entry) ? entry.get('value', true) : undefined;
-          if (!isScalar(syncNode) || syncNode.value !== false || staticValNode !== undefined) {
+        for (const removedPromptKey of ['ADMIN_PASSWORD', 'ALLOWED_HOSTS'] as const) {
+          if (envMap.has(removedPromptKey)) {
             errors.push(
-              `render.yaml: \`${promptKey}\` must set \`sync: false\` without a committed static \`value\``
+              `render.yaml: Must not prompt for \`${removedPromptKey}\` (use generated \`ADMIN_SETUP_TOKEN\` + \`ADMIN_SESSION_SECRET\` and automatic \`RENDER_EXTERNAL_HOSTNAME\` detection)`
             );
           }
         }

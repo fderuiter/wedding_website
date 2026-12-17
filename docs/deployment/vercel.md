@@ -11,9 +11,9 @@ Vercel provides a low-friction deployment target for Next.js applications. The a
 
 ### One-Click Clone & Deploy
 
-Launch the guided Vercel import flow with pre-filled prompts for `DATABASE_URL`, `POSTGRES_URL_NON_POOLING`, `ADMIN_PASSWORD`, `ALLOWED_HOSTS`, `GUEST_PASSCODE`, and `GUEST_SESSION_SECRET` while preserving the root [`vercel.json`](../../vercel.json) cron schedule:
+Launch the guided Vercel import flow with pre-filled prompts for `DATABASE_URL`, `POSTGRES_URL_NON_POOLING`, `CRON_SECRET`, `TRUST_PROXY`, `ADMIN_SETUP_TOKEN`, `ADMIN_SESSION_SECRET`, `GUEST_PASSCODE`, and `GUEST_SESSION_SECRET` while preserving the root [`vercel.json`](../../vercel.json) `buildCommand` migration hook and cron schedule:
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website&env=DATABASE_URL,POSTGRES_URL_NON_POOLING,ADMIN_PASSWORD,ALLOWED_HOSTS,GUEST_PASSCODE,GUEST_SESSION_SECRET&envDescription=Required%20PostgreSQL%20and%20authentication%20secrets%20for%20Wedding%20Website&envLink=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website%2Fblob%2Fmain%2Fdocs%2Fdeployment%2Fvercel.md)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website&env=DATABASE_URL,POSTGRES_URL_NON_POOLING,CRON_SECRET,TRUST_PROXY,ADMIN_SETUP_TOKEN,ADMIN_SESSION_SECRET,GUEST_PASSCODE,GUEST_SESSION_SECRET&envDescription=Required%20PostgreSQL%2C%20cron%2C%20and%20bootstrap%20authentication%20secrets%20for%20Wedding%20Website&envLink=https%3A%2F%2Fgithub.com%2Ffderuiter%2Fwedding_website%2Fblob%2Fmain%2Fdocs%2Fdeployment%2Fvercel.md)
 
 ---
 
@@ -45,7 +45,7 @@ In `prisma.config.ts`, `datasource.url` is bound to `DATABASE_URL` and `datasour
 For the complete environment variable matrix, defaults, and persisted `prisma/schema.prisma` entity rules, refer to the [Application Runtime Contract](../runtime-contract.md). Configure the following Vercel-specific settings in **Vercel Project Settings > Environment Variables** (`Production` and `Preview`):
 
 *   **Database Pooling & Build-Time Migration URLs**: Set `DATABASE_URL` to your pooled PostgreSQL connection string (`datasource.url` in `prisma.config.ts`) and set `POSTGRES_URL_NON_POOLING` to your direct PostgreSQL connection string (`datasource.shadowDatabaseUrl` in `prisma.config.ts`) so the Vercel build command can explicitly override `DATABASE_URL` during `npx prisma migrate deploy`.
-*   **Production Auth & Host Security**: Set `ADMIN_PASSWORD` (`scrypt:[saltBase64]:[keyBase64]`), `ALLOWED_HOSTS` (your custom domain plus `*.vercel.app`), `TRUST_PROXY=1` (for single-hop Vercel edge ingress, or `2` behind an external CDN/proxy), `GUEST_PASSCODE`, and `GUEST_SESSION_SECRET` (32+ characters, distinct from `GUEST_PASSCODE`; Vercel sets `NODE_ENV=production` automatically).
+*   **Production Auth & Host Security**: Configure either a pre-hashed `ADMIN_PASSWORD` (`scrypt:[saltBase64]:[keyBase64]`) or the browser-bootstrap pair `ADMIN_SETUP_TOKEN` (16+ characters, rejected after initial setup completes) + `ADMIN_SESSION_SECRET` (32+ characters for stateless Edge cookie signing). Set `GUEST_PASSCODE` and `GUEST_SESSION_SECRET` (32+ characters, distinct from `GUEST_PASSCODE`; Vercel sets `NODE_ENV=production` automatically). When unset on Vercel, `TRUST_PROXY` defaults to `1` (set `TRUST_PROXY=1` explicitly or `2` behind an external CDN/proxy) and `ALLOWED_HOSTS` automatically permits only the exact injected `VERCEL_PROJECT_PRODUCTION_URL` and `VERCEL_URL` hostnames (configure explicit `ALLOWED_HOSTS` when adding custom domains).
 *   **Serverless Object Storage & Scheduled Cron**:
     *   Because Vercel Serverless Functions cannot persist files to local disk, configure `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` (plus optional `S3_ENDPOINT` and `S3_PUBLIC_URL`) for file upload features.
     *   Set `CRON_SECRET` so Vercel Cron (`vercel.json`) automatically attaches `Authorization: Bearer <CRON_SECRET>` when invoking `/api/cron/broadcasts`, and optionally set `STRIPE_SECRET_KEY`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and `STRIPE_WEBHOOK_SECRET` for online card checkout.
@@ -57,11 +57,11 @@ For the complete environment variable matrix, defaults, and persisted `prisma/sc
 Because Vercel serverless functions do not execute container entrypoint scripts, migrations are run during the Vercel deployment build step or via a pre-deployment GitHub Actions step.
 
 ### Build Command Migration Setup
-In `prisma.config.ts`, `prisma migrate deploy` reads `DATABASE_URL` (`datasource.url`), while `POSTGRES_URL_NON_POOLING` is bound to `datasource.shadowDatabaseUrl` (and Prisma 7 raises `P3025` if both resolve to the same database URL). To bypass transaction-mode PgBouncer advisory lock limitations during schema updates, pass an explicit `DATABASE_URL` override and unset `POSTGRES_URL_NON_POOLING` for the migration subprocess in Vercel **Project Settings > Build & Development Settings > Build Command**:
+Root [`vercel.json`](../../vercel.json) configures `buildCommand` automatically so fresh one-click deploys execute migrations without manual Build Command overrides. In `prisma.config.ts`, `prisma migrate deploy` reads `DATABASE_URL` (`datasource.url`), while `POSTGRES_URL_NON_POOLING` is bound to `datasource.shadowDatabaseUrl` (and Prisma 7 raises `P3025` if both resolve to the same database URL). To bypass transaction-mode PgBouncer advisory lock limitations during schema updates, `vercel.json` runs:
 ```bash
-DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && next build
+DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build
 ```
-Supplying `DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING` routes `prisma migrate deploy` directly to the unpooled PostgreSQL endpoint (while falling back to `prisma.config.ts`'s placeholder shadow URL) and leaves the pooled `DATABASE_URL` intact for `next build` and serverless runtime invocations.
+Supplying `DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING` routes `prisma migrate deploy` directly to the unpooled PostgreSQL endpoint (while falling back to `prisma.config.ts`'s placeholder shadow URL) and leaves the pooled `DATABASE_URL` intact for `npm run build` (`prisma generate && next build`) and serverless runtime invocations.
 
 ---
 
@@ -162,6 +162,7 @@ vercel rollback [DEPLOYMENT_ID]
 The repository includes a root [`vercel.json`](../../vercel.json) configuring Vercel Cron to invoke `/api/cron/broadcasts`:
 ```json
 {
+  "buildCommand": "DATABASE_URL=\"${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}\" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build",
   "crons": [
     {
       "path": "/api/cron/broadcasts",

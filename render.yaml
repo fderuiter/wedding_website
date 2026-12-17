@@ -28,9 +28,9 @@ services:
         generateValue: true
       - key: CRON_SECRET
         generateValue: true
-      - key: ADMIN_PASSWORD
-        sync: false
       - key: GUEST_PASSCODE
-        sync: false
-      - key: ALLOWED_HOSTS
-        sync: false
+        generateValue: true
+      - key: ADMIN_SETUP_TOKEN
+        generateValue: true
+      - key: ADMIN_SESSION_SECRET
+        generateValue: true

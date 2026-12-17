@@ -12179,6 +12179,10 @@
                           "twilioAuthToken": {
                             "nullable": true,
                             "type": "string"
+                          },
+                          "adminPasswordHash": {
+                            "nullable": true,
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -14139,6 +14143,10 @@
                           "type": "string"
                         },
                         "twilioAuthToken": {
+                          "nullable": true,
+                          "type": "string"
+                        },
+                        "adminPasswordHash": {
                           "nullable": true,
                           "type": "string"
                         }
@@ -20259,13 +20267,17 @@
                     },
                     "requiresSetup": {
                       "type": "boolean"
+                    },
+                    "bootstrapMode": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "success",
                     "initialized",
                     "setupCompleted",
-                    "requiresSetup"
+                    "requiresSetup",
+                    "bootstrapMode"
                   ]
                 }
               }
@@ -20308,6 +20320,15 @@
                 "properties": {
                   "password": {
                     "type": "string",
+                    "maxLength": 256
+                  },
+                  "setupToken": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "newPassword": {
+                    "type": "string",
+                    "minLength": 8,
                     "maxLength": 256
                   },
                   "sampleArchetype": {
@@ -20891,13 +20912,20 @@
                         },
                         "requiresSetup": {
                           "type": "boolean"
+                        },
+                        "bootstrapMode": {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
                         }
                       },
                       "required": [
                         "success",
                         "initialized",
                         "setupCompleted",
-                        "requiresSetup"
+                        "requiresSetup",
+                        "bootstrapMode"
                       ]
                     },
                     {

@@ -1,7 +1,9 @@
-import { env } from '@/env';
+import { env, getPlatformInjectedHosts } from '@/env';
 
 /**
  * Retrieves the parsed list of allowed host rules from environment settings.
+ * When ALLOWED_HOSTS is unset, permits loopback defaults plus any exact hostname
+ * injected by Render, Railway, or Vercel (never broad wildcards).
  * Rules are normalized to lowercase.
  */
 function getAllowedHosts(): string[] {
@@ -13,7 +15,8 @@ function getAllowedHosts(): string[] {
   }
 
   if (!allowedEnv) {
-    return [];
+    const platformHosts = getPlatformInjectedHosts(process.env);
+    return platformHosts.length > 0 ? ['localhost', '127.0.0.1', '*.localhost', ...platformHosts] : [];
   }
 
   return allowedEnv

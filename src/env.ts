@@ -72,6 +72,23 @@ const E2E_FALLBACK_SESSION_SECRETS = new Set([
   'test-standalone-guest-session-secret-32chars',
 ]);
 
+const ALWAYS_BLOCKED_PROD_ADMIN_SETUP_TOKENS = new Set([
+  'your-admin-setup-token',
+  'replace-with-random-setup-token',
+  'default-admin-setup-token',
+  'changeme',
+]);
+
+const ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS = new Set([
+  'default-admin-session-secret',
+  'your-dedicated-admin-session-secret',
+  ...ALWAYS_BLOCKED_PROD_SESSION_SECRETS,
+]);
+
+const DEFAULT_ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost';
+const EXACT_PLATFORM_HOST_REGEX =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?$/;
+
 const STRICT_BASE64_REGEX =
   /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -123,6 +140,91 @@ function normalizeOptionalEnv(val: string | undefined): string | undefined {
   if (!val) return undefined;
   const unquoted = stripEnvQuotes(val);
   return unquoted.length > 0 ? unquoted : undefined;
+}
+
+function isManagedPlatform(sourceEnv: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(
+    normalizeOptionalEnv(sourceEnv.RENDER) ||
+      normalizeOptionalEnv(sourceEnv.RENDER_EXTERNAL_HOSTNAME) ||
+      normalizeOptionalEnv(sourceEnv.RAILWAY_ENVIRONMENT) ||
+      normalizeOptionalEnv(sourceEnv.RAILWAY_PUBLIC_DOMAIN) ||
+      normalizeOptionalEnv(sourceEnv.VERCEL) ||
+      normalizeOptionalEnv(sourceEnv.VERCEL_PROJECT_PRODUCTION_URL) ||
+      normalizeOptionalEnv(sourceEnv.VERCEL_URL)
+  );
+}
+
+function normalizeExactPlatformHost(rawValue: string | undefined): string | null {
+  const normalized = normalizeOptionalEnv(rawValue);
+  if (!normalized || normalized.includes('*') || /[\s,/?#\\]/.test(normalized.replace(/^https?:\/\//i, ''))) {
+    return null;
+  }
+
+  let candidate = normalized;
+  if (/^https?:\/\//i.test(candidate)) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.pathname && parsed.pathname !== '/') {
+        return null;
+      }
+      candidate = parsed.host;
+    } catch {
+      return null;
+    }
+  }
+
+  const lower = candidate.toLowerCase().replace(/\.$/, '');
+  if (!lower || !EXACT_PLATFORM_HOST_REGEX.test(lower)) {
+    return null;
+  }
+
+  if (lower.includes(':')) {
+    const portStr = lower.split(':')[1];
+    const portNum = Number(portStr);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      return null;
+    }
+  }
+
+  return lower;
+}
+
+export function getPlatformInjectedHosts(sourceEnv: NodeJS.ProcessEnv = process.env): string[] {
+  const candidates = [
+    sourceEnv.RENDER_EXTERNAL_HOSTNAME,
+    sourceEnv.RAILWAY_PUBLIC_DOMAIN,
+    sourceEnv.VERCEL_PROJECT_PRODUCTION_URL,
+    sourceEnv.VERCEL_URL,
+  ];
+  const hosts: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    const host = normalizeExactPlatformHost(raw);
+    if (host && !seen.has(host)) {
+      seen.add(host);
+      hosts.push(host);
+    }
+  }
+  return hosts;
+}
+
+function resolveDefaultAllowedHosts(sourceEnv: NodeJS.ProcessEnv = process.env): string {
+  const platformHosts = getPlatformInjectedHosts(sourceEnv);
+  if (platformHosts.length === 0) {
+    return DEFAULT_ALLOWED_HOSTS;
+  }
+  const baseHosts = DEFAULT_ALLOWED_HOSTS.split(',');
+  const combined = [...baseHosts];
+  for (const host of platformHosts) {
+    if (!combined.includes(host)) {
+      combined.push(host);
+    }
+  }
+  return combined.join(',');
+}
+
+function resolveDefaultTrustProxy(sourceEnv: NodeJS.ProcessEnv = process.env): boolean | number {
+  return isManagedPlatform(sourceEnv) ? 1 : false;
 }
 
 function parseTrustProxy(val: unknown): boolean | number {
@@ -191,13 +293,21 @@ const envSchema = z.object({
   }),
   ADMIN_PASSWORD: z
     .string()
-    .min(1, 'ADMIN_PASSWORD is required')
-    .transform(stripEnvQuotes)
-    .refine(isValidScryptAdminPassword, {
+    .optional()
+    .transform(val => normalizeOptionalEnv(val))
+    .refine(val => !val || isValidScryptAdminPassword(val), {
       message:
         'ADMIN_PASSWORD must be in the format scrypt:[16-byte saltBase64]:[64-byte keyBase64]',
     }),
-  ALLOWED_HOSTS: z.string().default('localhost,127.0.0.1,*.localhost').transform(stripEnvQuotes).refine(val => {
+  ADMIN_SETUP_TOKEN: z.string().optional().transform(val => normalizeOptionalEnv(val)),
+  ADMIN_SESSION_SECRET: z.string().optional().transform(val => normalizeOptionalEnv(val)),
+  ALLOWED_HOSTS: z.string().default('localhost,127.0.0.1,*.localhost').transform(val => {
+    const stripped = stripEnvQuotes(val);
+    if (!normalizeOptionalEnv(process.env.ALLOWED_HOSTS) && stripped === DEFAULT_ALLOWED_HOSTS) {
+      return resolveDefaultAllowedHosts(process.env);
+    }
+    return stripped;
+  }).refine(val => {
     if (!val || typeof val !== 'string') return false;
     const hosts = val.split(',').map(h => h.trim()).filter(Boolean);
     if (hosts.length === 0) return false;
@@ -230,7 +340,12 @@ const envSchema = z.object({
     }, {
       message: 'TRUST_PROXY must be true, false, or a non-negative integer hop count',
     })
-    .transform((val): boolean | number => parseTrustProxy(val)),
+    .transform((val): boolean | number => {
+      if (normalizeOptionalEnv(process.env.TRUST_PROXY) === undefined && val === false) {
+        return resolveDefaultTrustProxy(process.env);
+      }
+      return parseTrustProxy(val);
+    }),
   GUEST_PASSCODE: z.string().default('wedding2026').transform(stripEnvQuotes),
   GUEST_SESSION_SECRET: z.string().default('default-guest-session-secret').transform(stripEnvQuotes),
   HISTORY_VERSION_LIMIT: z.preprocess(
@@ -251,15 +366,86 @@ const envSchema = z.object({
   if (data.NODE_ENV === 'production' && !isBuildTime) {
     const isE2ETestMode = process.env.E2E_TEST === 'true';
     const trimmedAdminHash = data.ADMIN_PASSWORD?.trim() ?? '';
+    const trimmedSetupToken = data.ADMIN_SETUP_TOKEN?.trim() ?? '';
+    const trimmedAdminSessionSecret = data.ADMIN_SESSION_SECRET?.trim() ?? '';
+
+    if (!trimmedAdminHash && !(trimmedSetupToken && trimmedAdminSessionSecret)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ADMIN_PASSWORD'],
+        message:
+          'ADMIN_PASSWORD (scrypt hash) or both ADMIN_SETUP_TOKEN and ADMIN_SESSION_SECRET are required in production',
+      });
+      if (trimmedSetupToken && !trimmedAdminSessionSecret) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SESSION_SECRET'],
+          message: 'ADMIN_SESSION_SECRET is required in production when ADMIN_SETUP_TOKEN is configured',
+        });
+      }
+      if (!trimmedSetupToken && trimmedAdminSessionSecret) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SETUP_TOKEN'],
+          message: 'ADMIN_SETUP_TOKEN is required in production when ADMIN_SESSION_SECRET is configured without ADMIN_PASSWORD',
+        });
+      }
+    }
+
     if (
-      ALWAYS_BLOCKED_PROD_ADMIN_HASHES.has(trimmedAdminHash) ||
-      (!isE2ETestMode && E2E_FALLBACK_ADMIN_HASHES.has(trimmedAdminHash))
+      trimmedAdminHash &&
+      (ALWAYS_BLOCKED_PROD_ADMIN_HASHES.has(trimmedAdminHash) ||
+        (!isE2ETestMode && E2E_FALLBACK_ADMIN_HASHES.has(trimmedAdminHash)))
     ) {
       ctx.addIssue({
         code: 'custom',
         path: ['ADMIN_PASSWORD'],
         message: 'ADMIN_PASSWORD must not use a placeholder or E2E fallback hash in production',
       });
+    }
+
+    if (trimmedSetupToken) {
+      if (ALWAYS_BLOCKED_PROD_ADMIN_SETUP_TOKENS.has(trimmedSetupToken)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SETUP_TOKEN'],
+          message: 'ADMIN_SETUP_TOKEN must not use a placeholder token in production',
+        });
+      } else if (trimmedSetupToken.length < 16) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SETUP_TOKEN'],
+          message: 'ADMIN_SETUP_TOKEN must be at least 16 characters long in production',
+        });
+      }
+    }
+
+    if (trimmedAdminSessionSecret) {
+      if (
+        ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS.has(trimmedAdminSessionSecret) ||
+        (!isE2ETestMode && E2E_FALLBACK_SESSION_SECRETS.has(trimmedAdminSessionSecret))
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SESSION_SECRET'],
+          message: 'ADMIN_SESSION_SECRET must not use a placeholder or fallback secret in production',
+        });
+      } else if (trimmedAdminSessionSecret.length < 32) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SESSION_SECRET'],
+          message: 'ADMIN_SESSION_SECRET must be at least 32 characters long in production',
+        });
+      } else if (
+        (data.GUEST_PASSCODE && trimmedAdminSessionSecret === data.GUEST_PASSCODE.trim()) ||
+        (trimmedSetupToken && trimmedAdminSessionSecret === trimmedSetupToken)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ADMIN_SESSION_SECRET'],
+          message: 'ADMIN_SESSION_SECRET must be distinct from GUEST_PASSCODE and ADMIN_SETUP_TOKEN',
+        });
+      }
     }
 
     const trimmedPasscode = data.GUEST_PASSCODE?.trim();
@@ -397,24 +583,65 @@ const envSchema = z.object({
 if (process.env.NODE_ENV === 'production' && !isBuildTime && process.env.NEXT_RUNTIME !== 'edge') {
   const isE2ETestMode = normalizeOptionalEnv(process.env.E2E_TEST) === 'true';
   const trimmedAdminPassword = normalizeOptionalEnv(process.env.ADMIN_PASSWORD);
-  if (!trimmedAdminPassword) {
-    console.error('❌ Security Error: ADMIN_PASSWORD environment variable is missing in production environment.');
-    throw new Error('ADMIN_PASSWORD environment variable is required in production.');
+  const trimmedAdminSetupToken = normalizeOptionalEnv(process.env.ADMIN_SETUP_TOKEN);
+  const trimmedAdminSessionSecret = normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET);
+  const hasBootstrapAuthPair = Boolean(trimmedAdminSetupToken && trimmedAdminSessionSecret);
+
+  if (!trimmedAdminPassword && !hasBootstrapAuthPair) {
+    if (trimmedAdminSetupToken && !trimmedAdminSessionSecret) {
+      console.error('❌ Security Error: ADMIN_SESSION_SECRET environment variable is required when using ADMIN_SETUP_TOKEN in production.');
+      throw new Error('ADMIN_SESSION_SECRET environment variable is required when using ADMIN_SETUP_TOKEN in production.');
+    }
+    if (!trimmedAdminSetupToken && trimmedAdminSessionSecret) {
+      console.error('❌ Security Error: ADMIN_SETUP_TOKEN environment variable is required when using ADMIN_SESSION_SECRET without ADMIN_PASSWORD in production.');
+      throw new Error('ADMIN_SETUP_TOKEN environment variable is required when using ADMIN_SESSION_SECRET without ADMIN_PASSWORD in production.');
+    }
+    console.error('❌ Security Error: ADMIN_PASSWORD environment variable (or ADMIN_SETUP_TOKEN + ADMIN_SESSION_SECRET) is missing in production environment.');
+    throw new Error('ADMIN_PASSWORD environment variable (or ADMIN_SETUP_TOKEN + ADMIN_SESSION_SECRET) is required in production.');
   }
-  if (!isValidScryptAdminPassword(trimmedAdminPassword)) {
-    console.error(
-      '❌ Security Error: ADMIN_PASSWORD must be in the format scrypt:[16-byte saltBase64]:[64-byte keyBase64].'
-    );
-    throw new Error(
-      'ADMIN_PASSWORD must be in the format scrypt:[16-byte saltBase64]:[64-byte keyBase64].'
-    );
+  if (trimmedAdminPassword) {
+    if (!isValidScryptAdminPassword(trimmedAdminPassword)) {
+      console.error(
+        '❌ Security Error: ADMIN_PASSWORD must be in the format scrypt:[16-byte saltBase64]:[64-byte keyBase64].'
+      );
+      throw new Error(
+        'ADMIN_PASSWORD must be in the format scrypt:[16-byte saltBase64]:[64-byte keyBase64].'
+      );
+    }
+    if (
+      ALWAYS_BLOCKED_PROD_ADMIN_HASHES.has(trimmedAdminPassword) ||
+      (!isE2ETestMode && E2E_FALLBACK_ADMIN_HASHES.has(trimmedAdminPassword))
+    ) {
+      console.error('❌ Security Error: ADMIN_PASSWORD must not use a placeholder or E2E fallback hash in production.');
+      throw new Error('ADMIN_PASSWORD must not use a placeholder or E2E fallback hash in production.');
+    }
   }
-  if (
-    ALWAYS_BLOCKED_PROD_ADMIN_HASHES.has(trimmedAdminPassword) ||
-    (!isE2ETestMode && E2E_FALLBACK_ADMIN_HASHES.has(trimmedAdminPassword))
-  ) {
-    console.error('❌ Security Error: ADMIN_PASSWORD must not use a placeholder or E2E fallback hash in production.');
-    throw new Error('ADMIN_PASSWORD must not use a placeholder or E2E fallback hash in production.');
+  if (trimmedAdminSetupToken) {
+    if (ALWAYS_BLOCKED_PROD_ADMIN_SETUP_TOKENS.has(trimmedAdminSetupToken)) {
+      console.error('❌ Security Error: ADMIN_SETUP_TOKEN must not use a placeholder token in production.');
+      throw new Error('ADMIN_SETUP_TOKEN must not use a placeholder token in production.');
+    }
+    if (trimmedAdminSetupToken.length < 16) {
+      console.error('❌ Security Error: ADMIN_SETUP_TOKEN must be at least 16 characters long in production.');
+      throw new Error('ADMIN_SETUP_TOKEN must be at least 16 characters long in production.');
+    }
+  }
+  if (trimmedAdminSessionSecret) {
+    if (
+      ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS.has(trimmedAdminSessionSecret) ||
+      (!isE2ETestMode && E2E_FALLBACK_SESSION_SECRETS.has(trimmedAdminSessionSecret))
+    ) {
+      console.error('❌ Security Error: ADMIN_SESSION_SECRET must not use a placeholder or fallback secret in production.');
+      throw new Error('ADMIN_SESSION_SECRET must not use a placeholder or fallback secret in production.');
+    }
+    if (trimmedAdminSessionSecret.length < 32) {
+      console.error('❌ Security Error: ADMIN_SESSION_SECRET must be at least 32 characters long in production.');
+      throw new Error('ADMIN_SESSION_SECRET must be at least 32 characters long in production.');
+    }
+    if (trimmedAdminSetupToken && trimmedAdminSessionSecret === trimmedAdminSetupToken) {
+      console.error('❌ Security Error: ADMIN_SESSION_SECRET must not match ADMIN_SETUP_TOKEN.');
+      throw new Error('ADMIN_SESSION_SECRET must not match ADMIN_SETUP_TOKEN.');
+    }
   }
   const normalizedGuestSessionSecret = normalizeOptionalEnv(process.env.GUEST_SESSION_SECRET);
   if (!normalizedGuestSessionSecret) {
@@ -520,13 +747,14 @@ if (process.env.NODE_ENV !== 'test') {
 
 let _env: z.infer<typeof envSchema>;
 
-if (process.env.NEXT_RUNTIME === 'edge' || isStaticExport || (isBuildTime && (!normalizeOptionalEnv(process.env.DATABASE_URL) || !normalizeOptionalEnv(process.env.ADMIN_PASSWORD) || !normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || !normalizeOptionalEnv(process.env.GUEST_PASSCODE) || !normalizeOptionalEnv(process.env.GUEST_SESSION_SECRET)))) {
+if (process.env.NEXT_RUNTIME === 'edge' || isStaticExport || (isBuildTime && (!normalizeOptionalEnv(process.env.DATABASE_URL) || (!normalizeOptionalEnv(process.env.ADMIN_PASSWORD) && !(normalizeOptionalEnv(process.env.ADMIN_SETUP_TOKEN) && normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET))) || !normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || !normalizeOptionalEnv(process.env.GUEST_PASSCODE) || !normalizeOptionalEnv(process.env.GUEST_SESSION_SECRET)))) {
   // Use fallbacks for build tasks
   const fallbackDbUrl = normalizeOptionalEnv(process.env.DATABASE_URL);
   const fallbackShadowUrl = normalizeOptionalEnv(process.env.POSTGRES_URL_NON_POOLING);
   const fallbackMultisite = normalizeOptionalEnv(process.env.MULTISITE_ENABLED);
   const fallbackMigrations = normalizeOptionalEnv(process.env.RUN_MIGRATIONS);
   const fallbackHistoryLimit = normalizeOptionalEnv(process.env.HISTORY_VERSION_LIMIT);
+  const explicitTrustProxy = normalizeOptionalEnv(process.env.TRUST_PROXY);
   _env = {
     NODE_ENV: (normalizeOptionalEnv(process.env.NODE_ENV) as 'development' | 'test' | 'production') || 'development',
     DATABASE_URL: fallbackDbUrl && isValidPostgresUrl(fallbackDbUrl)
@@ -535,11 +763,13 @@ if (process.env.NEXT_RUNTIME === 'edge' || isStaticExport || (isBuildTime && (!n
     POSTGRES_URL_NON_POOLING: fallbackShadowUrl && isValidPostgresUrl(fallbackShadowUrl)
       ? normalizePostgresUrl(fallbackShadowUrl)
       : (fallbackShadowUrl || 'postgresql://dummy:dummy@localhost:5432/dummy_shadow'),
-    ADMIN_PASSWORD: normalizeOptionalEnv(process.env.ADMIN_PASSWORD) || BUILD_FALLBACK_ADMIN_PASSWORD,
-    ALLOWED_HOSTS: normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || 'localhost,127.0.0.1,*.localhost',
+    ADMIN_PASSWORD: normalizeOptionalEnv(process.env.ADMIN_PASSWORD) || (normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET) ? undefined : BUILD_FALLBACK_ADMIN_PASSWORD),
+    ADMIN_SETUP_TOKEN: normalizeOptionalEnv(process.env.ADMIN_SETUP_TOKEN),
+    ADMIN_SESSION_SECRET: normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET),
+    ALLOWED_HOSTS: normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || resolveDefaultAllowedHosts(process.env),
     MULTISITE_ENABLED: fallbackMultisite === 'true' || fallbackMultisite === '1',
     RUN_MIGRATIONS: fallbackMigrations === 'true' || fallbackMigrations === '1',
-    TRUST_PROXY: parseTrustProxy(process.env.TRUST_PROXY),
+    TRUST_PROXY: explicitTrustProxy !== undefined ? parseTrustProxy(explicitTrustProxy) : resolveDefaultTrustProxy(process.env),
     GUEST_PASSCODE: normalizeOptionalEnv(process.env.GUEST_PASSCODE) || 'wedding2026',
     GUEST_SESSION_SECRET: normalizeOptionalEnv(process.env.GUEST_SESSION_SECRET) || 'default-guest-session-secret',
     HISTORY_VERSION_LIMIT: fallbackHistoryLimit ? parseInt(fallbackHistoryLimit, 10) : 50,
@@ -569,7 +799,36 @@ export const env = new Proxy(_env, {
     if (typeof prop === 'string') {
       const rawVal = process.env[prop];
       if (prop === 'TRUST_PROXY') {
-        return rawVal !== undefined && rawVal !== '' ? parseTrustProxy(rawVal) : target.TRUST_PROXY;
+        if (rawVal !== undefined && rawVal !== '') {
+          return parseTrustProxy(rawVal);
+        }
+        return isManagedPlatform(process.env) ? 1 : target.TRUST_PROXY;
+      }
+      if (prop === 'ALLOWED_HOSTS') {
+        if (rawVal !== undefined && rawVal !== '') {
+          const val = stripEnvQuotes(rawVal);
+          if (val !== '') {
+            return val;
+          }
+        }
+        return resolveDefaultAllowedHosts(process.env);
+      }
+      if (prop === 'ADMIN_SETUP_TOKEN' || prop === 'ADMIN_SESSION_SECRET') {
+        if (rawVal === undefined || rawVal === '') {
+          return undefined;
+        }
+        const val = stripEnvQuotes(rawVal);
+        return val === '' ? undefined : val;
+      }
+      if (prop === 'ADMIN_PASSWORD') {
+        if (rawVal === undefined || rawVal === '') {
+          if (process.env.ADMIN_SETUP_TOKEN || process.env.ADMIN_SESSION_SECRET) {
+            return undefined;
+          }
+          return target.ADMIN_PASSWORD;
+        }
+        const val = stripEnvQuotes(rawVal);
+        return val === '' ? undefined : val;
       }
       if (rawVal !== undefined && rawVal !== '') {
         const val = stripEnvQuotes(rawVal);

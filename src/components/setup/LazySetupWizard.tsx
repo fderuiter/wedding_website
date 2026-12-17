@@ -5,6 +5,7 @@ import type { SetupWizardSavedConfig } from './SetupWizard';
 
 interface LazySetupWizardProps {
   initialSavedConfig?: SetupWizardSavedConfig;
+  bootstrapMode?: boolean;
   onDemoComplete?: () => void;
 }
 

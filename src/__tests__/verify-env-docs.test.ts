@@ -247,7 +247,17 @@ describe('AST-Based Environment Documentation Validation Parser', () => {
       });
       expect(specs.get('ADMIN_PASSWORD')).toEqual({
         key: 'ADMIN_PASSWORD',
-        classification: 'required',
+        classification: 'production-required',
+        defaultValue: null,
+      });
+      expect(specs.get('ADMIN_SETUP_TOKEN')).toEqual({
+        key: 'ADMIN_SETUP_TOKEN',
+        classification: 'production-required',
+        defaultValue: null,
+      });
+      expect(specs.get('ADMIN_SESSION_SECRET')).toEqual({
+        key: 'ADMIN_SESSION_SECRET',
+        classification: 'production-required',
         defaultValue: null,
       });
       expect(specs.get('GUEST_PASSCODE')).toEqual({

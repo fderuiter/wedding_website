@@ -22,9 +22,11 @@ Release entries distinguish between:
 
 ## [2.1.0] - 2026-12-15
 
-> **Adopter Action Required**: Yes (Database schema migrations, production 64-byte scrypt and session secret hardening, and Docker Compose `:?` secret guards required)
+> **Adopter Action Required**: Yes (Database schema migrations including `20261214000200_add_appconfig_admin_password_hash`, production 64-byte scrypt and session secret hardening, `ADMIN_SETUP_TOKEN` / `ADMIN_SESSION_SECRET` bootstrap support, and Docker Compose `:?` secret guards required)
 
 ### 🚀 Application Changes
+
+- Surfaced visible Render, Railway, and Vercel one-click deploy buttons under `Setup & Installation` (`One-Click Cloud Deploy`) in [`README.md`](./README.md), added `buildCommand` migration execution to [`vercel.json`](./vercel.json), updated [`render.yaml`](./render.yaml) to auto-generate `GUEST_PASSCODE`, `ADMIN_SETUP_TOKEN`, and `ADMIN_SESSION_SECRET`, added zero-SDK platform defaults in [`src/env.ts`](./src/env.ts) and [`src/utils/hostValidation.ts`](./src/utils/hostValidation.ts), and added nullable `AppConfig.adminPasswordHash` (`20261214000200_add_appconfig_admin_password_hash`) with browser password bootstrap via `ADMIN_SETUP_TOKEN` and `ADMIN_SESSION_SECRET`.
 
 - Implemented comprehensive downstream upgrade strategy ([`docs/upgrading.md`](./docs/upgrading.md)) covering Docker Compose, standalone Docker, and host Node.js workflows, alongside semantic versioning and release governance ([`docs/versioning.md`](./docs/versioning.md)).
 - Added a read-only local environment preflight CLI ([`scripts/preflight-env.ts`](./scripts/preflight-env.ts), `npm run preflight:env`) supporting `dotenv -c` cascade discovery (`.env.<mode>.local`, `.env.local`, `.env.<mode>`, `.env`) and `--mode development|production` validation against `src/env.ts` secret blocklists and Docker Compose `:?` secret guards without printing raw secret values or connection URLs.
