@@ -65,12 +65,12 @@ jobs:
       arm64_digest: ${{ steps.inspect-ghcr.outputs.arm64_digest }}
       source_index_digest: ${{ steps.inspect-ghcr.outputs.source_index_digest }}
       image_repository: ${{ steps.meta.outputs.image_repository }}
-      dockerhub_repository: ${{ steps.meta.outputs.dockerhub_repository }}
+      dockerhub_enabled: ${{ steps.meta.outputs.dockerhub_enabled }}
       revision: ${{ steps.meta.outputs.revision }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
       primary_uri: ${{ steps.meta.outputs.primary_uri }}
       tags: ${{ steps.meta.outputs.tags }}
-      dockerhub_tags: ${{ steps.meta.outputs.dockerhub_tags }}
+      publish_latest: ${{ steps.meta.outputs.publish_latest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -222,9 +222,8 @@ jobs:
           INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
           STEPS_RESOLVED_SHA: ${{ steps.resolve.outputs.resolved_sha }}
           IS_MAIN_ANCESTOR: ${{ steps.resolve.outputs.is_main_ancestor }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_USERNAME_CONFIGURED: ${{ secrets.DOCKERHUB_USERNAME != '' && 'true' || 'false' }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' && 'configured' || '' }}
-          VAR_DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
         run: |
           if [ -n "$INPUT_COMMIT_SHA" ] && [[ ! "$INPUT_COMMIT_SHA" =~ ^[a-fA-F0-9]{40}$ ]]; then
             echo "::error::Invalid commit_sha '${INPUT_COMMIT_SHA}'. Must be a 40-character hexadecimal commit SHA."
@@ -329,38 +328,19 @@ jobs:
             TAGS="${TAGS},${IMAGE_REPO}:latest"
           fi
 
-          DOCKERHUB_REPO=""
-          DOCKERHUB_TAGS=""
-          if [ -n "$DOCKERHUB_USERNAME" ] && [ -n "$DOCKERHUB_TOKEN" ]; then
-            REPO_NAME_LOWER="${REPO_LOWER#*/}"
-            DOCKERHUB_USER_LOWER=$(printf '%s' "$DOCKERHUB_USERNAME" | tr '[:upper:]' '[:lower:]')
-            CANDIDATE_DOCKERHUB_REPO=$(printf '%s' "${VAR_DOCKERHUB_REPOSITORY:-}" | tr -d '[:space:]')
-            if [ -z "$CANDIDATE_DOCKERHUB_REPO" ]; then
-              CANDIDATE_DOCKERHUB_REPO="${DOCKERHUB_USER_LOWER}/${REPO_NAME_LOWER}"
-            fi
-            DOCKERHUB_REPO_PATTERN='^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$'
-            if [[ ! "$CANDIDATE_DOCKERHUB_REPO" =~ $DOCKERHUB_REPO_PATTERN ]]; then
-              echo "::error::Invalid Docker Hub repository slug '${CANDIDATE_DOCKERHUB_REPO}'. Expected strict lowercase '<namespace>/<repository>' OCI format."
-              exit 1
-            fi
-            DOCKERHUB_REPO="${CANDIDATE_DOCKERHUB_REPO}"
-            DOCKERHUB_TAGS="${DOCKERHUB_REPO}:${TAG_NAME}"
-            if [ -n "${RESOLVED_SHA}" ] && [ "${TAG_NAME}" != "${RESOLVED_SHA}" ]; then
-              DOCKERHUB_TAGS="${DOCKERHUB_TAGS},${DOCKERHUB_REPO}:${RESOLVED_SHA}"
-            fi
-            if [ "${PUBLISH_LATEST}" = "true" ]; then
-              DOCKERHUB_TAGS="${DOCKERHUB_TAGS},${DOCKERHUB_REPO}:latest"
-            fi
+          DOCKERHUB_ENABLED="false"
+          if [ "${DOCKERHUB_USERNAME_CONFIGURED:-false}" = "true" ] && [ -n "${DOCKERHUB_TOKEN:-}" ]; then
+            DOCKERHUB_ENABLED="true"
           fi
 
           echo "image_repository=${IMAGE_REPO}" >> "$GITHUB_OUTPUT"
-          echo "dockerhub_repository=${DOCKERHUB_REPO}" >> "$GITHUB_OUTPUT"
+          echo "dockerhub_enabled=${DOCKERHUB_ENABLED}" >> "$GITHUB_OUTPUT"
           echo "revision=${RESOLVED_SHA}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "resolved_sha=${RESOLVED_SHA}" >> "$GITHUB_OUTPUT"
           echo "primary_uri=${GHCR_PRIMARY}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "dockerhub_tags=${DOCKERHUB_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "publish_latest=${PUBLISH_LATEST}" >> "$GITHUB_OUTPUT"
 
       - name: Inspect Existing Attested GHCR Release Image
         id: inspect-ghcr
@@ -1297,7 +1277,7 @@ jobs:
   mirror-dockerhub:
     name: Mirror Multi-Arch Image to Docker Hub (optional)
     needs: [preflight, publish]
-    if: needs.preflight.outputs.dockerhub_repository != ''
+    if: needs.preflight.outputs.dockerhub_enabled == 'true'
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1307,6 +1287,48 @@ jobs:
       id-token: write
       attestations: write
     steps:
+      - name: Resolve Docker Hub Target & Tags
+        id: dockerhub-meta
+        timeout-minutes: 2
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          VAR_DOCKERHUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAG_NAME: ${{ needs.preflight.outputs.tag_name }}
+          RESOLVED_SHA: ${{ needs.preflight.outputs.resolved_sha }}
+          PUBLISH_LATEST: ${{ needs.preflight.outputs.publish_latest }}
+        run: |
+          if [ -z "${DOCKERHUB_USERNAME:-}" ]; then
+            echo "::error::Missing DOCKERHUB_USERNAME secret for Docker Hub mirroring."
+            exit 1
+          fi
+          if [ -z "${TAG_NAME:-}" ]; then
+            echo "::error::Missing tag_name output from preflight job for Docker Hub mirroring."
+            exit 1
+          fi
+          REPO_LOWER=$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')
+          REPO_NAME_LOWER="${REPO_LOWER#*/}"
+          DOCKERHUB_USER_LOWER=$(printf '%s' "$DOCKERHUB_USERNAME" | tr '[:upper:]' '[:lower:]')
+          CANDIDATE_DOCKERHUB_REPO=$(printf '%s' "${VAR_DOCKERHUB_REPOSITORY:-}" | tr -d '[:space:]')
+          if [ -z "$CANDIDATE_DOCKERHUB_REPO" ]; then
+            CANDIDATE_DOCKERHUB_REPO="${DOCKERHUB_USER_LOWER}/${REPO_NAME_LOWER}"
+          fi
+          DOCKERHUB_REPO_PATTERN='^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*$'
+          if [[ ! "$CANDIDATE_DOCKERHUB_REPO" =~ $DOCKERHUB_REPO_PATTERN ]]; then
+            echo "::error::Invalid Docker Hub repository slug '${CANDIDATE_DOCKERHUB_REPO}'. Expected strict lowercase '<namespace>/<repository>' OCI format."
+            exit 1
+          fi
+          DOCKERHUB_REPO="${CANDIDATE_DOCKERHUB_REPO}"
+          DOCKERHUB_TAGS="${DOCKERHUB_REPO}:${TAG_NAME}"
+          if [ -n "${RESOLVED_SHA:-}" ] && [ "${TAG_NAME}" != "${RESOLVED_SHA}" ]; then
+            DOCKERHUB_TAGS="${DOCKERHUB_TAGS},${DOCKERHUB_REPO}:${RESOLVED_SHA}"
+          fi
+          if [ "${PUBLISH_LATEST:-false}" = "true" ]; then
+            DOCKERHUB_TAGS="${DOCKERHUB_TAGS},${DOCKERHUB_REPO}:latest"
+          fi
+          echo "repository=${DOCKERHUB_REPO}" >> "$GITHUB_OUTPUT"
+          echo "tags=${DOCKERHUB_TAGS}" >> "$GITHUB_OUTPUT"
+
       - name: Download Verified SPDX SBOM Artifact
         timeout-minutes: 5
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1365,7 +1387,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
           REGISTRY_AUTH_FILE: ${{ format('{0}/config.json', steps.docker-config.outputs.docker_config) }}
           IMAGE_REPOSITORY: ${{ needs.preflight.outputs.image_repository }}
-          DOCKERHUB_REPOSITORY: ${{ needs.preflight.outputs.dockerhub_repository }}
+          DOCKERHUB_REPOSITORY: ${{ steps.dockerhub-meta.outputs.repository }}
           AMD64_DIGEST: ${{ needs.publish.outputs.amd64_digest }}
           ARM64_DIGEST: ${{ needs.publish.outputs.arm64_digest }}
         run: |
@@ -1391,8 +1413,8 @@ jobs:
         timeout-minutes: 5
         env:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
-          DOCKERHUB_REPOSITORY: ${{ needs.preflight.outputs.dockerhub_repository }}
-          DOCKERHUB_TAGS: ${{ needs.preflight.outputs.dockerhub_tags }}
+          DOCKERHUB_REPOSITORY: ${{ steps.dockerhub-meta.outputs.repository }}
+          DOCKERHUB_TAGS: ${{ steps.dockerhub-meta.outputs.tags }}
           AMD64_DIGEST: ${{ needs.publish.outputs.amd64_digest }}
           ARM64_DIGEST: ${{ needs.publish.outputs.arm64_digest }}
           REVISION: ${{ needs.preflight.outputs.revision }}
@@ -1463,7 +1485,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}
+          subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}
           subject-digest: ${{ needs.publish.outputs.amd64_digest }}
           push-to-registry: true
           create-storage-record: false
@@ -1475,7 +1497,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}
+          subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}
           subject-digest: ${{ needs.publish.outputs.arm64_digest }}
           push-to-registry: true
           create-storage-record: false
@@ -1487,7 +1509,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}
+          subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}
           subject-digest: ${{ steps.merge-dockerhub.outputs.dockerhub_digest }}
           push-to-registry: true
           create-storage-record: false
@@ -1499,7 +1521,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}
+          subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}
           subject-digest: ${{ needs.publish.outputs.amd64_digest }}
           sbom-path: /tmp/oci-handoff/sbom-amd64.spdx.json
           push-to-registry: true
@@ -1512,7 +1534,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}
+          subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}
           subject-digest: ${{ needs.publish.outputs.arm64_digest }}
           sbom-path: /tmp/oci-handoff/sbom-arm64.spdx.json
           push-to-registry: true
@@ -1525,7 +1547,7 @@ jobs:
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-name: docker.io/${{ needs.preflight.outputs.dockerhub_repository }}
+          subject-name: docker.io/${{ steps.dockerhub-meta.outputs.repository }}
           subject-digest: ${{ steps.merge-dockerhub.outputs.dockerhub_digest }}
           sbom-path: /tmp/oci-handoff/sbom-index.spdx.json
           push-to-registry: true
@@ -1544,14 +1566,15 @@ jobs:
         if: failure()
         timeout-minutes: 2
         env:
-          DOCKERHUB_REPOSITORY: ${{ needs.preflight.outputs.dockerhub_repository }}
+          DOCKERHUB_REPOSITORY: ${{ steps.dockerhub-meta.outputs.repository }}
           PRIMARY_URI: ${{ needs.preflight.outputs.primary_uri }}
           IMAGE_DIGEST: ${{ needs.publish.outputs.image_digest }}
         run: |
-          echo "::warning::Optional Docker Hub mirroring failed for '${DOCKERHUB_REPOSITORY}'. Canonical GHCR release '${PRIMARY_URI}' (${IMAGE_DIGEST}) succeeded and downstream release/deploy workflows remain unblocked."
+          TARGET_REPO="${DOCKERHUB_REPOSITORY:-<unresolved>}"
+          echo "::warning::Optional Docker Hub mirroring failed for '${TARGET_REPO}'. Canonical GHCR release '${PRIMARY_URI}' (${IMAGE_DIGEST}) succeeded and downstream release/deploy workflows remain unblocked."
           {
             echo "### ⚠️ Docker Hub Mirror Failed (Non-Blocking)"
-            echo "- **Docker Hub Repository:** \`${DOCKERHUB_REPOSITORY}\`"
+            echo "- **Docker Hub Repository:** \`${TARGET_REPO}\`"
             echo "- **Canonical GHCR Image:** \`${PRIMARY_URI}\`"
             echo "- **Canonical GHCR Digest:** \`${IMAGE_DIGEST}\`"
             echo "- **Impact:** None on release or deployment; \`mirror-dockerhub\` is non-blocking (\`continue-on-error: true\`)."
@@ -1561,7 +1584,7 @@ jobs:
         if: success()
         timeout-minutes: 2
         env:
-          DOCKERHUB_REPOSITORY: ${{ needs.preflight.outputs.dockerhub_repository }}
+          DOCKERHUB_REPOSITORY: ${{ steps.dockerhub-meta.outputs.repository }}
           DOCKERHUB_DIGEST: ${{ steps.merge-dockerhub.outputs.dockerhub_digest }}
           TAG_NAME: ${{ needs.preflight.outputs.tag_name }}
         run: |
