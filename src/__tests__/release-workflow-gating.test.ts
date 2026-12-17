@@ -190,6 +190,27 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(readmeMaintenanceConcurrency).not.toContain('github.run_attempt');
     expect(readmeMaintenanceConcurrency).not.toContain('queue:');
 
+    const codeqlWorkflow = readWorkflow('codeql.yml');
+    const codeqlConcurrency = extractTopLevelSection(codeqlWorkflow, 'concurrency');
+    expect(codeqlConcurrency).toContain(
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('codeql-dispatch-{0}', github.ref) || (github.event_name == 'schedule' && format('codeql-schedule-{0}', github.ref) || format('codeql-{0}', github.event.pull_request.number || github.ref)) }}"
+    );
+    expect(codeqlConcurrency).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    );
+    expect(codeqlConcurrency).not.toContain('github.run_id');
+    expect(codeqlConcurrency).not.toContain('github.run_attempt');
+    expect(codeqlConcurrency).not.toContain('queue:');
+    for (const forbiddenCtx of ['needs.', 'steps.', 'secrets.', 'strategy.', 'matrix.']) {
+      expect(codeqlConcurrency).not.toContain(forbiddenCtx);
+    }
+    expect(extractJobSection(codeqlWorkflow, 'analyze')).toContain(
+      "if: github.event.action != 'closed'"
+    );
+    expect(extractJobSection(codeqlWorkflow, 'upload-sarif')).toContain(
+      "if: github.event.action != 'closed'"
+    );
+
     const storybookWorkflow = readWorkflow('storybook.yml');
     const storybookOn = extractTopLevelSection(storybookWorkflow, 'on');
     expect(storybookOn).toContain('caller_holds_lock:');
