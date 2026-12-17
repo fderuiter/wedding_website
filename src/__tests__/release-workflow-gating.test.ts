@@ -69,6 +69,7 @@ interface ParsedWorkflowJob {
   'timeout-minutes'?: number;
   concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
   permissions?: Record<string, string>;
+  strategy?: { 'fail-fast'?: boolean | string; matrix?: Record<string, unknown> };
   env?: Record<string, string>;
   steps?: ParsedWorkflowStep[];
 }
@@ -167,12 +168,48 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     const ciConcurrency = extractTopLevelSection(ciWorkflow, 'concurrency');
     expect(ciConcurrency).toContain(
-      "group: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('CI-{0}', github.ref) || format('CI-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}"
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('CI-dispatch-{0}', github.ref) || format('CI-{0}', github.event.pull_request.number || github.ref) }}"
     );
     expect(ciConcurrency).toContain(
-      "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
     );
+    expect(ciConcurrency).not.toContain('github.run_id');
+    expect(ciConcurrency).not.toContain('github.run_attempt');
     expect(ciConcurrency).not.toContain('queue:');
+
+    const readmeMaintenanceWorkflow = readWorkflow('readme-maintenance.yml');
+    const readmeMaintenanceConcurrency = extractTopLevelSection(
+      readmeMaintenanceWorkflow,
+      'concurrency'
+    );
+    expect(readmeMaintenanceConcurrency).toContain(
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref) }}"
+    );
+    expect(readmeMaintenanceConcurrency).toContain('cancel-in-progress: true');
+    expect(readmeMaintenanceConcurrency).not.toContain('github.run_id');
+    expect(readmeMaintenanceConcurrency).not.toContain('github.run_attempt');
+    expect(readmeMaintenanceConcurrency).not.toContain('queue:');
+
+    const codeqlWorkflow = readWorkflow('codeql.yml');
+    const codeqlConcurrency = extractTopLevelSection(codeqlWorkflow, 'concurrency');
+    expect(codeqlConcurrency).toContain(
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('codeql-dispatch-{0}', github.ref) || (github.event_name == 'schedule' && format('codeql-schedule-{0}', github.ref) || format('codeql-{0}', github.event.pull_request.number || github.ref)) }}"
+    );
+    expect(codeqlConcurrency).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    );
+    expect(codeqlConcurrency).not.toContain('github.run_id');
+    expect(codeqlConcurrency).not.toContain('github.run_attempt');
+    expect(codeqlConcurrency).not.toContain('queue:');
+    for (const forbiddenCtx of ['needs.', 'steps.', 'secrets.', 'strategy.', 'matrix.']) {
+      expect(codeqlConcurrency).not.toContain(forbiddenCtx);
+    }
+    expect(extractJobSection(codeqlWorkflow, 'analyze')).toContain(
+      "if: github.event.action != 'closed'"
+    );
+    expect(extractJobSection(codeqlWorkflow, 'upload-sarif')).toContain(
+      "if: github.event.action != 'closed'"
+    );
 
     const storybookWorkflow = readWorkflow('storybook.yml');
     const storybookOn = extractTopLevelSection(storybookWorkflow, 'on');
@@ -2735,6 +2772,17 @@ process.exit(1);
       expect(failA11y.stdout + failA11y.stderr).toContain(`${jobName} (failure)`);
     }
 
+    for (const unitTestStatus of ['failure', 'cancelled'] as const) {
+      const failA11yUnitTest = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yUpstreamScript!], {
+        encoding: 'utf8',
+        env: { ...process.env, ...baseA11yEnv, UNIT_TEST_RESULT: unitTestStatus },
+      });
+      expect(failA11yUnitTest.status).toBe(1);
+      expect(failA11yUnitTest.stdout + failA11yUnitTest.stderr).toContain(
+        `unit-test (${unitTestStatus})`
+      );
+    }
+
     const baseCiEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
@@ -2803,6 +2851,31 @@ process.exit(1);
       expect(failCi.status).toBe(1);
       expect(failCi.stdout + failCi.stderr).toContain(`${jobName} (skipped)`);
     }
+
+    for (const unitTestStatus of ['failure', 'cancelled'] as const) {
+      const failCiUnitTest = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
+        encoding: 'utf8',
+        env: { ...process.env, ...baseCiEnv, UNIT_TEST_RESULT: unitTestStatus },
+      });
+      expect(failCiUnitTest.status).toBe(1);
+      expect(failCiUnitTest.stdout + failCiUnitTest.stderr).toContain(
+        `unit-test (${unitTestStatus})`
+      );
+    }
+  });
+
+  it('scopes unit-test fail-fast to pull requests in ci.yml while preserving fail-fast: false on publish-artifact.yml release matrices', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const publishJobs = parseWorkflowJobs(publishWorkflow);
+
+    expect(ciJobs['unit-test']?.['timeout-minutes']).toBe(20);
+    expect(ciJobs['unit-test']?.strategy?.['fail-fast']).toBe(
+      "${{ github.event_name == 'pull_request' }}"
+    );
+    expect(ciJobs['unit-test']?.strategy?.matrix).toEqual({ shard: [1, 2, 3] });
+
+    expect(publishJobs.build?.strategy?.['fail-fast']).toBe(false);
+    expect(publishJobs['upload-sarif']?.strategy?.['fail-fast']).toBe(false);
   });
 
   it('verifies SHA256SUMS for pages-bundle, storybook-static, and release.yml assets and fails closed on modified or deleted files', () => {
@@ -3141,6 +3214,63 @@ process.exit(1);
     expect(rollbackPreflightSection).toContain('git checkout "$INPUT_COMMIT_SHA" -- prisma/migrations');
   });
 
+  const assertWorkflowPermissionsAndInterpolation = (file: string, raw: string) => {
+    const doc = parseDocument(raw, { version: '1.2', strict: true });
+    expect(doc.errors).toEqual([]);
+    const parsed = doc.toJS() as {
+      permissions?: Record<string, string>;
+      jobs?: Record<
+        string,
+        {
+          if?: boolean | string;
+          'runs-on'?: unknown;
+          permissions?: Record<string, string>;
+          steps?: Array<{ run?: string; with?: { script?: string } }>;
+        }
+      >;
+    };
+
+    const isZeroPermissionWorkflow =
+      parsed.permissions !== undefined && Object.keys(parsed.permissions).length === 0;
+    if (isZeroPermissionWorkflow) {
+      expect(parsed.permissions).toEqual({});
+    } else {
+      expect(parsed.permissions).toEqual({ contents: 'read' });
+    }
+
+    for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
+      if (job.if === false) {
+        expect({
+          file,
+          jobId,
+          hasZeroRootPermissions: isZeroPermissionWorkflow,
+          hasZeroJobPermissions:
+            job.permissions === undefined || Object.keys(job.permissions).length === 0,
+        }).toEqual({
+          file,
+          jobId,
+          hasZeroRootPermissions: true,
+          hasZeroJobPermissions: true,
+        });
+      } else {
+        expect({
+          file,
+          jobId,
+          hasPermissions:
+            job.permissions !== undefined && Object.keys(job.permissions).length > 0,
+        }).toEqual({ file, jobId, hasPermissions: true });
+      }
+      for (const step of job.steps ?? []) {
+        if (typeof step.run === 'string') {
+          expect(step.run).not.toMatch(/\$\{\{/);
+        }
+        if (typeof step.with?.script === 'string') {
+          expect(step.with.script).not.toMatch(/\$\{\{/);
+        }
+      }
+    }
+  };
+
   it('declares explicit least-privilege permissions at workflow root and every job across all workflows without unsafe script interpolation', () => {
     const workflowsDir = path.join(path.resolve(__dirname, '../..'), '.github', 'workflows');
     const workflowFiles = fs
@@ -3152,39 +3282,136 @@ process.exit(1);
 
     for (const file of workflowFiles) {
       const raw = fs.readFileSync(path.join(workflowsDir, file), 'utf8');
-      const doc = parseDocument(raw, { version: '1.2', strict: true });
-      expect(doc.errors).toEqual([]);
-      const parsed = doc.toJS() as {
+      assertWorkflowPermissionsAndInterpolation(file, raw);
+    }
+  });
+
+  it('verifies codeql.yml and closed-PR cancel workflow permission contracts and rejects misconfigured no-op or runnable jobs', () => {
+    const codeqlRaw = readWorkflow('codeql.yml');
+    const codeqlDoc = parseDocument(codeqlRaw, { version: '1.2', strict: true });
+    expect(codeqlDoc.errors).toEqual([]);
+    const parsedCodeql = codeqlDoc.toJS() as {
+      permissions?: Record<string, string>;
+      jobs?: Record<
+        string,
+        {
+          if?: boolean | string;
+          needs?: string | string[];
+          permissions?: Record<string, string>;
+          steps?: Array<{ uses?: string; with?: Record<string, unknown> }>;
+        }
+      >;
+    };
+
+    expect(parsedCodeql.permissions).toEqual({});
+
+    const analyzeJob = parsedCodeql.jobs?.analyze;
+    expect(analyzeJob).toBeDefined();
+    expect(analyzeJob?.if).not.toBe(false);
+    expect(analyzeJob?.permissions).toEqual({
+      contents: 'read',
+      actions: 'read',
+    });
+    const analyzeSteps = analyzeJob?.steps ?? [];
+    const codeqlAnalyzeStep = analyzeSteps.find((s) =>
+      s.uses?.startsWith('github/codeql-action/analyze@')
+    );
+    expect(codeqlAnalyzeStep).toBeDefined();
+    expect(codeqlAnalyzeStep?.with?.upload).toBe(false);
+    expect(
+      analyzeSteps.some((s) => s.uses?.startsWith('github/codeql-action/upload-sarif@'))
+    ).toBe(false);
+
+    const uploadSarifJob = parsedCodeql.jobs?.['upload-sarif'];
+    expect(uploadSarifJob).toBeDefined();
+    expect(uploadSarifJob?.if).not.toBe(false);
+    expect(uploadSarifJob?.permissions).toEqual({
+      contents: 'read',
+      'security-events': 'write',
+      actions: 'read',
+    });
+    const uploadSarifSteps = uploadSarifJob?.steps ?? [];
+    expect(uploadSarifSteps.some((s) => s.uses?.startsWith('actions/checkout@'))).toBe(false);
+    expect(
+      uploadSarifSteps.some((s) => s.uses?.startsWith('github/codeql-action/upload-sarif@'))
+    ).toBe(true);
+
+    for (const cancelFile of ['cancel-closed-pr-ci.yml', 'cancel-closed-pr-readme.yml']) {
+      const cancelRaw = readWorkflow(cancelFile);
+      const cancelDoc = parseDocument(cancelRaw, { version: '1.2', strict: true });
+      expect(cancelDoc.errors).toEqual([]);
+      const parsedCancel = cancelDoc.toJS() as {
         permissions?: Record<string, string>;
         jobs?: Record<
           string,
           {
-            'runs-on'?: unknown;
+            if?: boolean | string;
             permissions?: Record<string, string>;
-            steps?: Array<{ run?: string; with?: { script?: string } }>;
           }
         >;
       };
 
-      expect(parsed.permissions).toEqual({ contents: 'read' });
-
-      for (const [jobId, job] of Object.entries(parsed.jobs ?? {})) {
-        expect({
-          file,
-          jobId,
-          hasPermissions:
-            job.permissions !== undefined && Object.keys(job.permissions).length > 0,
-        }).toEqual({ file, jobId, hasPermissions: true });
-        for (const step of job.steps ?? []) {
-          if (typeof step.run === 'string') {
-            expect(step.run).not.toMatch(/\$\{\{/);
-          }
-          if (typeof step.with?.script === 'string') {
-            expect(step.with.script).not.toMatch(/\$\{\{/);
-          }
-        }
-      }
+      expect(parsedCancel.permissions).toEqual({});
+      expect(Object.keys(parsedCancel.jobs ?? {})).toEqual(['cancel']);
+      expect(parsedCancel.jobs?.cancel?.if).toBe(false);
+      expect(parsedCancel.jobs?.cancel?.permissions ?? {}).toEqual({});
     }
+
+    // Runnable job under root permissions: {} that omits job.permissions must fail
+    expect(() =>
+      assertWorkflowPermissionsAndInterpolation(
+        'synthetic-runnable-missing-job-perms.yml',
+        [
+          'name: Synthetic',
+          'on: workflow_dispatch',
+          'permissions: {}',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - run: echo ok',
+        ].join('\n')
+      )
+    ).toThrow();
+
+    // Disabled job (if: false) under root { contents: 'read' } must fail
+    expect(() =>
+      assertWorkflowPermissionsAndInterpolation(
+        'synthetic-noop-under-read-root.yml',
+        [
+          'name: Synthetic',
+          'on: workflow_dispatch',
+          'permissions:',
+          '  contents: read',
+          'jobs:',
+          '  cancel:',
+          '    if: false',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          "      - run: 'true'",
+        ].join('\n')
+      )
+    ).toThrow();
+
+    // Disabled job (if: false) with non-empty job.permissions must fail
+    expect(() =>
+      assertWorkflowPermissionsAndInterpolation(
+        'synthetic-noop-with-job-perms.yml',
+        [
+          'name: Synthetic',
+          'on: workflow_dispatch',
+          'permissions: {}',
+          'jobs:',
+          '  cancel:',
+          '    if: false',
+          '    runs-on: ubuntu-latest',
+          '    permissions:',
+          '      contents: read',
+          '    steps:',
+          "      - run: 'true'",
+        ].join('\n')
+      )
+    ).toThrow();
   });
 
   it('simulates end-to-end N-1 maintenance-tag release/v1.0 -> v1.0.1 across ci.yml, publish-artifact.yml, release.yml, deploy.yml, and verify-release-target.sh', async () => {
