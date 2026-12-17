@@ -9,7 +9,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.cache/ms-playwright
-        key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}
+        key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}
 
     - name: Configure APT resilience for Playwright OS dependencies
       shell: bash

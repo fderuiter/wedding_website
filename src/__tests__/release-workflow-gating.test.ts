@@ -576,7 +576,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     );
     expect(playwrightActionSteps[actionCacheIdx]?.with?.path).toBe('~/.cache/ms-playwright');
     expect(playwrightActionSteps[actionCacheIdx]?.with?.key).toBe(
-      "${{ runner.os }}-playwright-chromium-${{ hashFiles('package-lock.json') }}"
+      "${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}"
     );
     expect(actionAptIdx).toBeGreaterThan(actionCacheIdx);
     expect(actionInstallIdx).toBeGreaterThan(actionAptIdx);
