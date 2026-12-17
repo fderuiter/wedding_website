@@ -635,11 +635,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Setup Node.js and install dependencies
+      - name: Set up Node.js
         timeout-minutes: 5
-        uses: ./.github/actions/setup-node-deps
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          skip-next-typegen: 'true'
+          node-version-file: '.nvmrc'
 
       - name: Configure Docker Hub Registry Mirror
         timeout-minutes: 2
@@ -777,7 +777,7 @@ jobs:
         env:
           SKIP_IMAGE_BUILD: 'true'
           GHA_CACHE_SCOPE: app-amd64
-        run: npm run test:container -- --container-migration
+        run: node scripts/test-container.mjs --container-migration
 
   container-arm64:
     needs: [changes]
