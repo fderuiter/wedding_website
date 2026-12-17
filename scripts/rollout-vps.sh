@@ -246,7 +246,7 @@ ACTIVE_SLEEP_PID=""
 
 interruptible_sleep() {
   local duration="$1"
-  sleep "${duration}" </dev/null >/dev/null 2>&1 &
+  sleep "${duration}" >/dev/null 2>&1 &
   ACTIVE_SLEEP_PID=$!
   if wait "${ACTIVE_SLEEP_PID}" 2>/dev/null; then
     ACTIVE_SLEEP_PID=""

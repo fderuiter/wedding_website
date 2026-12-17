@@ -538,6 +538,7 @@ for (const file of process.argv.slice(2)) {
         '{*.md,**/*.md,docs-portal/.vitepress/config.mts}': 'npm run check:links',
         '{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}':
           'npm run check:prose',
+        '{*.sh,**/*.sh,*.py,**/*.py}': 'node scripts/check-scripts.mjs',
         '{.nvmrc,.node-version,.npmrc}': 'npm run check:setup-guides',
         'next.config.ts': 'npm run check:runbooks',
       });
@@ -742,6 +743,10 @@ for (const file of process.argv.slice(2)) {
       fs.copyFileSync(
         path.join(REPO_ROOT, 'scripts', 'check-doc-prose.py'),
         path.join(tempDir, 'scripts', 'check-doc-prose.py')
+      );
+      fs.copyFileSync(
+        path.join(REPO_ROOT, 'scripts', 'check-scripts.mjs'),
+        path.join(tempDir, 'scripts', 'check-scripts.mjs')
       );
 
       fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(tempDir, 'node_modules'));
@@ -1043,6 +1048,56 @@ for (const file of process.argv.slice(2)) {
       );
       fs.writeFileSync(path.join(tempDir, 'README.md'), '# Project\n\nSee [Guide](docs/guide.md).\n');
       execSync('git add README.md', { cwd: tempDir, stdio: 'ignore' });
+
+      // 7d. Staged .sh and .py files with syntax errors must fail check-scripts.mjs without altering unstaged/untracked files or writing __pycache__
+      fs.writeFileSync(path.join(tempDir, 'untracked-note.txt'), 'keep me untouched\n');
+      fs.writeFileSync(
+        path.join(tempDir, 'scripts', 'broken-check.sh'),
+        '#!/usr/bin/env bash\nif [ "1" = "1" ]; then\n  echo "missing fi"\n'
+      );
+      execSync('git add scripts/broken-check.sh', { cwd: tempDir, stdio: 'ignore' });
+      const brokenShFail = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+      expect(brokenShFail.status).not.toBe(0);
+      expect(`${brokenShFail.stdout}\n${brokenShFail.stderr}`).toContain(
+        'Pre-commit check failed: ESLint / lint-staged validation failed.'
+      );
+      expect(fs.readFileSync(path.join(tempDir, 'untracked-note.txt'), 'utf-8')).toBe(
+        'keep me untouched\n'
+      );
+
+      fs.writeFileSync(
+        path.join(tempDir, 'scripts', 'broken-check.sh'),
+        '#!/usr/bin/env bash\nset -euo pipefail\necho "valid shell script"\n'
+      );
+      execSync('git add scripts/broken-check.sh', { cwd: tempDir, stdio: 'ignore' });
+      const validShPass = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+      expect(validShPass.status).toBe(0);
+      execSync('git rm -f scripts/broken-check.sh', { cwd: tempDir, stdio: 'ignore' });
+
+      fs.writeFileSync(
+        path.join(tempDir, 'scripts', 'broken-check.py'),
+        'def broken(:\n    pass\n'
+      );
+      execSync('git add scripts/broken-check.py', { cwd: tempDir, stdio: 'ignore' });
+      const brokenPyFail = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+      expect(brokenPyFail.status).not.toBe(0);
+      expect(`${brokenPyFail.stdout}\n${brokenPyFail.stderr}`).toContain(
+        'Pre-commit check failed: ESLint / lint-staged validation failed.'
+      );
+      expect(fs.existsSync(path.join(tempDir, 'scripts', '__pycache__'))).toBe(false);
+      expect(fs.existsSync(path.join(tempDir, '.ruff_cache'))).toBe(false);
+
+      fs.writeFileSync(
+        path.join(tempDir, 'scripts', 'broken-check.py'),
+        'def healthy() -> str:\n    return "ok"\n'
+      );
+      execSync('git add scripts/broken-check.py', { cwd: tempDir, stdio: 'ignore' });
+      const validPyPass = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+      expect(validPyPass.status).toBe(0);
+      expect(fs.existsSync(path.join(tempDir, 'scripts', '__pycache__'))).toBe(false);
+      expect(fs.existsSync(path.join(tempDir, '.ruff_cache'))).toBe(false);
+      execSync('git rm -f scripts/broken-check.py', { cwd: tempDir, stdio: 'ignore' });
+      fs.unlinkSync(path.join(tempDir, 'untracked-note.txt'));
 
       // 8. MERGE_HEAD merge commits reject unconflicted broken workflows, Dockerfiles, and Markdown links
       const baseBranch = 'main';
@@ -1527,17 +1582,18 @@ for (const file of process.argv.slice(2)) {
       expect(hookContent).not.toMatch(/\bgit\s+reset\b|['"]reset['"]/);
       expect(hookContent).not.toMatch(/\bgit\s+checkout\b|['"]checkout['"]/);
 
-      expect(staticSteps).toHaveLength(14);
+      expect(staticSteps).toHaveLength(15);
       for (const step of staticSteps) {
         expect(typeof step.script).toBe('string');
         expect(step.script.length).toBeGreaterThan(0);
         expect(prePushSteps.some((candidate) => candidate.script === step.script)).toBe(true);
       }
       expect(staticSteps.some((step) => step.script === 'check:prose')).toBe(true);
+      expect(staticSteps.some((step) => step.script === 'check:scripts')).toBe(true);
       expect(prePushSteps.some((step) => step.script === 'check:audit')).toBe(true);
     });
 
-    it('passes in place when HEAD and tracked files match the pushed commit, executing all seventeen standard checks in parallel', () => {
+    it('passes in place when HEAD and tracked files match the pushed commit, executing all eighteen standard checks in parallel', () => {
       fs.writeFileSync(path.join(tempDir, 'notes.txt'), 'non-manifest commit\n');
       execSync('git add notes.txt && git commit -m "Update notes without touching manifests"', {
         cwd: tempDir,
@@ -1564,6 +1620,7 @@ for (const file of process.argv.slice(2)) {
         'npm:check:standalone',
         'npm:check:links',
         'npm:check:prose',
+        'npm:check:scripts',
         'npm:check:spec-contracts',
         'npm:check:prisma',
         'npm:lint:migrations',

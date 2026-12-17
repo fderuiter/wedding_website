@@ -132,6 +132,13 @@ jobs:
         with:
           skip-next-typegen: 'true'
 
+      - name: Install pinned ruff for Python script linting
+        timeout-minutes: 2
+        run: |
+          python3 -m venv /tmp/ruff-venv
+          /tmp/ruff-venv/bin/pip install --no-cache-dir --quiet ruff==0.17.6
+          echo "/tmp/ruff-venv/bin" >> "$GITHUB_PATH"
+
       - name: Run Unified Static Quality Checks
         timeout-minutes: 5
         run: npm run check:static -- --skip-doc-sync --skip-action-pins

@@ -26,6 +26,7 @@ EMPTY_DIR=$(mktemp -d)
 OUT_DIR=$(mktemp -d)
 trap 'rm -rf "$EMPTY_DIR" "$OUT_DIR"' EXIT
 
+# shellcheck disable=SC1003,SC2016
 printf '%s\n' \
   '# syntax=docker/dockerfile:1' \
   "FROM ${BASE_IMAGE} AS exporter" \

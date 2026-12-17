@@ -189,11 +189,18 @@ describe('check-quality', () => {
     );
     expect(pkg.scripts['check:version-parity']).toBe('npx tsx scripts/prepare-release.ts --check');
     expect(pkg.scripts['check:prose']).toBe('python3 scripts/check-doc-prose.py');
+    expect(pkg.scripts['check:scripts']).toBe('node scripts/check-scripts.mjs');
     const proseStep = staticSteps.find(
       (s) => s.script === 'check:prose' && s.command === 'npm run check:prose'
     );
     expect(proseStep).toBeDefined();
     expect(proseStep?.remediation).toContain('scripts/check-doc-prose.py');
+    const scriptsStep = staticSteps.find(
+      (s) => s.script === 'check:scripts' && s.command === 'npm run check:scripts'
+    );
+    expect(scriptsStep).toBeDefined();
+    expect(scriptsStep?.remediation).toContain('npm run check:scripts');
+    expect(ciWorkflow).toMatch(/ruff==\d+\.\d+\.\d+/);
     const readmeMaintenanceWorkflow = fs.readFileSync(
       path.join(repoRoot, '.github', 'workflows', 'readme-maintenance.yml'),
       'utf8'
@@ -261,7 +268,14 @@ describe('check-quality', () => {
     expect(standaloneStep?.command).toBe('npm run check:standalone -- --static-only');
 
     expect(prePushSteps.map((s) => s.script ?? s.command)).toEqual(
-      expect.arrayContaining(['typecheck', 'lint', 'lint:unused', 'check:audit', 'check:doc-sync'])
+      expect.arrayContaining([
+        'typecheck',
+        'lint',
+        'lint:unused',
+        'check:audit',
+        'check:doc-sync',
+        'check:scripts',
+      ])
     );
 
     for (const heavyCmd of ['npm run docs:build', 'npm run build-storybook', 'npm run build:export', 'npm run test:cov']) {

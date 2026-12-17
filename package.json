@@ -91,6 +91,7 @@
     "check:identifiers": "npx tsx scripts/check-personal-identifiers.ts",
     "check:links": "npx tsx scripts/check-doc-links.ts",
     "check:prose": "python3 scripts/check-doc-prose.py",
+    "check:scripts": "node scripts/check-scripts.mjs",
     "check:prisma": "tsx scripts/check-prisma-schema.ts",
     "check:standalone": "npx tsx scripts/check-docker-build.ts",
     "check:env-docs": "npx tsx scripts/verify-env-docs.ts",
@@ -294,6 +295,7 @@
     "{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json}": "npm run check:standalone -- --static-only",
     "{*.md,**/*.md,docs-portal/.vitepress/config.mts}": "npm run check:links",
     "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}": "npm run check:prose",
+    "{*.sh,**/*.sh,*.py,**/*.py}": "node scripts/check-scripts.mjs",
     "{.nvmrc,.node-version,.npmrc}": "npm run check:setup-guides",
     "next.config.ts": "npm run check:runbooks"
   }

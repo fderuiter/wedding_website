@@ -15,6 +15,7 @@ if [ ! -f .env ]; then
   cp .env.example .env
 fi
 
+# shellcheck disable=SC2016
 node -e '
 const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
