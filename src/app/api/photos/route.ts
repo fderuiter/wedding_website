@@ -169,6 +169,15 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const sinceParam = searchParams.get('since');
   const includeQrParam = searchParams.get('includeQr');
   const includeQr = includeQrParam?.trim().toLowerCase() !== 'false';
+  const photoCacheHeaders = includeQr
+    ? {
+      'Cache-Control': 'private, no-store',
+      Vary: 'Cookie, Host, X-Forwarded-Host',
+    }
+    : {
+      'Cache-Control': 'private, no-cache',
+      Vary: 'Cookie',
+    };
   const cursorParam = searchParams.get('cursor');
   const limitParam = searchParams.get('limit');
   const categoryParam = searchParams.get('category');
@@ -289,7 +298,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         status: 304,
         headers: {
           ETag: etag,
-          'Cache-Control': 'no-cache',
+          ...photoCacheHeaders,
         },
       });
     }
@@ -308,7 +317,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         status: 304,
         headers: {
           ETag: etag,
-          'Cache-Control': 'no-cache',
+          ...photoCacheHeaders,
         },
       });
     }
@@ -368,7 +377,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   const responseHeaders = {
     ETag: etag,
-    'Cache-Control': 'no-cache',
+    ...photoCacheHeaders,
   };
 
   const photos = nodes

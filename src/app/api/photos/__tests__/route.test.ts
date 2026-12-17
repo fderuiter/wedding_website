@@ -314,7 +314,8 @@ describe('GET /api/photos', () => {
       expect(firstRes.status).toBe(200);
       const etag = firstRes.headers.get('etag');
       expect(etag).toBeTruthy();
-      expect(firstRes.headers.get('cache-control')).toBe('no-cache');
+      expect(firstRes.headers.get('cache-control')).toBe('private, no-cache');
+      expect(firstRes.headers.get('vary')).toBe('Cookie');
 
       const firstJson = await firstRes.json();
       expect(firstJson.photos).toEqual([]);
@@ -332,7 +333,8 @@ describe('GET /api/photos', () => {
 
       expect(conditionalRes.status).toBe(304);
       expect(conditionalRes.headers.get('etag')).toBe(etag);
-      expect(conditionalRes.headers.get('cache-control')).toBe('no-cache');
+      expect(conditionalRes.headers.get('cache-control')).toBe('private, no-cache');
+      expect(conditionalRes.headers.get('vary')).toBe('Cookie');
       expect(conditionalRes.headers.get('x-api-version')).toBe('v2');
       expect(await conditionalRes.text()).toBe('');
       expect(mockGetSnapshot).toHaveBeenCalledTimes(1);
@@ -662,6 +664,86 @@ describe('GET /api/photos', () => {
       }
     } finally {
       delete (contentService as unknown as { getPublicPhotoCounts?: unknown }).getPublicPhotoCounts;
+    }
+  });
+
+  it('emits Cache-Control: private, no-store and Vary: Cookie, Host, X-Forwarded-Host for includeQr=true across 200 and both 304 branches', async () => {
+    const mockGetSnapshot = jest.fn(async () => ({
+      activeIds: ['photo-1'],
+      maxUpdatedAt: new Date('2026-06-20T18:00:00.000Z'),
+    }));
+    (contentService as unknown as { getActivePublicPhotoSnapshot?: typeof mockGetSnapshot }).getActivePublicPhotoSnapshot =
+      mockGetSnapshot;
+
+    const sampleNodes = [
+      {
+        id: 'photo-1',
+        type: 'Photo',
+        tags: ['gallery'],
+        createdAt: new Date('2026-06-20T18:00:00.000Z'),
+        updatedAt: new Date('2026-06-20T18:00:00.000Z'),
+        data: { url: '/uploads/photo-1.jpg', title: 'Photo 1', status: 'APPROVED', isVisible: true },
+      },
+    ];
+    mockGetPublicPhotos.mockResolvedValue(sampleNodes as any);
+
+    try {
+      // 1. Default includeQr=true 200 response
+      const res200 = await GET(new NextRequest('http://localhost:3000/api/photos'));
+      expect(res200.status).toBe(200);
+      expect(res200.headers.get('cache-control')).toBe('private, no-store');
+      expect(res200.headers.get('vary')).toBe('Cookie, Host, X-Forwarded-Host');
+      const pollEtag = res200.headers.get('etag')!;
+      expect(pollEtag).toBeTruthy();
+
+      // 2. Polling / If-None-Match 304 branch with includeQr=true
+      const resPoll304 = await GET(
+        new NextRequest('http://localhost:3000/api/photos', {
+          headers: { 'if-none-match': pollEtag },
+        })
+      );
+      expect(resPoll304.status).toBe(304);
+      expect(resPoll304.headers.get('cache-control')).toBe('private, no-store');
+      expect(resPoll304.headers.get('vary')).toBe('Cookie, Host, X-Forwarded-Host');
+
+      // 3. Paginated 200 and 304 branches with includeQr=true
+      const resPaginated200 = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=10')
+      );
+      expect(resPaginated200.status).toBe(200);
+      expect(resPaginated200.headers.get('cache-control')).toBe('private, no-store');
+      expect(resPaginated200.headers.get('vary')).toBe('Cookie, Host, X-Forwarded-Host');
+      const paginatedEtag = resPaginated200.headers.get('etag')!;
+
+      const resPaginated304 = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=10', {
+          headers: { 'if-none-match': paginatedEtag },
+        })
+      );
+      expect(resPaginated304.status).toBe(304);
+      expect(resPaginated304.headers.get('cache-control')).toBe('private, no-store');
+      expect(resPaginated304.headers.get('vary')).toBe('Cookie, Host, X-Forwarded-Host');
+
+      // 4. Paginated 200 and 304 branches with includeQr=false
+      const resNoQrPaginated200 = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=10&includeQr=false')
+      );
+      expect(resNoQrPaginated200.status).toBe(200);
+      expect(resNoQrPaginated200.headers.get('cache-control')).toBe('private, no-cache');
+      expect(resNoQrPaginated200.headers.get('vary')).toBe('Cookie');
+      const noQrPaginatedEtag = resNoQrPaginated200.headers.get('etag')!;
+
+      const resNoQrPaginated304 = await GET(
+        new NextRequest('http://localhost:3000/api/photos?category=curated&limit=10&includeQr=false', {
+          headers: { 'if-none-match': noQrPaginatedEtag },
+        })
+      );
+      expect(resNoQrPaginated304.status).toBe(304);
+      expect(resNoQrPaginated304.headers.get('cache-control')).toBe('private, no-cache');
+      expect(resNoQrPaginated304.headers.get('vary')).toBe('Cookie');
+    } finally {
+      delete (contentService as unknown as { getActivePublicPhotoSnapshot?: unknown })
+        .getActivePublicPhotoSnapshot;
     }
   });
 });

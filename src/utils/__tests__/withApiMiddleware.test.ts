@@ -1,7 +1,7 @@
 import { withApiMiddleware } from '../withApiMiddleware';
 import { apiJson } from '../apiResponse';
 import { ApiError } from '../ApiError';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { logger } from '@/lib/logger';
 import { resetRateLimitsForTesting } from '../rateLimit';
 import { GUEST_INVITE_COOKIE, getGuestInviteSession, signGuestInviteSessionToken } from '@/core/auth/guestInviteSession';
@@ -938,7 +938,8 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       expect(jsonSpy).not.toHaveBeenCalled();
       expect(res.headers.get('x-api-version')).toBe('v2');
       expect(res.headers.get('X-Total-Count')).toBe('42');
-      expect(res.headers.get('Cache-Control')).toBe('private, max-age=300');
+      expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(res.headers.get('Vary')).toBe('Cookie');
       expect(res.headers.get('set-cookie') || '').toContain('custom_session=abc123');
 
       const body = await res.json();
@@ -1164,7 +1165,219 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       expect(res.status).toBe(204);
       expect(res.headers.get('x-custom-header')).toBe('preserved');
       expect(res.headers.get('x-api-version')).toBe('v2');
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('vary')).toBe('Cookie');
       expect(await res.text()).toBe('');
+    });
+  });
+
+  describe('Default Cache-Control and Vary: Cookie headers', () => {
+    beforeEach(() => {
+      resetRateLimitsForTesting();
+    });
+
+    test('applies Cache-Control: private, no-store and Vary: Cookie by default on standard JSON responses', async () => {
+      const middleware = withApiMiddleware(async () =>
+        NextResponse.json({ guest: 'Alice' })
+      );
+
+      const res = await middleware(new NextRequest('http://localhost/api/guest/address'), {});
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('vary')).toBe('Cookie');
+    });
+
+    test('applies Cache-Control: private, no-store and Vary: Cookie by default on apiJson responses without Cache-Control', async () => {
+      const middleware = withApiMiddleware(async () =>
+        apiJson({ success: true, items: [] })
+      );
+
+      const res = await middleware(new NextRequest('http://localhost/api/schedule'), {});
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('vary')).toBe('Cookie');
+    });
+
+    test('preserves explicit Cache-Control on apiJson and standard JSON responses when no Set-Cookie is emitted', async () => {
+      const apiJsonMiddleware = withApiMiddleware(async () =>
+        apiJson(
+          { success: true, data: [] },
+          {
+            headers: {
+              'Cache-Control': 'private, max-age=300',
+              Vary: 'Accept-Encoding',
+            },
+          }
+        )
+      );
+
+      const resNoCookie = await apiJsonMiddleware(new NextRequest('http://localhost/api/faqs'), {});
+      expect(resNoCookie.headers.get('cache-control')).toBe('private, max-age=300');
+      expect(resNoCookie.headers.get('vary')).toBe('Accept-Encoding');
+
+      const resWithCookie = await apiJsonMiddleware(
+        new NextRequest('http://localhost/api/faqs', {
+          headers: { cookie: 'guest_auth=signed' },
+        }),
+        {}
+      );
+      expect(resWithCookie.headers.get('cache-control')).toBe('private, max-age=300');
+      expect(resWithCookie.headers.get('vary')).toBe('Accept-Encoding, Cookie');
+
+      const standardMiddleware = withApiMiddleware(async () => {
+        const res = NextResponse.json({ temp: 72 });
+        res.headers.set('Cache-Control', 'private, max-age=1800');
+        res.headers.set('Vary', 'Cookie');
+        return res;
+      });
+      const weatherRes = await standardMiddleware(new NextRequest('http://localhost/api/weather'), {});
+      expect(weatherRes.headers.get('cache-control')).toBe('private, max-age=1800');
+      expect(weatherRes.headers.get('vary')).toBe('Cookie');
+    });
+
+    test('forces Cache-Control: private, no-store and Vary: Cookie when Set-Cookie is emitted even if handler set another Cache-Control', async () => {
+      const middleware = withApiMiddleware(async () => {
+        const res = NextResponse.json({ success: true });
+        res.headers.set('Cache-Control', 'public, max-age=600');
+        res.headers.set('Vary', 'Accept-Encoding');
+        res.cookies.set('admin_session', 'token-123');
+        return res;
+      });
+
+      const res = await middleware(new NextRequest('http://localhost/api/admin/login'), {});
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      expect(res.headers.get('vary')).toBe('Accept-Encoding, Cookie');
+    });
+
+    test('merges Cookie into Vary with case-insensitive deduplication while preserving existing tokens', async () => {
+      const dedupMiddleware = withApiMiddleware(async () =>
+        NextResponse.json(
+          { ok: true },
+          {
+            headers: {
+              Vary: 'Accept-Encoding, cookie, Origin',
+            },
+          }
+        )
+      );
+
+      const dedupRes = await dedupMiddleware(new NextRequest('http://localhost/api/admin/me'), {});
+      expect(dedupRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(dedupRes.headers.get('vary')).toBe('Accept-Encoding, cookie, Origin');
+
+      const appendMiddleware = withApiMiddleware(async () =>
+        NextResponse.json(
+          { ok: true },
+          {
+            headers: {
+              Vary: 'Accept-Encoding, RSC',
+            },
+          }
+        )
+      );
+
+      const appendRes = await appendMiddleware(new NextRequest('http://localhost/api/admin/me'), {});
+      expect(appendRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(appendRes.headers.get('vary')).toBe('Accept-Encoding, RSC, Cookie');
+    });
+
+    test('applies default Cache-Control: private, no-store and Vary: Cookie on attachment and non-JSON pass-through responses', async () => {
+      const icsMiddleware = withApiMiddleware(async () =>
+        new NextResponse('BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/calendar; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="wedding.ics"',
+          },
+        })
+      );
+
+      const icsRes = await icsMiddleware(new NextRequest('http://localhost/api/schedule/ics'), {});
+      expect(icsRes.status).toBe(200);
+      expect(icsRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(icsRes.headers.get('vary')).toBe('Cookie');
+
+      const backupMiddleware = withApiMiddleware(async () =>
+        new NextResponse('{"guests":[]}', {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Disposition': 'attachment; filename="wedding-backup.json"',
+          },
+        })
+      );
+
+      const adminToken = await signAdminToken({
+        isAdmin: true,
+        iat: Date.now(),
+      });
+      const backupRes = await backupMiddleware(
+        new NextRequest('http://localhost/api/admin/maintenance/export', {
+          headers: {
+            cookie: `${ADMIN_COOKIE}=${adminToken}`,
+          },
+        }),
+        {}
+      );
+      expect(backupRes.status).toBe(200);
+      expect(backupRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(backupRes.headers.get('vary')).toBe('Cookie');
+    });
+
+    test('applies Cache-Control: private, no-store and Vary: Cookie on ApiError, unhandled 500, 403 origin violation, and 429 rate-limit responses', async () => {
+      const apiErrMiddleware = withApiMiddleware(async () => {
+        throw new ApiError(400, 'Bad input');
+      });
+      const apiErrRes = await apiErrMiddleware(new NextRequest('http://localhost/api/rsvp/draft'), {});
+      expect(apiErrRes.status).toBe(400);
+      expect(apiErrRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(apiErrRes.headers.get('vary')).toBe('Cookie');
+
+      const unhandledMiddleware = withApiMiddleware(async () => {
+        throw new Error('Boom');
+      });
+      const unhandledRes = await unhandledMiddleware(new NextRequest('http://localhost/api/rsvp/draft'), {});
+      expect(unhandledRes.status).toBe(500);
+      expect(unhandledRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(unhandledRes.headers.get('vary')).toBe('Cookie');
+
+      const originMiddleware = withApiMiddleware(async () => NextResponse.json({ ok: true }));
+      const originRes = await originMiddleware(
+        new NextRequest('http://localhost/api/rsvp/draft', {
+          method: 'POST',
+          headers: {
+            origin: 'https://evil.example.com',
+            host: 'localhost',
+          },
+        }),
+        {}
+      );
+      expect(originRes.status).toBe(403);
+      expect(originRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(originRes.headers.get('vary')).toBe('Cookie');
+
+      const limitedMiddleware = withApiMiddleware(async () => NextResponse.json({ ok: true }), {
+        limit: 1,
+        windowMs: 60_000,
+        keyPrefix: 'cache-header-limit-test',
+      });
+      const clientHeaders = createVerifiedSocketIpHeaders('203.0.113.250');
+      const firstOk = await limitedMiddleware(
+        new NextRequest('http://localhost/api/rsvp/draft', { headers: clientHeaders }),
+        {}
+      );
+      expect(firstOk.status).toBe(200);
+      const rateLimited = await limitedMiddleware(
+        new NextRequest('http://localhost/api/rsvp/draft', { headers: clientHeaders }),
+        {}
+      );
+      expect(rateLimited.status).toBe(429);
+      expect(rateLimited.headers.get('cache-control')).toBe('private, no-store');
+      expect(rateLimited.headers.get('vary')).toBe('Cookie');
     });
   });
 });
