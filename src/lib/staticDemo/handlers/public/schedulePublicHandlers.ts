@@ -1,5 +1,8 @@
-import { isFeatureEnabled } from '@/lib/modules';
-import { isScheduleEventAttending } from '@/utils/calendar';
+import {
+  isCalendarExportEnabled,
+  isScheduleEventAttending,
+  validateScheduleEventWindow,
+} from '@/utils/calendar';
 import { extractRsvpDraft } from '@/utils/rsvpPrompts';
 import { getActiveAppConfig } from '../../dtoMappers';
 import { buildMultiSubEventIcs, buildSubEventIcs } from '../../calendarExporters';
@@ -55,10 +58,7 @@ export async function handleSchedulePublicRoutes(
 
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
-    const calendarEnabled =
-      (config.showAddToCalendar !== false) &&
-      isFeatureEnabled('addToCalendar', config.modules);
-    if (!calendarEnabled) {
+    if (!isCalendarExportEnabled(config)) {
       return errorJson(404, 'Calendar exports are disabled.');
     }
 
@@ -95,10 +95,7 @@ export async function handleSchedulePublicRoutes(
     const eventId = decodeURIComponent(icsMatch[1]);
     const snapshot = store.getSnapshot();
     const config = getActiveAppConfig(snapshot);
-    const calendarEnabled =
-      (config.showAddToCalendar !== false) &&
-      isFeatureEnabled('addToCalendar', config.modules);
-    if (!calendarEnabled) {
+    if (!isCalendarExportEnabled(config)) {
       return errorJson(404, 'Calendar exports are disabled.');
     }
     const authenticatedInvite = resolveAuthenticatedGuestInvitation(snapshot);
@@ -106,6 +103,15 @@ export async function handleSchedulePublicRoutes(
     const subEvent = scheduleData.eventsWithRsvp.find((e) => e.id === eventId);
     if (!subEvent) {
       return errorJson(404, 'Schedule event not found.');
+    }
+    const windowValidation = validateScheduleEventWindow(subEvent.startTime, subEvent.endTime);
+    if (!windowValidation.valid) {
+      return errorJson(
+        422,
+        windowValidation.reason === 'invalid_end'
+          ? 'Calendar export has an invalid end time.'
+          : 'Calendar export is unavailable until a start time is scheduled.',
+      );
     }
     const builtIcs = buildSubEventIcs(subEvent, config);
     if (!builtIcs) {

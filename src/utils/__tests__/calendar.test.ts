@@ -4,8 +4,12 @@ import {
   createOutlookCalendarLink,
   buildVTimezoneBlock,
   formatScheduleEventToCalendarEvent,
+  isCalendarExportEnabled,
   isScheduleEventAttending,
   isValidScheduleEventWindow,
+  mapScheduleEventToCalendarEvent,
+  sanitizeIcsFilename,
+  validateScheduleEventWindow,
 } from '../calendar';
 import { createIcsFile, createMultiEventIcsFile } from '../calendarIcs';
 import { CalendarEvent } from '@/utils/calendar';
@@ -471,6 +475,129 @@ describe('calendar utils', () => {
       expect(isValidScheduleEventWindow('2026-09-19T16:00:00Z', null)).toBe(true);
       expect(isValidScheduleEventWindow(null, '2026-09-19T17:00:00Z')).toBe(false);
       expect(isValidScheduleEventWindow('2026-09-19T18:00:00Z', '2026-09-19T17:00:00Z')).toBe(false);
+    });
+
+    it('returns normalized timestamps and typed failure reasons from validateScheduleEventWindow', () => {
+      expect(
+        validateScheduleEventWindow('  2026-09-19T16:00:00Z  ', '  2026-09-19T17:00:00Z  ')
+      ).toEqual({
+        valid: true,
+        startTime: '2026-09-19T16:00:00Z',
+        endTime: '2026-09-19T17:00:00Z',
+      });
+
+      const startDate = new Date('2026-09-19T16:00:00.000Z');
+      const endDate = new Date('2026-09-19T18:00:00.000Z');
+      expect(validateScheduleEventWindow(startDate, endDate)).toEqual({
+        valid: true,
+        startTime: '2026-09-19T16:00:00.000Z',
+        endTime: '2026-09-19T18:00:00.000Z',
+      });
+
+      expect(validateScheduleEventWindow('2026-09-19T16:00:00Z', null)).toEqual({
+        valid: true,
+        startTime: '2026-09-19T16:00:00Z',
+      });
+
+      expect(validateScheduleEventWindow(null, '2026-09-19T17:00:00Z')).toEqual({
+        valid: false,
+        reason: 'missing_start',
+      });
+      expect(validateScheduleEventWindow('   ', null)).toEqual({
+        valid: false,
+        reason: 'missing_start',
+      });
+      expect(validateScheduleEventWindow('not-a-date', null)).toEqual({
+        valid: false,
+        reason: 'missing_start',
+      });
+      expect(validateScheduleEventWindow(new Date('invalid'), null)).toEqual({
+        valid: false,
+        reason: 'missing_start',
+      });
+
+      expect(validateScheduleEventWindow('2026-09-19T18:00:00Z', '2026-09-19T17:00:00Z')).toEqual({
+        valid: false,
+        reason: 'invalid_end',
+      });
+      expect(validateScheduleEventWindow('2026-09-19T18:00:00Z', 'not-a-date')).toEqual({
+        valid: false,
+        reason: 'invalid_end',
+      });
+      expect(validateScheduleEventWindow(startDate, new Date('invalid'))).toEqual({
+        valid: false,
+        reason: 'invalid_end',
+      });
+      expect(
+        validateScheduleEventWindow(startDate, new Date('2026-09-19T15:00:00.000Z'))
+      ).toEqual({
+        valid: false,
+        reason: 'invalid_end',
+      });
+    });
+
+    it('checks calendar export feature gating via isCalendarExportEnabled', () => {
+      expect(isCalendarExportEnabled(undefined)).toBe(true);
+      expect(isCalendarExportEnabled(null)).toBe(true);
+      expect(isCalendarExportEnabled({})).toBe(true);
+      expect(
+        isCalendarExportEnabled({ showAddToCalendar: true, modules: { addToCalendar: true } })
+      ).toBe(true);
+      expect(
+        isCalendarExportEnabled({ showAddToCalendar: false, modules: { addToCalendar: true } })
+      ).toBe(false);
+      expect(
+        isCalendarExportEnabled({ showAddToCalendar: true, modules: { addToCalendar: false } })
+      ).toBe(false);
+    });
+
+    it('sanitizes quotes, CR, LF, and tabs in sanitizeIcsFilename and falls back to event', () => {
+      expect(sanitizeIcsFilename('The "Grand" Gala')).toBe('The Grand Gala');
+      expect(sanitizeIcsFilename('  Welcome\r\nDinner\tNight  ')).toBe('WelcomeDinnerNight');
+      expect(sanitizeIcsFilename('   "\r\n\t"   ')).toBe('event');
+      expect(sanitizeIcsFilename('')).toBe('event');
+      expect(sanitizeIcsFilename(null)).toBe('event');
+      expect(sanitizeIcsFilename(undefined)).toBe('event');
+    });
+
+    it('normalizes Date and string timestamps in mapScheduleEventToCalendarEvent without duplicating locations', () => {
+      const mapped = mapScheduleEventToCalendarEvent(
+        {
+          id: 'evt-date',
+          title: 'Ceremony',
+          startTime: new Date('2026-06-20T15:00:00.000Z'),
+          endTime: new Date('2026-06-20T16:30:00.000Z'),
+          locationName: 'Grace Church',
+          location: '123 Church St',
+          attireRules: 'Formal',
+          description: 'Exchange of vows',
+        },
+        'America/New_York'
+      );
+
+      expect(mapped).toEqual({
+        id: 'evt-date',
+        name: 'Ceremony',
+        startDate: '2026-06-20',
+        startTime: '11:00',
+        endDate: '2026-06-20',
+        endTime: '12:30',
+        timeZone: 'America/New_York',
+        location: 'Grace Church, 123 Church St',
+        description: 'Exchange of vows | Attire: Formal',
+      });
+
+      expect(
+        mapScheduleEventToCalendarEvent(
+          {
+            id: 'evt-missing',
+            title: 'TBD',
+            startTime: null,
+            endTime: null,
+          },
+          'UTC'
+        )
+      ).toBeNull();
     });
 
     it('evaluates household attendance from memberRsvps or top-level status', () => {

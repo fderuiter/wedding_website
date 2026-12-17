@@ -248,7 +248,9 @@ describe('GET /api/schedule/[id]/ics Route', () => {
     expect(missingStartRes.status).toBe(422);
     const missingStartJson = await missingStartRes.json();
     expect(missingStartJson.success).toBe(false);
-    expect(missingStartJson.error).toContain('start time');
+    expect(missingStartJson.error).toBe(
+      'Calendar export is unavailable until a start time is scheduled.'
+    );
 
     mockGetSubEventByIdForGuest.mockResolvedValueOnce({
       id: 'se-inverted',
@@ -263,5 +265,27 @@ describe('GET /api/schedule/[id]/ics Route', () => {
       { params: Promise.resolve({ id: 'se-inverted' }) }
     );
     expect(invertedRes.status).toBe(422);
+    const invertedJson = await invertedRes.json();
+    expect(invertedJson.success).toBe(false);
+    expect(invertedJson.error).toBe('Calendar export has an invalid end time.');
+  });
+
+  it('strips control characters and falls back to event.ics when sanitized title is empty', async () => {
+    mockGetGuestInviteSession.mockResolvedValue(null);
+    mockGetSubEventByIdForGuest.mockResolvedValueOnce({
+      id: 'se-empty-title',
+      title: '"\r\n\t"',
+      startTime: '2026-06-20T19:00:00.000Z',
+      endTime: '2026-06-20T21:00:00.000Z',
+      isPrivate: false,
+    });
+
+    const res = await GET(
+      new NextRequest('http://localhost:3000/api/schedule/se-empty-title/ics'),
+      { params: { id: 'se-empty-title' } }
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="event.ics"');
   });
 });
