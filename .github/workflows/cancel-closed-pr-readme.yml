@@ -7,7 +7,7 @@ on:
     types: [closed]
 
 concurrency:
-  group: ${{ format('readme-maintenance-{0}', github.ref) }}
+  group: ${{ format('readme-maintenance-{0}', github.event.pull_request.number) }}
   cancel-in-progress: true
 
 jobs:

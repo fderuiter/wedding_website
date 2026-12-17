@@ -63,23 +63,291 @@ function unwrapWorkflowExpression(raw: string): string {
   return match[1].trim();
 }
 
-function extractPrConcurrencyGroupExpression(rawGroup: string): string {
-  const inner = unwrapWorkflowExpression(rawGroup);
-  const ternaryMatch = inner.match(/^([\s\S]+?)\s*&&\s*([\s\S]+?)\s*\|\|\s*([\s\S]+)$/);
-  if (!ternaryMatch) {
-    throw new Error(
-      `Expected PR/fallback ternary concurrency.group expression (<cond> && <pr-group> || <fallback>), got: ${rawGroup}`
-    );
+type WorkflowExpressionValue = string | number | boolean | null;
+
+interface WorkflowExpressionContext {
+  github: {
+    event_name: string;
+    ref: string;
+    event?: {
+      pull_request?: {
+        number?: number;
+      };
+    };
+  };
+}
+
+type TokenType =
+  | 'string'
+  | 'number'
+  | 'ident'
+  | 'op'
+  | 'lparen'
+  | 'rparen'
+  | 'comma'
+  | 'eof';
+
+interface Token {
+  type: TokenType;
+  value: string;
+}
+
+function tokenizeWorkflowExpression(expr: string): Token[] {
+  const tokens: Token[] = [];
+  let index = 0;
+
+  while (index < expr.length) {
+    const ch = expr[index];
+
+    if (/\s/.test(ch)) {
+      index += 1;
+      continue;
+    }
+
+    if (ch === '\'') {
+      index += 1;
+      let str = '';
+      let closed = false;
+      while (index < expr.length) {
+        if (expr[index] === '\'') {
+          if (expr[index + 1] === '\'') {
+            str += '\'';
+            index += 2;
+            continue;
+          }
+          closed = true;
+          index += 1;
+          break;
+        }
+        str += expr[index];
+        index += 1;
+      }
+      if (!closed) {
+        throw new Error(`Unterminated string literal in workflow expression: ${expr}`);
+      }
+      tokens.push({ type: 'string', value: str });
+      continue;
+    }
+
+    const twoChar = expr.slice(index, index + 2);
+    if (twoChar === '&&' || twoChar === '||' || twoChar === '==' || twoChar === '!=') {
+      tokens.push({ type: 'op', value: twoChar });
+      index += 2;
+      continue;
+    }
+
+    if (ch === '!') {
+      tokens.push({ type: 'op', value: '!' });
+      index += 1;
+      continue;
+    }
+
+    if (ch === '(') {
+      tokens.push({ type: 'lparen', value: '(' });
+      index += 1;
+      continue;
+    }
+
+    if (ch === ')') {
+      tokens.push({ type: 'rparen', value: ')' });
+      index += 1;
+      continue;
+    }
+
+    if (ch === ',') {
+      tokens.push({ type: 'comma', value: ',' });
+      index += 1;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let end = index + 1;
+      while (end < expr.length && /[0-9.]/.test(expr[end])) {
+        end += 1;
+      }
+      tokens.push({ type: 'number', value: expr.slice(index, end) });
+      index = end;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      let end = index + 1;
+      while (end < expr.length && /[A-Za-z0-9_.-]/.test(expr[end])) {
+        end += 1;
+      }
+      tokens.push({ type: 'ident', value: expr.slice(index, end) });
+      index = end;
+      continue;
+    }
+
+    throw new Error(`Unexpected character '${ch}' at position ${index} in workflow expression: ${expr}`);
   }
 
-  const [, condition, prBranch] = ternaryMatch;
-  if (!/github\.event_name\s*==\s*['"]pull_request['"]/.test(condition)) {
-    throw new Error(
-      `Expected concurrency.group condition to guard on github.event_name == 'pull_request', got: ${condition}`
-    );
+  tokens.push({ type: 'eof', value: '' });
+  return tokens;
+}
+
+function isTruthy(value: WorkflowExpressionValue): boolean {
+  return Boolean(value);
+}
+
+function valuesEqual(left: WorkflowExpressionValue, right: WorkflowExpressionValue): boolean {
+  if (typeof left === 'string' && typeof right === 'string') {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+  return left === right;
+}
+
+function resolveContextPath(pathExpr: string, context: WorkflowExpressionContext): WorkflowExpressionValue {
+  const segments = pathExpr.split('.');
+  let current: unknown = context;
+  for (const segment of segments) {
+    if (current === null || current === undefined || typeof current !== 'object') {
+      return '';
+    }
+    current = (current as Record<string, unknown>)[segment];
+  }
+  if (
+    typeof current === 'string' ||
+    typeof current === 'number' ||
+    typeof current === 'boolean'
+  ) {
+    return current;
+  }
+  return '';
+}
+
+function evaluateFormatFunction(args: WorkflowExpressionValue[]): string {
+  if (args.length < 1 || typeof args[0] !== 'string') {
+    throw new Error('format() requires a string template as its first argument');
+  }
+  const template = args[0];
+  const values = args.slice(1);
+  return template.replace(/\{\{|\}\}|\{(\d+)\}/g, (match, indexStr?: string) => {
+    if (match === '{{') return '{';
+    if (match === '}}') return '}';
+    const argIndex = Number(indexStr);
+    if (!Number.isInteger(argIndex) || argIndex < 0 || argIndex >= values.length) {
+      throw new Error(`format() placeholder ${match} out of range for ${values.length} arguments`);
+    }
+    const replacement = values[argIndex];
+    return replacement === null ? '' : String(replacement);
+  });
+}
+
+function evaluateWorkflowExpression(
+  rawExpression: string,
+  context: WorkflowExpressionContext
+): WorkflowExpressionValue {
+  const inner = unwrapWorkflowExpression(rawExpression);
+  const tokens = tokenizeWorkflowExpression(inner);
+  let cursor = 0;
+
+  const peek = (): Token => tokens[cursor];
+  const consume = (): Token => {
+    const token = tokens[cursor];
+    cursor += 1;
+    return token;
+  };
+
+  function parseOr(): WorkflowExpressionValue {
+    let left = parseAnd();
+    while (peek().type === 'op' && peek().value === '||') {
+      consume();
+      const right = parseAnd();
+      left = isTruthy(left) ? left : right;
+    }
+    return left;
   }
 
-  return prBranch.trim();
+  function parseAnd(): WorkflowExpressionValue {
+    let left = parseEquality();
+    while (peek().type === 'op' && peek().value === '&&') {
+      consume();
+      const right = parseEquality();
+      left = isTruthy(left) ? right : left;
+    }
+    return left;
+  }
+
+  function parseEquality(): WorkflowExpressionValue {
+    let left = parseUnary();
+    while (peek().type === 'op' && (peek().value === '==' || peek().value === '!=')) {
+      const operator = consume().value;
+      const right = parseUnary();
+      left = operator === '==' ? valuesEqual(left, right) : !valuesEqual(left, right);
+    }
+    return left;
+  }
+
+  function parseUnary(): WorkflowExpressionValue {
+    if (peek().type === 'op' && peek().value === '!') {
+      consume();
+      return !isTruthy(parseUnary());
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary(): WorkflowExpressionValue {
+    const token = peek();
+
+    if (token.type === 'lparen') {
+      consume();
+      const value = parseOr();
+      if (peek().type !== 'rparen') {
+        throw new Error(`Expected ')' in workflow expression: ${rawExpression}`);
+      }
+      consume();
+      return value;
+    }
+
+    if (token.type === 'string') {
+      consume();
+      return token.value;
+    }
+
+    if (token.type === 'number') {
+      consume();
+      return Number(token.value);
+    }
+
+    if (token.type === 'ident') {
+      consume();
+      if (peek().type === 'lparen') {
+        consume();
+        const args: WorkflowExpressionValue[] = [];
+        if (peek().type !== 'rparen') {
+          args.push(parseOr());
+          while (peek().type === 'comma') {
+            consume();
+            args.push(parseOr());
+          }
+        }
+        if (peek().type !== 'rparen') {
+          throw new Error(`Expected ')' after function arguments in workflow expression: ${rawExpression}`);
+        }
+        consume();
+        if (token.value === 'format') {
+          return evaluateFormatFunction(args);
+        }
+        throw new Error(`Unsupported workflow expression function '${token.value}' in: ${rawExpression}`);
+      }
+
+      if (token.value === 'true') return true;
+      if (token.value === 'false') return false;
+      if (token.value === 'null') return null;
+
+      return resolveContextPath(token.value, context);
+    }
+
+    throw new Error(`Unexpected token '${token.value}' (${token.type}) in workflow expression: ${rawExpression}`);
+  }
+
+  const result = parseOr();
+  if (peek().type !== 'eof') {
+    throw new Error(`Unexpected trailing token '${peek().value}' in workflow expression: ${rawExpression}`);
+  }
+  return result;
 }
 
 describe('Closed PR zero-runner cancellation workflows', () => {
@@ -88,17 +356,19 @@ describe('Closed PR zero-runner cancellation workflows', () => {
       label: 'CI',
       sourceFile: 'ci.yml',
       cancelFile: 'cancel-closed-pr-ci.yml',
+      expectedPrefix: 'CI',
     },
     {
       label: 'README Maintenance',
       sourceFile: 'readme-maintenance.yml',
       cancelFile: 'cancel-closed-pr-readme.yml',
+      expectedPrefix: 'readme-maintenance',
     },
   ] as const;
 
   it.each(workflowPairs)(
     'parses $sourceFile and $cancelFile as strict YAML 1.2 and enforces closed-PR cancellation contract for $label',
-    ({ sourceFile, cancelFile }) => {
+    ({ sourceFile, cancelFile, expectedPrefix }) => {
       const sourceWorkflow = parseStrictWorkflow(sourceFile);
       const cancelWorkflow = parseStrictWorkflow(cancelFile);
 
@@ -111,7 +381,7 @@ describe('Closed PR zero-runner cancellation workflows', () => {
       expect(cancelWorkflow.on?.pull_request?.types).toEqual(['closed']);
 
       // Top-level concurrency must cancel in-progress runs, omit unsupported queue key,
-      // and match the exact PR concurrency.group branch from the source workflow.
+      // and resolve to the exact same PR concurrency group as the source workflow.
       expect(cancelWorkflow.concurrency).toBeDefined();
       expect(cancelWorkflow.concurrency?.['cancel-in-progress']).toBe(true);
       expect(cancelWorkflow.concurrency).not.toHaveProperty('queue');
@@ -121,9 +391,25 @@ describe('Closed PR zero-runner cancellation workflows', () => {
       expect(typeof sourceGroup).toBe('string');
       expect(typeof cancelGroup).toBe('string');
 
-      const expectedPrGroupExpr = extractPrConcurrencyGroupExpression(sourceGroup as string);
-      const actualCancelGroupExpr = unwrapWorkflowExpression(cancelGroup as string);
-      expect(actualCancelGroupExpr).toBe(expectedPrGroupExpr);
+      const pullRequestContext: WorkflowExpressionContext = {
+        github: {
+          event_name: 'pull_request',
+          ref: 'refs/pull/1700/merge',
+          event: {
+            pull_request: {
+              number: 1700,
+            },
+          },
+        },
+      };
+
+      const expectedPrGroup = `${expectedPrefix}-1700`;
+      const resolvedSourceGroup = evaluateWorkflowExpression(sourceGroup as string, pullRequestContext);
+      const resolvedCancelGroup = evaluateWorkflowExpression(cancelGroup as string, pullRequestContext);
+
+      expect(resolvedSourceGroup).toBe(expectedPrGroup);
+      expect(resolvedCancelGroup).toBe(expectedPrGroup);
+      expect(resolvedCancelGroup).toBe(resolvedSourceGroup);
 
       // Single no-op job with if: false, ubuntu-latest, integer timeout-minutes in [1, 60],
       // no job-level concurrency, and a minimal run: 'true' step without an invalid step timeout.
@@ -146,6 +432,60 @@ describe('Closed PR zero-runner cancellation workflows', () => {
       const [step] = job.steps ?? [];
       expect(step.run).toBe('true');
       expect(step['timeout-minutes']).toBeUndefined();
+    }
+  );
+
+  it.each(workflowPairs)(
+    'isolates workflow_dispatch, push, and merge_group concurrency lanes on $sourceFile from closed-PR cancel groups',
+    ({ sourceFile, cancelFile, expectedPrefix }) => {
+      const sourceWorkflow = parseStrictWorkflow(sourceFile);
+      const cancelWorkflow = parseStrictWorkflow(cancelFile);
+
+      const sourceGroup = sourceWorkflow.concurrency?.group as string;
+      const cancelGroup = cancelWorkflow.concurrency?.group as string;
+
+      const closedPrCancelGroup = evaluateWorkflowExpression(cancelGroup, {
+        github: {
+          event_name: 'pull_request',
+          ref: 'refs/pull/1700/merge',
+          event: {
+            pull_request: {
+              number: 1700,
+            },
+          },
+        },
+      });
+
+      const dispatchGroup = evaluateWorkflowExpression(sourceGroup, {
+        github: {
+          event_name: 'workflow_dispatch',
+          ref: 'refs/heads/main',
+        },
+      });
+
+      const pushGroup = evaluateWorkflowExpression(sourceGroup, {
+        github: {
+          event_name: 'push',
+          ref: 'refs/heads/main',
+        },
+      });
+
+      const mergeGroupRef = 'refs/heads/gh-readonly-queue/main/pr-1700-abcdef123456';
+      const mergeGroup = evaluateWorkflowExpression(sourceGroup, {
+        github: {
+          event_name: 'merge_group',
+          ref: mergeGroupRef,
+        },
+      });
+
+      expect(dispatchGroup).toBe(`${expectedPrefix}-dispatch-refs/heads/main`);
+      expect(pushGroup).toBe(`${expectedPrefix}-refs/heads/main`);
+      expect(mergeGroup).toBe(`${expectedPrefix}-${mergeGroupRef}`);
+
+      expect(dispatchGroup).not.toBe(closedPrCancelGroup);
+      expect(pushGroup).not.toBe(closedPrCancelGroup);
+      expect(mergeGroup).not.toBe(closedPrCancelGroup);
+      expect(new Set([dispatchGroup, pushGroup, mergeGroup, closedPrCancelGroup]).size).toBe(4);
     }
   );
 
