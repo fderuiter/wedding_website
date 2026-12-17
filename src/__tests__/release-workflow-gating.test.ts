@@ -2697,11 +2697,16 @@ process.exit(1);
     expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/@prisma');
 
     const buildSection = extractJobSection(ciWorkflow, 'build');
-    expect(buildSection).toContain('uses: ./.github/actions/setup-node-deps');
+    expect(buildSection).toContain(
+      'uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0'
+    );
+    expect(buildSection).toContain("node-version-file: '.nvmrc'");
+    expect(buildSection).not.toContain('uses: ./.github/actions/setup-node-deps');
+    expect(buildSection).not.toContain("cache: 'npm'");
     expect(buildSection).not.toContain('npm run check:audit');
     expect(buildSection).not.toContain('npm run build:export');
     expect(buildSection).not.toContain('wedding-website-container');
-    expect(buildSection).toContain('run: npm run test:container -- --container-migration');
+    expect(buildSection).toContain('run: node scripts/test-container.mjs --container-migration');
 
     const storybookCiSection = extractJobSection(ciWorkflow, 'storybook-build');
     expect(storybookCiSection).toContain('uses: ./.github/workflows/storybook.yml');
