@@ -100,6 +100,21 @@ jobs:
           HAS_CONTAINER_LABEL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:container') }}
         run: node scripts/classify-ci-changes.mjs
 
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Dependency Review
+        timeout-minutes: 4
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          deny-licenses: GPL-2.0-only, LGPL-2.0-only, SSPL-1.0, BUSL-1.1
+          comment-summary-in-pr: never
+
   verify:
     needs: [changes]
     runs-on: ubuntu-latest
@@ -1389,6 +1404,7 @@ jobs:
   ci-complete:
     needs:
       - changes
+      - dependency-review
       - verify
       - docs-build
       - unit-test
@@ -1411,7 +1427,9 @@ jobs:
         env:
           APP_OR_TESTS: ${{ needs.changes.outputs.app_or_tests }}
           DOCKER_OR_DEPS: ${{ needs.changes.outputs.docker_or_deps }}
+          IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
           CHANGES_RESULT: ${{ needs.changes.result }}
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           DOCS_BUILD_RESULT: ${{ needs.docs-build.result }}
           UNIT_TEST_RESULT: ${{ needs.unit-test.result }}
@@ -1439,6 +1457,7 @@ jobs:
 
           validate_flag "APP_OR_TESTS" "${APP_OR_TESTS:-}"
           validate_flag "DOCKER_OR_DEPS" "${DOCKER_OR_DEPS:-}"
+          validate_flag "IS_PULL_REQUEST" "${IS_PULL_REQUEST:-}"
 
           if [ "${#INVALID_FLAGS[@]}" -gt 0 ]; then
             echo "::error::CI verification gate failed closed: run-plan flags must be exactly 'true' or 'false' (got: ${INVALID_FLAGS[*]})."
@@ -1475,6 +1494,7 @@ jobs:
           }
 
           check_required "changes" "$CHANGES_RESULT"
+          check_conditional "dependency-review" "$DEPENDENCY_REVIEW_RESULT" "$IS_PULL_REQUEST"
           check_required "verify" "$VERIFY_RESULT"
           check_required "docs-build" "$DOCS_BUILD_RESULT"
 

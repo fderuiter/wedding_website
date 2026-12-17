@@ -224,6 +224,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
 
     for (const jobId of [
       'changes:',
+      'dependency-review:',
       'verify:',
       'docs-build:',
       'doc-drift-comment:',
@@ -248,6 +249,23 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(ciWorkflow).not.toContain('wedding-website-container');
 
     const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const dependencyReviewBlock = extractJobSection(ciWorkflow, 'dependency-review');
+    expect(ciJobs['dependency-review']?.if).toBe("github.event_name == 'pull_request'");
+    expect(ciJobs['dependency-review']?.['runs-on']).toBe('ubuntu-latest');
+    expect(ciJobs['dependency-review']?.['timeout-minutes']).toBe(5);
+    expect(ciJobs['dependency-review']?.permissions).toEqual({ contents: 'read' });
+    expect(dependencyReviewBlock).not.toContain('actions/checkout');
+    expect(dependencyReviewBlock).not.toContain('pull-requests: write');
+    expect(dependencyReviewBlock).toMatch(
+      /uses: actions\/dependency-review-action@[0-9a-f]{40} # v\d+\.\d+\.\d+/
+    );
+    expect(dependencyReviewBlock).toContain('timeout-minutes: 4');
+    expect(dependencyReviewBlock).toContain('fail-on-severity: moderate');
+    expect(dependencyReviewBlock).toContain('comment-summary-in-pr: never');
+    expect(dependencyReviewBlock).toContain(
+      'deny-licenses: GPL-2.0-only, LGPL-2.0-only, SSPL-1.0, BUSL-1.1'
+    );
+
     const verifyJobBlock = extractJobSection(ciWorkflow, 'verify');
     expect(verifyJobBlock).toMatch(/permissions:\n\s+contents: read\n/);
     expect(verifyJobBlock).not.toContain('pull-requests: write');
@@ -453,6 +471,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const ciCompleteSection = extractJobSection(ciWorkflow, 'ci-complete');
     const expectedVerificationJobs = [
       'changes',
+      'dependency-review',
       'verify',
       'docs-build',
       'unit-test',
@@ -473,6 +492,14 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(ciJobs['ci-complete']?.permissions).toEqual({ contents: 'read' });
     expect(ciCompleteSection).not.toContain('actions/checkout');
     expect(ciCompleteSection).not.toContain('npm ci');
+    expect(ciCompleteSection).toContain("IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}");
+    expect(ciCompleteSection).toContain(
+      'DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}'
+    );
+    expect(ciCompleteSection).toContain('validate_flag "IS_PULL_REQUEST" "${IS_PULL_REQUEST:-}"');
+    expect(ciCompleteSection).toContain(
+      'check_conditional "dependency-review" "$DEPENDENCY_REVIEW_RESULT" "$IS_PULL_REQUEST"'
+    );
     for (const gatedJob of expectedVerificationJobs) {
       expect(ciCompleteSection).toContain(`needs.${gatedJob}.result`);
     }
@@ -2786,7 +2813,9 @@ process.exit(1);
     const baseCiEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
+      IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
+      DEPENDENCY_REVIEW_RESULT: 'success',
       VERIFY_RESULT: 'success',
       DOCS_BUILD_RESULT: 'success',
       UNIT_TEST_RESULT: 'success',
@@ -2807,7 +2836,7 @@ process.exit(1);
     expect(passCi.status).toBe(0);
     expect(passCi.stdout).toContain('All required CI verification gates passed.');
 
-    // Docs-only PR skips app/test/container jobs cleanly while requiring changes/verify/docs-build
+    // Docs-only PR skips app/test/container jobs cleanly while requiring changes/dependency-review/verify/docs-build
     const passDocsOnly = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
       encoding: 'utf8',
       env: {
@@ -2829,8 +2858,21 @@ process.exit(1);
     });
     expect(passDocsOnly.status).toBe(0);
 
+    // Non-PR push/workflow_dispatch skips dependency-review cleanly
+    const passNonPr = spawnSync('bash', ['-eo', 'pipefail', '-c', ciCompleteScript!], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ...baseCiEnv,
+        IS_PULL_REQUEST: 'false',
+        DEPENDENCY_REVIEW_RESULT: 'skipped',
+      },
+    });
+    expect(passNonPr.status).toBe(0);
+
     for (const [envKey, jobName] of [
       ['CHANGES_RESULT', 'changes'],
+      ['DEPENDENCY_REVIEW_RESULT', 'dependency-review'],
       ['VERIFY_RESULT', 'verify'],
       ['DOCS_BUILD_RESULT', 'docs-build'],
       ['UNIT_TEST_RESULT', 'unit-test'],
@@ -4293,7 +4335,9 @@ process.exit(1);
     const baseSuccessEnv: Record<string, string> = {
       APP_OR_TESTS: 'true',
       DOCKER_OR_DEPS: 'true',
+      IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
+      DEPENDENCY_REVIEW_RESULT: 'success',
       VERIFY_RESULT: 'success',
       DOCS_BUILD_RESULT: 'success',
       UNIT_TEST_RESULT: 'success',
@@ -4412,6 +4456,38 @@ process.exit(1);
     });
     expect(expectedDockerSkipped.status).not.toBe(0);
     expect(expectedDockerSkipped.stdout + expectedDockerSkipped.stderr).toContain('build (skipped)');
+
+    // 6. IS_PULL_REQUEST flag validation and dependency-review conditional gating
+    const missingPrFlag = await runGate({
+      IS_PULL_REQUEST: '',
+      DEPENDENCY_REVIEW_RESULT: 'skipped',
+    });
+    expect(missingPrFlag.status).not.toBe(0);
+    expect(missingPrFlag.stdout + missingPrFlag.stderr).toContain('IS_PULL_REQUEST=<missing>');
+
+    const nonPrSkippedDependencyReview = await runGate({
+      IS_PULL_REQUEST: 'false',
+      DEPENDENCY_REVIEW_RESULT: 'skipped',
+    });
+    expect(nonPrSkippedDependencyReview.status).toBe(0);
+
+    const prSkippedDependencyReview = await runGate({
+      IS_PULL_REQUEST: 'true',
+      DEPENDENCY_REVIEW_RESULT: 'skipped',
+    });
+    expect(prSkippedDependencyReview.status).not.toBe(0);
+    expect(prSkippedDependencyReview.stdout + prSkippedDependencyReview.stderr).toContain(
+      'dependency-review (skipped)'
+    );
+
+    const prFailedDependencyReview = await runGate({
+      IS_PULL_REQUEST: 'true',
+      DEPENDENCY_REVIEW_RESULT: 'failure',
+    });
+    expect(prFailedDependencyReview.status).not.toBe(0);
+    expect(prFailedDependencyReview.stdout + prFailedDependencyReview.stderr).toContain(
+      'dependency-review (failure)'
+    );
   });
 
   it('validates deploy-provider.yml and publish-artifact.yml reusable caller contracts, schema concurrency, and OIDC/permissions across authorized callers', () => {
