@@ -918,6 +918,8 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
         })
       );
       expect(sharedPasscodeOnlyHubRes.status).toBe(400);
+      expect(sharedPasscodeOnlyHubRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(sharedPasscodeOnlyHubRes.headers.get('vary')).toContain('Cookie');
       const sharedPasscodeOnlyBody = await sharedPasscodeOnlyHubRes.json();
       expect(JSON.stringify(sharedPasscodeOnlyBody)).not.toContain('Secret Blender');
       expect(JSON.stringify(sharedPasscodeOnlyBody)).not.toContain('Linen Duvet Set');
@@ -930,6 +932,8 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
         })
       );
       expect(hubGetRes.status).toBe(200);
+      expect(hubGetRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(hubGetRes.headers.get('vary')).toContain('Cookie');
       const hubGetJson = await hubGetRes.json();
       expect(hubGetJson.data.maxPendingReservations).toBe(2);
       expect(hubGetJson.data.coupleNames).toBe('Alex & Taylor');
@@ -941,18 +945,47 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
       expect(holdItemNames).not.toContain('Secret Blender');
       expect(sendEmailSpy).not.toHaveBeenCalled();
 
-      // Token-based multi-item lookup (?hub=1&tokens=...) also works without guest_invite_session
-      (getGuestInviteSession as jest.Mock).mockResolvedValueOnce(null);
+      // Query-string bearer tokens on GET /api/registry/claim must be rejected (400) and never cached
       const token1 = claim1Json.data.claimActions.confirmToken as string;
       const token2 = claim2Json.data.claimActions.confirmToken as string;
       const cancelToken2 = claim2Json.data.claimActions.cancelToken as string;
 
-      const tokenHubRes = await claimGET(
+      const rejectedQueryTokenRes = await claimGET(
+        new NextRequest(
+          `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(token1)}`
+        )
+      );
+      expect(rejectedQueryTokenRes.status).toBe(400);
+      expect(rejectedQueryTokenRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(rejectedQueryTokenRes.headers.get('vary')).toContain('Cookie');
+
+      const rejectedQueryHubTokensRes = await claimGET(
         new NextRequest(
           `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(token1)}&tokens=${encodeURIComponent(token2)}`
         )
       );
+      expect(rejectedQueryHubTokensRes.status).toBe(400);
+      expect(rejectedQueryHubTokensRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(rejectedQueryHubTokensRes.headers.get('vary')).toContain('Cookie');
+
+      // Token-based multi-item lookup via POST { action: 'preview', hub: true, token, tokens } works without guest_invite_session
+      (getGuestInviteSession as jest.Mock).mockResolvedValueOnce(null);
+
+      const tokenHubRes = await claimPOST(
+        new NextRequest('http://localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            action: 'preview',
+            hub: true,
+            token: token1,
+            tokens: [token2],
+          }),
+        })
+      );
       expect(tokenHubRes.status).toBe(200);
+      expect(tokenHubRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(tokenHubRes.headers.get('vary')).toContain('Cookie');
       const tokenHubJson = await tokenHubRes.json();
       expect(tokenHubJson.data.holds).toHaveLength(2);
 
@@ -1016,13 +1049,24 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
 
       const queryTracker = trackPrismaQueries();
       try {
-        const batchedHubRes = await claimGET(
-          new NextRequest(
-            `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(token1)}&tokens=${encodeURIComponent(extraTokensList.join(','))}`,
-            { headers: { cookie: `guest_auth=${guestToken}` } }
-          )
+        const batchedHubRes = await claimPOST(
+          new NextRequest('http://localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              cookie: `guest_auth=${guestToken}`,
+            },
+            body: JSON.stringify({
+              action: 'preview',
+              hub: true,
+              token: token1,
+              tokens: extraTokensList,
+            }),
+          })
         );
         expect(batchedHubRes.status).toBe(200);
+        expect(batchedHubRes.headers.get('cache-control')).toBe('private, no-store');
+        expect(batchedHubRes.headers.get('vary')).toContain('Cookie');
         const batchedHubJson = await batchedHubRes.json();
 
         expect(queryTracker.calls.length).toBeLessThanOrEqual(4);
@@ -1058,6 +1102,8 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
         })
       );
       expect(confirm1Res.status).toBe(200);
+      expect(confirm1Res.headers.get('cache-control')).toBe('private, no-store');
+      expect(confirm1Res.headers.get('vary')).toContain('Cookie');
 
       const verifiedToken1 = await verifyContributorActionToken(token1, 'confirm');
       const updatedContrib1 = await prisma.contributor.findUniqueOrThrow({
@@ -1077,6 +1123,8 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
         })
       );
       expect(cancel2Res.status).toBe(200);
+      expect(cancel2Res.headers.get('cache-control')).toBe('private, no-store');
+      expect(cancel2Res.headers.get('vary')).toContain('Cookie');
 
       const claim3AllowedRes = await contributePOST(
         new NextRequest('http://localhost:3000/api/registry/contribute', {
@@ -1209,13 +1257,21 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
     const tracker = trackPrismaQueries();
     try {
       const reopenedRes = await runWithRequestContext(undefined, async () =>
-        claimGET(
-          new NextRequest(
-            `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmedToken)}`
-          )
+        claimPOST(
+          new NextRequest('http://localhost:3000/api/registry/claim', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              action: 'preview',
+              hub: true,
+              token: confirmedToken,
+            }),
+          })
         )
       );
       expect(reopenedRes.status).toBe(200);
+      expect(reopenedRes.headers.get('cache-control')).toBe('private, no-store');
+      expect(reopenedRes.headers.get('vary')).toContain('Cookie');
       const reopenedJson = await reopenedRes.json();
       expect(reopenedJson.data.holds).toHaveLength(1);
       expect(reopenedJson.data.holds[0].contributorId).toBe(confirmedPrimary.id);
@@ -1227,14 +1283,22 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
       tracker.restore();
     }
 
-    // Valid primaryToken pointing only to a sample item with no other resolved hold throws 404
+    // Valid primaryToken pointing only to a sample item with no other resolved hold returns 404
     (getGuestInviteSession as jest.Mock).mockResolvedValueOnce(null);
-    const missingItemRes = await claimGET(
-      new NextRequest(
-        `http://localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(sampleToken)}`
-      )
+    const missingItemRes = await claimPOST(
+      new NextRequest('http://localhost:3000/api/registry/claim', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          action: 'preview',
+          hub: true,
+          token: sampleToken,
+        }),
+      })
     );
     expect(missingItemRes.status).toBe(404);
+    expect(missingItemRes.headers.get('cache-control')).toBe('private, no-store');
+    expect(missingItemRes.headers.get('vary')).toContain('Cookie');
   });
 
   it('enforces multi-tenant isolation for contributor action tokens under MULTISITE_ENABLED=true across single-token GET, hub GET, and POST while preserving single-site mode', async () => {
@@ -1333,23 +1397,31 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
       const confirmToken = contributeJson.data.claimActions?.confirmToken as string;
       expect(typeof confirmToken).toBe('string');
 
-      // 2. Single-token GET: tenant-a returns 200, tenant-b returns 401
-      const getARes = await claimGET(
-        new NextRequest(
-          `http://tenant-a.localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
-          { headers: { host: 'tenant-a.localhost:3000' } }
-        )
+      // 2. Single-token POST preview: tenant-a returns 200, tenant-b returns 401
+      const getARes = await claimPOST(
+        new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-a.localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'preview', token: confirmToken }),
+        })
       );
       expect(getARes.status).toBe(200);
       const getAJson = await getARes.json();
       expect(getAJson.data.shippingAddress?.addressLine1).toBe('100 Tenant A Lane');
       expect(getAJson.data.paymentHandle).toBe('@tenant-a-venmo');
 
-      const getBRes = await claimGET(
-        new NextRequest(
-          `http://tenant-b.localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
-          { headers: { host: 'tenant-b.localhost:3000' } }
-        )
+      const getBRes = await claimPOST(
+        new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-b.localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'preview', token: confirmToken }),
+        })
       );
       expect(getBRes.status).toBe(401);
       const getBText = JSON.stringify(await getBRes.json());
@@ -1357,23 +1429,31 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
       expect(getBText).not.toContain('bob@tenant-b.test');
       expect(getBText).not.toContain('Secret B gate code 9999');
 
-      // 3. Hub GET: tenant-a returns 200, tenant-b returns 401
-      const hubARes = await claimGET(
-        new NextRequest(
-          `http://tenant-a.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmToken)}`,
-          { headers: { host: 'tenant-a.localhost:3000' } }
-        )
+      // 3. Hub POST preview: tenant-a returns 200, tenant-b returns 401
+      const hubARes = await claimPOST(
+        new NextRequest('http://tenant-a.localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-a.localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'preview', hub: true, token: confirmToken }),
+        })
       );
       expect(hubARes.status).toBe(200);
       const hubAJson = await hubARes.json();
       expect(hubAJson.data.coupleNames).toBe('Alice & Aaron');
       expect(hubAJson.data.holds).toHaveLength(1);
 
-      const hubBRes = await claimGET(
-        new NextRequest(
-          `http://tenant-b.localhost:3000/api/registry/claim?hub=1&token=${encodeURIComponent(confirmToken)}`,
-          { headers: { host: 'tenant-b.localhost:3000' } }
-        )
+      const hubBRes = await claimPOST(
+        new NextRequest('http://tenant-b.localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'tenant-b.localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'preview', hub: true, token: confirmToken }),
+        })
       );
       expect(hubBRes.status).toBe(401);
       const hubBText = JSON.stringify(await hubBRes.json());
@@ -1433,11 +1513,15 @@ describe('Configurable Registry Access Tiers, Hold Quotas & Multi-Item Claim Hub
           shippingDisclosureTier: 'POST_CLAIM_ONLY',
         },
       });
-      const singleSiteRes = await claimGET(
-        new NextRequest(
-          `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
-          { headers: { host: 'localhost:3000' } }
-        )
+      const singleSiteRes = await claimPOST(
+        new NextRequest('http://localhost:3000/api/registry/claim', {
+          method: 'POST',
+          headers: {
+            host: 'localhost:3000',
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'preview', token: confirmToken }),
+        })
       );
       expect(singleSiteRes.status).toBe(200);
     } finally {

@@ -1,18 +1,37 @@
 'use client';
 
-import { Suspense } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Container } from '@/components/ui/Layout';
 import { ClaimFulfillmentHub, GuestSessionProvider } from '@/features/registry/guestClaimClient';
 
 function GuestClaimContent() {
   const searchParams = useSearchParams();
-  const token = searchParams?.get('token')?.trim() || '';
+  const urlToken = searchParams?.get('token')?.trim() || '';
+  const [capturedToken, setCapturedToken] = useState(urlToken);
+  if (urlToken && urlToken !== capturedToken) {
+    setCapturedToken(urlToken);
+  }
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const currentUrl = new URL(window.location.href);
+      if (currentUrl.searchParams.has('token')) {
+        currentUrl.searchParams.delete('token');
+        const nextSearch = currentUrl.searchParams.toString();
+        const nextUrl = `${currentUrl.pathname}${nextSearch ? `?${nextSearch}` : ''}${currentUrl.hash}`;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+    } catch {
+      // Ignore malformed URLs in non-browser environments
+    }
+  }, [urlToken]);
 
   return (
     <GuestSessionProvider>
       <Container className="max-w-none bg-[var(--color-background,#f8fafc)] text-[var(--color-foreground,#0f172a)] py-12 sm:py-16 px-4">
-        <ClaimFulfillmentHub mode="page" initialToken={token} />
+        <ClaimFulfillmentHub mode="page" initialToken={capturedToken} />
       </Container>
     </GuestSessionProvider>
   );

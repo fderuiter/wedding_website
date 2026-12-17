@@ -98,7 +98,7 @@ function buildOpenApiRequestInit(
 
   if (resolvedPath === '/api/registry/claim' && method === 'GET') {
     return {
-      url: `${base}?token=${encodeURIComponent(`demo-claim:confirm:${firstContrib?.id ?? 'c1'}`)}`,
+      url: `${base}?hub=1`,
       init: { method },
     };
   }
@@ -697,8 +697,23 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     const claimActions = contribBody.data?.claimActions ?? contribBody.claimActions;
     expect(claimActions?.confirmToken).toContain('demo-claim:confirm:');
 
-    // Confirm via claim token
+    // Preview via POST JSON body (read-only) and reject query-string tokens on GET
     const confirmToken = claimActions.confirmToken as string;
+    const rejectedGetClaimRes = await router(
+      `http://localhost:3000/api/registry/claim?token=${encodeURIComponent(confirmToken)}`,
+    );
+    expect(rejectedGetClaimRes?.status).toBe(400);
+
+    const previewClaimRes = await router('http://localhost:3000/api/registry/claim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'preview', token: confirmToken }),
+    });
+    expect(previewClaimRes?.status).toBe(200);
+    const previewClaimJson = await previewClaimRes!.json();
+    expect((previewClaimJson.data ?? previewClaimJson).status).toBe('RESERVED');
+
+    // Confirm via claim token
     const claimRes = await router('http://localhost:3000/api/registry/claim', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

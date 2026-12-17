@@ -147,14 +147,14 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
     const submittedPayloads: Array<Record<string, unknown>> = [];
 
     server.use(
-      http.get('/api/registry/claim', () =>
-        HttpResponse.json({
-          success: true,
-          data: mockMultiHoldResponse,
-        })
-      ),
       http.post('/api/registry/claim', async ({ request }) => {
         const body = (await request.json()) as Record<string, unknown>;
+        if (body.action === 'preview') {
+          return HttpResponse.json({
+            success: true,
+            data: mockMultiHoldResponse,
+          });
+        }
         submittedPayloads.push(body);
         const isCancel = String(body.token).includes('cancel');
         return HttpResponse.json({
@@ -438,12 +438,20 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
           },
         })
       ),
-      http.get('/api/registry/claim', () =>
-        HttpResponse.json({
-          success: true,
-          data: mockMultiHoldResponse,
-        })
-      )
+      http.post('/api/registry/claim', async ({ request }) => {
+        const body = (await request.json()) as {
+          action?: string;
+          hub?: boolean;
+          tokens?: string[];
+        };
+        if (body.action === 'preview' && body.hub) {
+          return HttpResponse.json({
+            success: true,
+            data: mockMultiHoldResponse,
+          });
+        }
+        return HttpResponse.json({ success: false, error: 'Unexpected request' }, { status: 400 });
+      })
     );
 
     const queryClient = createTestQueryClient();
@@ -478,7 +486,7 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
 
   it('links household invitation code input to FormMessage via aria-describedby in both error and empty states', async () => {
     server.use(
-      http.get('/api/registry/claim', () =>
+      http.post('/api/registry/claim', () =>
         HttpResponse.json(
           { success: false, error: 'Reservation link expired.' },
           { status: 404 }
@@ -573,7 +581,7 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
           },
         })
       ),
-      http.get('/api/registry/claim', () =>
+      http.post('/api/registry/claim', () =>
         HttpResponse.json({
           holds: [
             {
@@ -658,7 +666,7 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
 
   it('guards modal X close button with discard confirmation when ClaimFulfillmentHub has unsaved tracking input', async () => {
     server.use(
-      http.get('/api/registry/claim', () =>
+      http.post('/api/registry/claim', () =>
         HttpResponse.json({
           ...mockMultiHoldResponse,
           holds: [mockMultiHoldResponse.holds[0]],
