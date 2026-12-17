@@ -2,6 +2,7 @@
  * @jest-environment node
  */
 import { execFileSync, spawn, spawnSync } from 'child_process';
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -2110,9 +2111,10 @@ process.exit(1);
         .filter((line) => line && !line.includes('sbom-arm64.spdx.json'))
         .join('\n') + '\n';
       fs.writeFileSync(partialSumsPath, partialSums);
-      const partialManifestDigest = execFileSync('sha256sum', [partialSumsPath], { encoding: 'utf8' })
-        .trim()
-        .split(/\s+/)[0];
+      const partialManifestDigest = crypto
+        .createHash('sha256')
+        .update(partialSums, 'utf8')
+        .digest('hex');
       const missingEntryRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyMirrorSbomsScript!], {
         encoding: 'utf8',
         env: {
