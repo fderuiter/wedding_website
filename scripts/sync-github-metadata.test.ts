@@ -2,11 +2,13 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { parse as parseYaml } from 'yaml';
 
 const REPO_ROOT = process.cwd();
 const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts/sync-github-metadata.sh');
 const MANIFEST_PATH = path.join(REPO_ROOT, '.github/repo-metadata.json');
 const LABELS_MANIFEST_PATH = path.join(REPO_ROOT, '.github/labels.json');
+const WORKFLOW_PATH = path.join(REPO_ROOT, '.github/workflows/readme-maintenance.yml');
 
 interface LabelEntry {
   name: string;
@@ -689,5 +691,47 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
     } finally {
       env.cleanup();
     }
+  });
+
+  it('triggers check-repo-metadata on push to main for metadata manifests, issue templates, and sync script with contents: read', () => {
+    interface ReadmeMaintenanceWorkflow {
+      on?: {
+        push?: {
+          branches?: string[];
+          paths?: string[];
+        };
+      };
+      jobs?: {
+        'check-repo-metadata'?: {
+          if?: string;
+          permissions?: Record<string, string>;
+        };
+      };
+    }
+
+    const workflow = parseYaml(
+      fs.readFileSync(WORKFLOW_PATH, 'utf8')
+    ) as ReadmeMaintenanceWorkflow;
+
+    const pushPaths = workflow.on?.push?.paths ?? [];
+    expect(workflow.on?.push?.branches).toContain('main');
+    expect(pushPaths).toEqual(
+      expect.arrayContaining([
+        '.github/repo-metadata.json',
+        '.github/labels.json',
+        '.github/ISSUE_TEMPLATE/**',
+        'scripts/sync-github-metadata.sh',
+      ])
+    );
+
+    const checkJob = workflow.jobs?.['check-repo-metadata'];
+    expect(checkJob).toBeDefined();
+    expect(checkJob?.permissions).toEqual({ contents: 'read' });
+
+    const jobCondition = checkJob?.if ?? '';
+    expect(jobCondition).toContain("github.event_name == 'push'");
+    expect(jobCondition).toContain("github.event_name == 'workflow_dispatch'");
+    expect(jobCondition).toContain("github.event_name == 'schedule'");
+    expect(jobCondition).not.toContain('pull_request');
   });
 });

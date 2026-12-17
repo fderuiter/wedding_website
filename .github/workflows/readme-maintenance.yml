@@ -27,6 +27,10 @@ on:
       - 'scripts/capture-readme-assets.ts'
       - '.markdownlint-cli2.jsonc'
       - '.github/workflows/readme-maintenance.yml'
+      - '.github/repo-metadata.json'
+      - '.github/labels.json'
+      - '.github/ISSUE_TEMPLATE/**'
+      - 'scripts/sync-github-metadata.sh'
   workflow_dispatch:
   schedule:
     - cron: '0 9 * * 1'
@@ -77,7 +81,7 @@ jobs:
           fail: true
 
   check-repo-metadata:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

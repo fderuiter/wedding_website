@@ -4,7 +4,7 @@ This runbook documents how maintainers audit and synchronize GitHub repository m
 
 ## Why Local `gh` CLI Execution
 
-Repository settings and label updates require repository administration or triage write permissions. Rather than storing a long-lived write-scoped Personal Access Token (PAT) or GitHub App private key in GitHub Actions secrets, maintainers apply metadata and label updates locally with an authenticated `gh` CLI session. Read-only drift checks run automatically on a weekly schedule and via manual `workflow_dispatch` in [`.github/workflows/readme-maintenance.yml`](../.github/workflows/readme-maintenance.yml) using `contents: read` permissions.
+Repository settings and label updates require repository administration or triage write permissions. Rather than storing a long-lived write-scoped Personal Access Token (PAT) or GitHub App private key in GitHub Actions secrets, maintainers apply metadata and label updates locally with an authenticated `gh` CLI session. Read-only drift checks run automatically on `push` to `main` (when metadata manifests, Issue Forms, or the sync script change), on a weekly schedule, and via manual `workflow_dispatch` in [`.github/workflows/readme-maintenance.yml`](../.github/workflows/readme-maintenance.yml) using `contents: read` permissions.
 
 ## Prerequisites
 
