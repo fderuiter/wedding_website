@@ -13,7 +13,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('codeql-{0}', github.ref) || format('codeql-{0}-{1}-{2}', github.ref, github.run_id, github.run_attempt) }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('codeql-dispatch-{0}', github.ref) || (github.event_name == 'schedule' && format('codeql-schedule-{0}', github.ref) || format('codeql-{0}', github.event.pull_request.number || github.ref)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
