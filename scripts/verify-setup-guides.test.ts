@@ -27,6 +27,7 @@ function copyFixtureFiles(srcRoot: string, destRoot: string): void {
     'jest.setup.js',
     'scripts/install-git-hooks.js',
     'scripts/check-quality.ts',
+    'scripts/quality/quality-steps.mjs',
     'scripts/quality/run-typecheck.mjs',
     'scripts/quality/worktree-cache.mjs',
     'scripts/pretest.mjs',
@@ -298,11 +299,11 @@ describe('verify-setup-guides contract check', () => {
         .replace('    "test:e2e:smoke": "playwright test --grep @smoke",\n', '')
     );
 
-    const checkQualityPath = path.join(tempDir, 'scripts/check-quality.ts');
+    const qualityStepsPath = path.join(tempDir, 'scripts/quality/quality-steps.mjs');
     fs.writeFileSync(
-      checkQualityPath,
+      qualityStepsPath,
       fs
-        .readFileSync(checkQualityPath, 'utf8')
+        .readFileSync(qualityStepsPath, 'utf8')
         .replace(
           "command: 'npm run check:standalone -- --static-only',",
           "command: 'npm run check:standalone',"
@@ -311,6 +312,7 @@ describe('verify-setup-guides contract check', () => {
           "{ name: 'Knip Unused Export Analysis', script: 'lint:unused', command: 'npm run lint:unused' },",
           "{ name: 'Portal Build', script: 'docs:build', command: 'npm run docs:build' },"
         )
+        .replace("script: 'check:prose',\n", '')
     );
 
     const prePushPath = path.join(tempDir, '.githooks/pre-push');
@@ -318,7 +320,7 @@ describe('verify-setup-guides contract check', () => {
       prePushPath,
       fs
         .readFileSync(prePushPath, 'utf8')
-        .replace("args: ['--', '--static-only']", 'args: []')
+        .replace("args.push('--', '--static-only');", '')
     );
 
     const verifyDocSyncPath = path.join(tempDir, 'scripts/verify-doc-sync.ts');
@@ -335,6 +337,7 @@ describe('verify-setup-guides contract check', () => {
         expect.stringContaining('Jest script "test:cov" requires lifecycle hook "pretest:cov"'),
         expect.stringContaining('Missing "pretest:cov" pretest hook for "test:cov"'),
         expect.stringContaining('package.json: "test:e2e:smoke" must invoke "playwright test --grep @smoke"'),
+        'scripts/quality/quality-steps.mjs: staticSteps entry "Check Documentation Prose Quality" must define an explicit "script" property',
         'scripts/check-quality.ts: prePushSteps must invoke "check:standalone" with "--static-only" so pre-push runs without a prior .next build',
         'scripts/check-quality.ts: prePushSteps must include "lint:unused"',
         'scripts/check-quality.ts: prePushSteps must exclude heavy step "docs:build"',
@@ -755,13 +758,20 @@ describe('verify-setup-guides contract check', () => {
       fs.readFileSync(tsconfigBuildPath, 'utf8').replace('"incremental": true', '"incremental": false')
     );
 
+    const qualityStepsPath = path.join(tempDir, 'scripts/quality/quality-steps.mjs');
+    fs.writeFileSync(
+      qualityStepsPath,
+      fs
+        .readFileSync(qualityStepsPath, 'utf8')
+        .replace("  { name: 'ESLint Code Linting', script: 'lint', command: 'npm run lint' },\n", '')
+    );
+
     const prePushPath = path.join(tempDir, '.githooks/pre-push');
     fs.writeFileSync(
       prePushPath,
       fs
         .readFileSync(prePushPath, 'utf8')
         .replace("  'package.json',\n", '')
-        .replace("  { name: 'ESLint code linting', script: 'lint' },\n", '')
         .replace(/\bworktree\b/gi, 'tempdir')
     );
 
@@ -854,7 +864,7 @@ describe('verify-setup-guides contract check', () => {
       fs
         .readFileSync(prePushPath, 'utf8')
         .replace('--untracked-files=normal', '--untracked-files=no')
-        .replace("args: ['--', '--skip-generate']", 'args: []')
+        .replace(/--skip-generate/g, '')
     );
 
     const tsconfigTestPath = path.join(tempDir, 'tsconfig.test.json');
@@ -908,6 +918,13 @@ describe('verify-setup-guides contract check', () => {
     delete parsedPkg['lint-staged']['{prisma/schema.prisma,src/lib/readinessManifest.ts}'];
     delete parsedPkg['lint-staged']['{.nvmrc,.node-version,.npmrc}'];
     delete parsedPkg['lint-staged']['next.config.ts'];
+    delete parsedPkg['lint-staged']['{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}'];
+    const standaloneKey =
+      '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json}';
+    parsedPkg['lint-staged'][
+      '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}'
+    ] = parsedPkg['lint-staged'][standaloneKey];
+    delete parsedPkg['lint-staged'][standaloneKey];
     parsedPkg['lint-staged']['*.md'] = 'npm run check:links';
     delete parsedPkg['lint-staged']['{*.md,**/*.md,docs-portal/.vitepress/config.mts}'];
     fs.writeFileSync(pkgPath, JSON.stringify(parsedPkg, null, 2) + '\n', 'utf8');
@@ -924,6 +941,9 @@ describe('verify-setup-guides contract check', () => {
       expect.arrayContaining([
         `package.json: "lint-staged" must consolidate ESLint into a single "${unifiedKey}" glob`,
         'package.json: "lint-staged" must route staged files to "check:prisma"',
+        'package.json: "lint-staged" must route staged files to "check:prose"',
+        'package.json: "lint-staged" must route staged ".devcontainer/**" edits to "check:standalone -- --static-only"',
+        'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}" to "check:prose"',
         'package.json: "lint-staged" must route staged files to "check:setup-guides"',
         'package.json: "lint-staged" must route staged files to "check:runbooks"',
         'package.json: "lint-staged" must route "{*.md,**/*.md,docs-portal/.vitepress/config.mts}" to "check:links"',

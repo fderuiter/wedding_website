@@ -188,7 +188,10 @@ describe('check-quality', () => {
       true
     );
     expect(pkg.scripts['check:version-parity']).toBe('npx tsx scripts/prepare-release.ts --check');
-    const proseStep = staticSteps.find((s) => s.command === 'python3 scripts/check-doc-prose.py');
+    expect(pkg.scripts['check:prose']).toBe('python3 scripts/check-doc-prose.py');
+    const proseStep = staticSteps.find(
+      (s) => s.script === 'check:prose' && s.command === 'npm run check:prose'
+    );
     expect(proseStep).toBeDefined();
     expect(proseStep?.remediation).toContain('scripts/check-doc-prose.py');
     const readmeMaintenanceWorkflow = fs.readFileSync(

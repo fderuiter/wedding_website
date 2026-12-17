@@ -293,24 +293,36 @@ function findForbiddenHookCommands(hookContent: string): string[] {
   return forbidden;
 }
 
-function parseStaticStepScripts(checkQualityContent: string): string[] {
-  const staticBlockMatch = checkQualityContent.match(
+function parseStaticStepDetails(sourceContent: string): {
+  scripts: string[];
+  missingScriptNames: string[];
+} {
+  const staticBlockMatch = sourceContent.match(
     /export\s+const\s+staticSteps\s*(?::[^=]*)?=\s*\[([\s\S]*?)\];/
   );
   if (!staticBlockMatch) {
-    return [];
+    return { scripts: [], missingScriptNames: [] };
   }
+  const block = staticBlockMatch[1];
   const scripts = new Set<string>();
-  const scriptPropRegex = /\bscript:\s*['"]([a-zA-Z0-9:_-]+)['"]/g;
-  let match: RegExpExecArray | null;
-  while ((match = scriptPropRegex.exec(staticBlockMatch[1])) !== null) {
-    scripts.add(match[1]);
+  const missingScriptNames: string[] = [];
+  const entryRegex = /\{\s*name:\s*['"]([^'"]+)['"]([^}]*)\}/g;
+  let entryMatch: RegExpExecArray | null;
+  while ((entryMatch = entryRegex.exec(block)) !== null) {
+    const [, stepName, rest] = entryMatch;
+    const scriptMatch = rest.match(/\bscript:\s*['"]([a-zA-Z0-9:_-]+)['"]/);
+    if (scriptMatch) {
+      scripts.add(scriptMatch[1]);
+    } else {
+      missingScriptNames.push(stepName);
+    }
   }
   const cmdRegex = /command:\s*['"]npm\s+run\s+([a-zA-Z0-9:_-]+)['"]/g;
-  while ((match = cmdRegex.exec(staticBlockMatch[1])) !== null) {
+  let match: RegExpExecArray | null;
+  while ((match = cmdRegex.exec(block)) !== null) {
     scripts.add(match[1]);
   }
-  return Array.from(scripts);
+  return { scripts: Array.from(scripts), missingScriptNames };
 }
 
 function parseDefaultDocFiles(verifyDocSyncContent: string): string[] {
@@ -752,6 +764,10 @@ export function verifySetupGuides(
     'utf8'
   );
   const checkQualityRaw = fs.readFileSync(path.join(repoRoot, 'scripts/check-quality.ts'), 'utf8');
+  const qualityStepsPath = path.join(repoRoot, 'scripts/quality/quality-steps.mjs');
+  const qualityStepsRaw = fs.existsSync(qualityStepsPath)
+    ? fs.readFileSync(qualityStepsPath, 'utf8')
+    : '';
   const jestSetupRaw = fs.readFileSync(path.join(repoRoot, 'jest.setup.js'), 'utf8');
   const pretestMjsRaw = fs.readFileSync(path.join(repoRoot, 'scripts/pretest.mjs'), 'utf8');
   const a11yReportRaw = fs.readFileSync(path.join(repoRoot, 'scripts/a11y-report.mjs'), 'utf8');
@@ -1064,9 +1080,39 @@ export function verifySetupGuides(
   if (!scripts['check:setup-guides']) {
     errors.push('package.json: Missing "check:setup-guides" script');
   }
+  if (!scripts['check:prose']?.includes('scripts/check-doc-prose.py')) {
+    errors.push('package.json: "check:prose" must invoke "python3 scripts/check-doc-prose.py"');
+  }
+
+  const qualityStepsSource = qualityStepsRaw || checkQualityRaw;
+  if (!qualityStepsRaw) {
+    errors.push(
+      'scripts/quality/quality-steps.mjs: Missing shared pure-ESM quality profile module'
+    );
+  }
+  if (
+    !/import\s*\{[^}]*\bstaticSteps\b[^}]*\}\s*from\s*['"]\.\/quality\/quality-steps\.mjs['"]/.test(
+      checkQualityRaw
+    ) ||
+    !/import\s*\{[^}]*\bprePushSteps\b[^}]*\}\s*from\s*['"]\.\/quality\/quality-steps\.mjs['"]/.test(
+      checkQualityRaw
+    ) ||
+    !/export\s*\{[^}]*\bstaticSteps\b[^}]*\}/.test(checkQualityRaw) ||
+    !/export\s*\{[^}]*\bprePushSteps\b[^}]*\}/.test(checkQualityRaw)
+  ) {
+    errors.push(
+      'scripts/check-quality.ts: Must import and re-export "staticSteps" and "prePushSteps" from "./quality/quality-steps.mjs"'
+    );
+  }
 
   const checkStaticCmd = scripts['check:static'] ?? '';
-  const staticStepScripts = parseStaticStepScripts(checkQualityRaw);
+  const staticStepDetails = parseStaticStepDetails(qualityStepsSource);
+  const staticStepScripts = staticStepDetails.scripts;
+  for (const missingName of staticStepDetails.missingScriptNames) {
+    errors.push(
+      `scripts/quality/quality-steps.mjs: staticSteps entry "${missingName}" must define an explicit "script" property`
+    );
+  }
   if (
     !checkStaticCmd.includes('scripts/check-quality.ts') ||
     !checkStaticCmd.includes('--static')
@@ -1081,6 +1127,9 @@ export function verifySetupGuides(
   if (!staticStepScripts.includes('check:standalone')) {
     errors.push('scripts/check-quality.ts: staticSteps must include "npm run check:standalone"');
   }
+  if (!staticStepScripts.includes('check:prose')) {
+    errors.push('scripts/quality/quality-steps.mjs: staticSteps must include "check:prose"');
+  }
 
   const checkPrePushCmd = scripts['check:pre-push'] ?? '';
   if (
@@ -1091,7 +1140,11 @@ export function verifySetupGuides(
       'package.json: "check:pre-push" must delegate to "scripts/check-quality.ts --pre-push" so .githooks/pre-push shares the unified quality profile'
     );
   }
-  const prePushStepDetails = parsePrePushStepDetails(checkQualityRaw);
+  const prePushStepDetails = parsePrePushStepDetails(qualityStepsSource);
+  const coveredPrePushScripts = new Set<string>([
+    ...(prePushStepDetails.includesStaticSpread ? staticStepScripts : []),
+    ...prePushStepDetails.explicitScripts,
+  ]);
   if (!prePushStepDetails.defined || !checkQualityRaw.includes('\'--pre-push\'')) {
     errors.push(
       'scripts/check-quality.ts: Must export "prePushSteps" and support "--pre-push" CLI flag'
@@ -1102,10 +1155,6 @@ export function verifySetupGuides(
         'scripts/check-quality.ts: prePushSteps must invoke "check:standalone" with "--static-only" so pre-push runs without a prior .next build'
       );
     }
-    const coveredPrePushScripts = new Set<string>([
-      ...(prePushStepDetails.includesStaticSpread ? staticStepScripts : []),
-      ...prePushStepDetails.explicitScripts,
-    ]);
     for (const requiredPrePushScript of [
       ...staticStepScripts,
       'typecheck',
@@ -1254,6 +1303,7 @@ export function verifySetupGuides(
     'check:prisma',
     'check:standalone',
     'check:links',
+    'check:prose',
     'check:setup-guides',
     'check:runbooks',
   ]) {
@@ -1271,6 +1321,17 @@ export function verifySetupGuides(
   if (!hasManifestStandaloneRouting) {
     errors.push(
       'package.json: "lint-staged" must route staged "package.json" and "package-lock.json" edits to "check:standalone -- --static-only"'
+    );
+  }
+  const hasDevcontainerStandaloneRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('.devcontainer/**') &&
+      cmd.includes('check:standalone') &&
+      cmd.includes('--static-only')
+  );
+  if (!hasDevcontainerStandaloneRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route staged ".devcontainer/**" edits to "check:standalone -- --static-only"'
     );
   }
   const hasPrismaSchemaRouting = Object.entries(lintStagedConfig).some(
@@ -1295,6 +1356,20 @@ export function verifySetupGuides(
   if (!hasPortalLinksRouting) {
     errors.push(
       'package.json: "lint-staged" must route "{*.md,**/*.md,docs-portal/.vitepress/config.mts}" to "check:links"'
+    );
+  }
+  const hasProseRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('README.md') &&
+      pattern.includes('CONTRIBUTING.md') &&
+      pattern.includes('SECURITY.md') &&
+      pattern.includes('CODE_OF_CONDUCT.md') &&
+      pattern.includes('docs/assets/*.svg') &&
+      cmd.includes('check:prose')
+  );
+  if (!hasProseRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}" to "check:prose"'
     );
   }
   const hasToolchainGuidesRouting = Object.entries(lintStagedConfig).some(
@@ -1324,6 +1399,8 @@ export function verifySetupGuides(
     if (
       !docText.includes(UNIFIED_ESLINT_LINT_STAGED_KEY) ||
       !docText.includes('docs-portal/.vitepress/config.mts') ||
+      !docText.includes('check:prose') ||
+      !docText.includes('.devcontainer/**') ||
       !docText.includes('check:setup-guides') ||
       !docText.includes('check:runbooks')
     ) {
@@ -1363,7 +1440,22 @@ export function verifySetupGuides(
     }
   }
 
-  const prePushScripts = parseHookScripts(prePushRaw);
+  const prePushImportsSharedSteps =
+    /import\s*\{[^}]*\bprePushSteps\b[^}]*\}\s*from\s*['"]\.\.\/scripts\/quality\/quality-steps\.mjs['"]/.test(
+      prePushRaw
+    );
+  if (!prePushImportsSharedSteps) {
+    errors.push(
+      '.githooks/pre-push: Must import "prePushSteps" from "../scripts/quality/quality-steps.mjs" to share the unified quality profile'
+    );
+  }
+  const inlinePrePushScripts = parseHookScripts(prePushRaw);
+  const prePushScripts = Array.from(
+    new Set([
+      ...(prePushImportsSharedSteps ? Array.from(coveredPrePushScripts) : []),
+      ...inlinePrePushScripts,
+    ])
+  );
   for (const heavyCommitScript of [
     'check:standalone',
     'docs:build',
@@ -1473,7 +1565,10 @@ export function verifySetupGuides(
       '.githooks/pre-push: Must prepare Prisma Client via "ensurePrismaClientReady" before starting parallel worker pool'
     );
   }
-  if (!/script:\s*['"]check:prisma['"][^}]*--skip-generate/.test(prePushRaw)) {
+  const prePushPropagatesSkipGenerate = prePushImportsSharedSteps
+    ? prePushRaw.includes('--skip-generate')
+    : /script:\s*['"]check:prisma['"][^}]*--skip-generate/.test(prePushRaw);
+  if (!prePushPropagatesSkipGenerate) {
     errors.push(
       '.githooks/pre-push: Must pass "--skip-generate" to "check:prisma" after pre-pool Prisma Client preparation'
     );
@@ -1485,7 +1580,7 @@ export function verifySetupGuides(
   }
   if (
     !/check:prisma[\s\S]{0,160}--skip-generate|check-prisma-schema\.ts\s+--skip-generate/.test(
-      checkQualityRaw
+      qualityStepsSource
     )
   ) {
     errors.push(
@@ -1493,7 +1588,10 @@ export function verifySetupGuides(
     );
   }
 
-  if (!/script:\s*['"]check:standalone['"][^}]*--static-only/.test(prePushRaw)) {
+  const prePushPropagatesStaticOnly = prePushImportsSharedSteps
+    ? prePushRaw.includes('--static-only') && prePushStepDetails.standaloneUsesStaticOnly
+    : /script:\s*['"]check:standalone['"][^}]*--static-only/.test(prePushRaw);
+  if (!prePushPropagatesStaticOnly) {
     errors.push(
       '.githooks/pre-push: Must invoke "check:standalone" with "--static-only" so pre-push runs without a prior .next build'
     );
@@ -1568,7 +1666,10 @@ export function verifySetupGuides(
     );
   }
 
-  const qualityCommands = parseQualityStepCommands(checkQualityRaw);
+  const staticStepsBlock =
+    qualityStepsSource.match(/export\s+const\s+staticSteps\s*(?::[^=]*)?=\s*\[([\s\S]*?)\];/)?.[0] ??
+    '';
+  const qualityCommands = parseQualityStepCommands(`${staticStepsBlock}\n${checkQualityRaw}`);
   const setupGuidesQualityIdx = qualityCommands.findIndex((cmd) =>
     cmd.includes('check:setup-guides') || cmd.includes('verify-setup-guides.ts')
   );

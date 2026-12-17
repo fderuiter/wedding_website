@@ -171,7 +171,7 @@ if (args[0] === 'run' && args[1]) {
   if (process.env.FAIL_CHECK_SCRIPT === scriptName) {
     process.exit(1);
   }
-  if (scriptName === 'type-check' && fs.existsSync(path.join(cwd, 'partial.ts'))) {
+  if ((scriptName === 'type-check' || scriptName === 'typecheck') && fs.existsSync(path.join(cwd, 'partial.ts'))) {
     const content = fs.readFileSync(path.join(cwd, 'partial.ts'), 'utf8');
     if (content.includes('TS_ERROR_TOKEN')) {
       console.error('TypeScript error in partial.ts');
@@ -533,9 +533,11 @@ for (const file of process.argv.slice(2)) {
         'prisma/migrations/**/*.sql': 'npm run lint:migrations',
         '{prisma/schema.prisma,src/lib/readinessManifest.ts}':
           'npm run check:prisma -- --skip-generate',
-        '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}':
+        '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json}':
           'npm run check:standalone -- --static-only',
         '{*.md,**/*.md,docs-portal/.vitepress/config.mts}': 'npm run check:links',
+        '{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}':
+          'npm run check:prose',
         '{.nvmrc,.node-version,.npmrc}': 'npm run check:setup-guides',
         'next.config.ts': 'npm run check:runbooks',
       });
@@ -561,6 +563,7 @@ for (const file of process.argv.slice(2)) {
           'check:prisma': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-prisma-schema.ts')}`,
           'check:standalone': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-docker-build.ts')}`,
           'check:links': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-doc-links.ts')}`,
+          'check:prose': 'python3 scripts/check-doc-prose.py',
           'check:setup-guides': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-setup-guides.ts')}`,
           'check:runbooks': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-deployment-runbooks.ts')}`,
         },
@@ -733,6 +736,13 @@ for (const file of process.argv.slice(2)) {
       fs.writeFileSync(path.join(tempDir, 'docs', 'guide.md'), '# Guide\n\nBaseline docs.\n');
       fs.writeFileSync(path.join(tempDir, 'docs', 'orphan.md'), '# Orphan\n\nStandalone note.\n');
       fs.writeFileSync(path.join(tempDir, 'README.md'), '# Project\n\nSee [Guide](docs/guide.md).\n');
+      fs.writeFileSync(path.join(tempDir, 'CONTRIBUTING.md'), '# Contributing\n\nClean contributor guide.\n');
+      fs.writeFileSync(path.join(tempDir, 'SECURITY.md'), '# Security\n\nClean security policy.\n');
+      fs.writeFileSync(path.join(tempDir, 'CODE_OF_CONDUCT.md'), '# Code of Conduct\n\nClean community rules.\n');
+      fs.copyFileSync(
+        path.join(REPO_ROOT, 'scripts', 'check-doc-prose.py'),
+        path.join(tempDir, 'scripts', 'check-doc-prose.py')
+      );
 
       fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(tempDir, 'node_modules'));
       fs.copyFileSync(path.join(REPO_ROOT, 'eslint.config.mjs'), path.join(tempDir, 'eslint.config.mjs'));
@@ -1008,6 +1018,31 @@ for (const file of process.argv.slice(2)) {
         cwd: tempDir,
         stdio: 'ignore',
       });
+
+      // 7b. Staged invalid .devcontainer/devcontainer.json must fail check:standalone -- --static-only
+      fs.mkdirSync(path.join(tempDir, '.devcontainer'), { recursive: true });
+      fs.writeFileSync(path.join(tempDir, '.devcontainer', 'devcontainer.json'), '{ invalid json\n');
+      execSync('git add .devcontainer/devcontainer.json', { cwd: tempDir, stdio: 'ignore' });
+      const devcontainerFail = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+      expect(devcontainerFail.status).not.toBe(0);
+      expect(`${devcontainerFail.stdout}\n${devcontainerFail.stderr}`).toContain(
+        'Pre-commit check failed: ESLint / lint-staged validation failed.'
+      );
+      execSync('git rm -f .devcontainer/devcontainer.json', { cwd: tempDir, stdio: 'ignore' });
+
+      // 7c. Staged em dash in README.md must fail check:prose
+      fs.writeFileSync(
+        path.join(tempDir, 'README.md'),
+        '# Project\n\nThis line has an em dash \u2014 which fails prose checks.\n'
+      );
+      execSync('git add README.md', { cwd: tempDir, stdio: 'ignore' });
+      const proseFail = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+      expect(proseFail.status).not.toBe(0);
+      expect(`${proseFail.stdout}\n${proseFail.stderr}`).toContain(
+        'Pre-commit check failed: ESLint / lint-staged validation failed.'
+      );
+      fs.writeFileSync(path.join(tempDir, 'README.md'), '# Project\n\nSee [Guide](docs/guide.md).\n');
+      execSync('git add README.md', { cwd: tempDir, stdio: 'ignore' });
 
       // 8. MERGE_HEAD merge commits reject unconflicted broken workflows, Dockerfiles, and Markdown links
       const baseBranch = 'main';
@@ -1479,21 +1514,30 @@ for (const file of process.argv.slice(2)) {
   });
 
   describe('.githooks/pre-push', () => {
-    it('registers type-check, lint, lint:unused, check:audit, and all 13 check:static scripts without destructive git commands', () => {
+    it('derives checks from shared quality-steps.mjs with 100% staticSteps parity and zero destructive git commands', async () => {
       const hookContent = fs.readFileSync(PRE_PUSH_PATH, 'utf-8');
-      expect(hookContent).toContain("{ name: 'ESLint code linting', script: 'lint' }");
-      expect(hookContent).toContain("{ name: 'Security dependency audit', script: 'check:audit' }");
-      expect(hookContent).toContain("script: 'check:standalone'");
+      const { staticSteps, prePushSteps } = await import('../../scripts/quality/quality-steps.mjs');
+
+      expect(hookContent).toContain('../scripts/quality/quality-steps.mjs');
+      expect(hookContent).toContain('prePushSteps');
       expect(hookContent).toContain("'--static-only'");
-      expect(hookContent).toContain("{ name: 'Release version parity check', script: 'check:version-parity' }");
-      expect(hookContent).toContain("{ name: 'Documentation synchronization check', script: 'check:doc-sync' }");
+      expect(hookContent).toContain("'--skip-generate'");
       expect(hookContent).toContain('worktree');
       expect(hookContent).not.toMatch(/\bgit\s+stash\b|['"]stash['"]/);
       expect(hookContent).not.toMatch(/\bgit\s+reset\b|['"]reset['"]/);
       expect(hookContent).not.toMatch(/\bgit\s+checkout\b|['"]checkout['"]/);
+
+      expect(staticSteps).toHaveLength(14);
+      for (const step of staticSteps) {
+        expect(typeof step.script).toBe('string');
+        expect(step.script.length).toBeGreaterThan(0);
+        expect(prePushSteps.some((candidate) => candidate.script === step.script)).toBe(true);
+      }
+      expect(staticSteps.some((step) => step.script === 'check:prose')).toBe(true);
+      expect(prePushSteps.some((step) => step.script === 'check:audit')).toBe(true);
     });
 
-    it('passes in place when HEAD and tracked files match the pushed commit, executing all sixteen standard checks in parallel', () => {
+    it('passes in place when HEAD and tracked files match the pushed commit, executing all seventeen standard checks in parallel', () => {
       fs.writeFileSync(path.join(tempDir, 'notes.txt'), 'non-manifest commit\n');
       execSync('git add notes.txt && git commit -m "Update notes without touching manifests"', {
         cwd: tempDir,
@@ -1502,13 +1546,13 @@ for (const file of process.argv.slice(2)) {
 
       const result = runHook(PRE_PUSH_PATH);
       expect(result.status).toBe(0);
-      expect(result.stdout).toContain('Running Documentation synchronization check...');
+      expect(result.stdout).toContain('Running Verify Documentation Synchronization...');
       expect(result.stdout).toContain('All pre-push checks passed.');
       expect(result.stdout).not.toContain('ephemeral Git worktree');
 
       const executed = fs.readFileSync(logFile, 'utf-8').trim().split('\n');
       const expectedChecks = [
-        'npm:type-check',
+        'npm:typecheck',
         'npm:lint',
         'npm:lint:unused',
         'npm:check:env-docs',
@@ -1519,6 +1563,7 @@ for (const file of process.argv.slice(2)) {
         'npm:check:issue-templates',
         'npm:check:standalone',
         'npm:check:links',
+        'npm:check:prose',
         'npm:check:spec-contracts',
         'npm:check:prisma',
         'npm:lint:migrations',
@@ -1654,7 +1699,7 @@ for (const file of process.argv.slice(2)) {
       const combined = `${result.stdout}\n${result.stderr}`;
       expect(result.status).not.toBe(0);
       expect(combined).toContain('ephemeral Git worktree');
-      expect(combined).toContain('Pre-push check failed: ESLint code linting failed.');
+      expect(combined).toContain('Pre-push check failed: ESLint Code Linting failed.');
 
       const probe = JSON.parse(fs.readFileSync(worktreeProbeFile, 'utf-8')) as { cwd: string };
       expect(fs.existsSync(probe.cwd)).toBe(false);
@@ -1780,7 +1825,7 @@ for (const file of process.argv.slice(2)) {
       expect(combinedOutput).toContain('Documentation Drift Detected!');
       expect(combinedOutput).toContain('ACTIONABLE REMEDIATION:');
       expect(combinedOutput).toContain(
-        'Pre-push check failed: Documentation synchronization check failed.'
+        'Pre-push check failed: Verify Documentation Synchronization failed.'
       );
 
       // Read-only --check leaves committed documentation files completely untouched on disk
@@ -1810,7 +1855,7 @@ for (const file of process.argv.slice(2)) {
       const startTime = Date.now();
       const result = runHook(PRE_PUSH_PATH, {
         PRE_PUSH_CONCURRENCY: '2',
-        SLOW_CHECK_SCRIPT: 'type-check',
+        SLOW_CHECK_SCRIPT: 'typecheck',
         SLOW_CHECK_DELAY_MS: '5000',
         FAIL_CHECK_SCRIPT: 'lint',
       });
@@ -1818,7 +1863,7 @@ for (const file of process.argv.slice(2)) {
 
       expect(result.status).not.toBe(0);
       expect(`${result.stdout}\n${result.stderr}`).toContain(
-        'Pre-push check failed: ESLint code linting failed.'
+        'Pre-push check failed: ESLint Code Linting failed.'
       );
       expect(elapsedMs).toBeLessThan(4000);
 
@@ -1867,7 +1912,7 @@ for (const file of process.argv.slice(2)) {
           env: {
             ...process.env,
             PRE_PUSH_CONCURRENCY: '2',
-            SLOW_CHECK_SCRIPTS: 'type-check,lint',
+            SLOW_CHECK_SCRIPTS: 'typecheck,lint',
             SLOW_CHECK_DELAY_MS: '15000',
             WORKER_MARKER_FILE: markerPath,
             PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ''}`,

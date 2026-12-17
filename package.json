@@ -90,6 +90,7 @@
     "check:issue-templates": "npx tsx scripts/check-issue-templates.ts",
     "check:identifiers": "npx tsx scripts/check-personal-identifiers.ts",
     "check:links": "npx tsx scripts/check-doc-links.ts",
+    "check:prose": "python3 scripts/check-doc-prose.py",
     "check:prisma": "tsx scripts/check-prisma-schema.ts",
     "check:standalone": "npx tsx scripts/check-docker-build.ts",
     "check:env-docs": "npx tsx scripts/verify-env-docs.ts",
@@ -290,8 +291,9 @@
     "{.github/ISSUE_TEMPLATE/**/*.{yml,yaml,md},.github/labels.json}": "npm run check:issue-templates",
     "prisma/migrations/**/*.sql": "npm run lint:migrations",
     "{prisma/schema.prisma,src/lib/readinessManifest.ts}": "npm run check:prisma -- --skip-generate",
-    "{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}": "npm run check:standalone -- --static-only",
+    "{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json}": "npm run check:standalone -- --static-only",
     "{*.md,**/*.md,docs-portal/.vitepress/config.mts}": "npm run check:links",
+    "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}": "npm run check:prose",
     "{.nvmrc,.node-version,.npmrc}": "npm run check:setup-guides",
     "next.config.ts": "npm run check:runbooks"
   }
