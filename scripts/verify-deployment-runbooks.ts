@@ -2788,6 +2788,98 @@ export function verifyDeploymentRunbooks(
         );
       }
     }
+
+    const normalizeDependabotDirectory = (rawDir: string): string => {
+      const normalizedSlashes = rawDir.trim().replace(/\\/g, '/').replace(/\/+/g, '/');
+      if (!normalizedSlashes || normalizedSlashes === '.' || normalizedSlashes === '/') {
+        return '/';
+      }
+      const withoutLeadingDot = normalizedSlashes.startsWith('./')
+        ? normalizedSlashes.slice(1)
+        : normalizedSlashes;
+      const withLeadingSlash = withoutLeadingDot.startsWith('/')
+        ? withoutLeadingDot
+        : `/${withoutLeadingDot}`;
+      const withoutTrailingSlash = withLeadingSlash.replace(/\/+$/, '');
+      return withoutTrailingSlash || '/';
+    };
+
+    const ignoredContainerScanDirs = new Set([
+      'node_modules',
+      '.git',
+      '.next',
+      '.next-export',
+      'out',
+      'storybook-static',
+      'coverage',
+      'playwright-report',
+      'test-results',
+    ]);
+    const dockerfileDirs = new Set<string>();
+    const composeDirs = new Set<string>();
+    const scanContainerManifestDirs = (currentDir: string): void => {
+      for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          if (!ignoredContainerScanDirs.has(entry.name)) {
+            scanContainerManifestDirs(path.join(currentDir, entry.name));
+          }
+          continue;
+        }
+        if (!entry.isFile()) {
+          continue;
+        }
+        if (entry.name === 'Dockerfile') {
+          dockerfileDirs.add(normalizeDependabotDirectory(path.relative(repoRoot, currentDir)));
+        } else if (/^docker-compose.*\.ya?ml$/.test(entry.name)) {
+          composeDirs.add(normalizeDependabotDirectory(path.relative(repoRoot, currentDir)));
+        }
+      }
+    };
+    scanContainerManifestDirs(repoRoot);
+
+    const getDependabotCoveredDirectories = (ecosystem: string): Set<string> => {
+      const covered = new Set<string>();
+      for (const updateEntry of dependabotUpdatesNode.items) {
+        if (!isMap(updateEntry)) {
+          continue;
+        }
+        const ecoNode: unknown = updateEntry.get('package-ecosystem', true);
+        if (!isScalar(ecoNode) || String(ecoNode.value).trim() !== ecosystem) {
+          continue;
+        }
+        const dirNode: unknown = updateEntry.get('directory', true);
+        if (isScalar(dirNode) && typeof dirNode.value === 'string' && dirNode.value.trim()) {
+          covered.add(normalizeDependabotDirectory(dirNode.value));
+        }
+        const dirsNode: unknown = updateEntry.get('directories', true);
+        if (isSeq(dirsNode)) {
+          for (const item of dirsNode.items) {
+            if (isScalar(item) && typeof item.value === 'string' && item.value.trim()) {
+              covered.add(normalizeDependabotDirectory(item.value));
+            }
+          }
+        }
+      }
+      return covered;
+    };
+
+    const dockerCoveredDirs = getDependabotCoveredDirectories('docker');
+    for (const dir of [...dockerfileDirs].sort()) {
+      if (!dockerCoveredDirs.has(dir)) {
+        errors.push(
+          `.github/dependabot.yml: Missing \`docker\` ecosystem directory coverage for \`${dir}\``
+        );
+      }
+    }
+
+    const composeCoveredDirs = getDependabotCoveredDirectories('docker-compose');
+    for (const dir of [...composeDirs].sort()) {
+      if (!composeCoveredDirs.has(dir)) {
+        errors.push(
+          `.github/dependabot.yml: Missing \`docker-compose\` ecosystem directory coverage for \`${dir}\``
+        );
+      }
+    }
   }
 
   const hasPrismaSecurityGroup = (): boolean => {

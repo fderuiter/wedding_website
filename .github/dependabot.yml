@@ -16,7 +16,9 @@ updates:
           - "patch"
 
   - package-ecosystem: "docker"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.devcontainer"
     schedule:
       interval: "weekly"
     cooldown:
@@ -34,7 +36,9 @@ updates:
         update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "docker-compose"
-    directory: "/"
+    directories:
+      - "/"
+      - "/.devcontainer"
     schedule:
       interval: "weekly"
     cooldown:

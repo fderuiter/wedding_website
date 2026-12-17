@@ -16,6 +16,8 @@ function copyRepoFixture(srcRoot: string, destRoot: string): void {
     'docker-compose.yml',
     'docker-compose.ci.yml',
     'docker-compose.rollout.yml',
+    '.devcontainer/Dockerfile',
+    '.devcontainer/docker-compose.yml',
     'next.config.ts',
     'render.yaml',
     'railway.toml',
@@ -765,12 +767,12 @@ describe('verify-deployment-runbooks', () => {
         '  - package-ecosystem: "github-actions"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    open-pull-requests-limit: 10'
       )
       .replace(
-        '  - package-ecosystem: "docker"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 2',
-        '  - package-ecosystem: "docker"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 6\n    open-pull-requests-limit: 3'
+        '  - package-ecosystem: "docker"\n    directories:\n      - "/"\n      - "/.devcontainer"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 2',
+        '  - package-ecosystem: "docker"\n    directories:\n      - "/"\n      - "/.devcontainer"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 6\n    open-pull-requests-limit: 3'
       )
       .replace(
-        '  - package-ecosystem: "docker-compose"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 2',
-        '  - package-ecosystem: "docker-compose"\n    directory: "/"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 0'
+        '  - package-ecosystem: "docker-compose"\n    directories:\n      - "/"\n      - "/.devcontainer"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 2',
+        '  - package-ecosystem: "docker-compose"\n    directories:\n      - "/"\n      - "/.devcontainer"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 0'
       )
       .replace(
         '  - package-ecosystem: "npm"\n    directories:\n      - "/"\n      - "/docker/prisma-cli"\n    schedule:\n      interval: "weekly"\n    cooldown:\n      default-days: 7\n    open-pull-requests-limit: 5',
@@ -806,6 +808,58 @@ describe('verify-deployment-runbooks', () => {
         ),
       ])
     );
+  });
+
+  it('rejects Dependabot docker and docker-compose configs missing /.devcontainer or uncovered subdirectory manifests', () => {
+    const dependabotPath = path.join(tempDir, '.github/dependabot.yml');
+    const originalDependabot = fs.readFileSync(dependabotPath, 'utf8');
+
+    const mutatedDependabot = originalDependabot.replace(
+      /    directories:\n      - "\/"\n      - "\/.devcontainer"/g,
+      '    directory: "/"'
+    );
+    expect(mutatedDependabot).not.toBe(originalDependabot);
+    fs.writeFileSync(dependabotPath, mutatedDependabot, 'utf8');
+
+    const omittedDevcontainerErrors = verifyDeploymentRunbooks(tempDir);
+    expect(omittedDevcontainerErrors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          '.github/dependabot.yml: Missing `docker` ecosystem directory coverage for `/.devcontainer`'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: Missing `docker-compose` ecosystem directory coverage for `/.devcontainer`'
+        ),
+      ])
+    );
+
+    // Restore valid dependabot.yml and add uncovered subdirectory manifests plus ignored build outputs
+    fs.writeFileSync(dependabotPath, originalDependabot, 'utf8');
+    const uncoveredDir = path.join(tempDir, 'services/worker');
+    fs.mkdirSync(uncoveredDir, { recursive: true });
+    fs.writeFileSync(path.join(uncoveredDir, 'Dockerfile'), 'FROM scratch\n', 'utf8');
+    fs.writeFileSync(path.join(uncoveredDir, 'docker-compose.override.yml'), 'services: {}\n', 'utf8');
+
+    const ignoredNextDir = path.join(tempDir, '.next/standalone');
+    fs.mkdirSync(ignoredNextDir, { recursive: true });
+    fs.writeFileSync(path.join(ignoredNextDir, 'Dockerfile'), 'FROM scratch\n', 'utf8');
+    const ignoredNodeModulesDir = path.join(tempDir, 'node_modules/fake-pkg');
+    fs.mkdirSync(ignoredNodeModulesDir, { recursive: true });
+    fs.writeFileSync(path.join(ignoredNodeModulesDir, 'docker-compose.yml'), 'services: {}\n', 'utf8');
+
+    const uncoveredSubdirErrors = verifyDeploymentRunbooks(tempDir);
+    expect(uncoveredSubdirErrors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          '.github/dependabot.yml: Missing `docker` ecosystem directory coverage for `/services/worker`'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: Missing `docker-compose` ecosystem directory coverage for `/services/worker`'
+        ),
+      ])
+    );
+    expect(uncoveredSubdirErrors.some((err) => err.includes('/.next/standalone'))).toBe(false);
+    expect(uncoveredSubdirErrors.some((err) => err.includes('/node_modules/fake-pkg'))).toBe(false);
   });
 
   it('rejects gcloud run deploy commands missing TRUST_PROXY=2 and Compose manifests missing TRUST_PROXY: ${TRUST_PROXY:-1}', () => {
