@@ -10,6 +10,11 @@ import {
   UntrustedTriggerInfo,
 } from './action-pins/condition-parser';
 import {
+  collectScalarStrings,
+  evaluateForbiddenGcpAuth,
+  evaluateStepPolicies,
+} from './action-pins/step-policy-evaluator';
+import {
   findMapPair,
   getConditionString,
   getNodeLineNumber,
@@ -27,7 +32,7 @@ const REMEDIATION_STEPS = [
   'All workflow files in .github/workflows/ must be valid YAML 1.2 with zero\n   parser errors or unresolved tag warnings (quote conditionals starting with "!").',
   'All third-party GitHub Actions and reusable workflows must be pinned to full\n   40-character commit SHAs reachable from an upstream tag or branch.',
   'Every third-party uses: directive must include an inline "# v..." version comment:\n   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
-  'Local workflow and composite action references (starting with ./) do not require commit SHAs, and composite actions in .github/actions/*/action.yml must also pin third-party actions to 40-character commit SHAs.',
+  'Local workflow and composite action references (starting with ./) do not require commit SHAs, and composite actions in .github/actions/**/action.yml must also pin third-party actions to 40-character commit SHAs.',
   'Concurrency blocks must never declare the unsupported "queue" key (GitHub Actions only supports "group" and "cancel-in-progress").',
   'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false }.',
   'deploy.yml must define a top-level non-canceling concurrency block (group + cancel-in-progress: false) to serialize overlapping release runs.',
@@ -42,69 +47,6 @@ const REMEDIATION_STEPS = [
 
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function collectScalarStrings(node: unknown, out: string[] = []): string[] {
-  if (isScalar(node)) {
-    const str = getScalarString(node);
-    if (str !== null) {
-      out.push(str);
-    }
-    return out;
-  }
-  if (isSeq(node)) {
-    for (const item of node.items) {
-      collectScalarStrings(item, out);
-    }
-    return out;
-  }
-  if (isMap(node)) {
-    for (const pair of node.items) {
-      if (isPair(pair)) {
-        collectScalarStrings(pair.key, out);
-        collectScalarStrings(pair.value, out);
-      }
-    }
-  }
-  return out;
-}
-
-function getScopedDockerConfigBinding(envNode: unknown): string | null {
-  if (!isMap(envNode) || !envNode.has('DOCKER_CONFIG')) {
-    return null;
-  }
-  const val = getScalarString(envNode.get('DOCKER_CONFIG', true))?.trim() ?? '';
-  if (!val || /^~\/\.docker\b|^\$HOME\/\.docker\b|^\$\{HOME\}\/\.docker\b/.test(val)) {
-    return null;
-  }
-  return val;
-}
-
-function subsequentStepCleansDockerConfig(
-  stepsItems: unknown[],
-  fromIdx: number
-): boolean {
-  for (let idx = fromIdx + 1; idx < stepsItems.length; idx += 1) {
-    const candidate = stepsItems[idx];
-    if (!isMap(candidate)) {
-      continue;
-    }
-    const candidateIf = getConditionString(candidate.get('if', true)) ?? '';
-    const candidateRun = getScalarString(candidate.get('run', true)) ?? '';
-    if (
-      /\balways\s*\(\s*\)/.test(candidateIf) &&
-      /\brm\s+-rf\b/.test(candidateRun) &&
-      (/DOCKER_CONFIG/.test(candidateRun) ||
-        Boolean(getScopedDockerConfigBinding(candidate.get('env', true))) ||
-        (isMap(candidate.get('env', true)) &&
-          collectScalarStrings(candidate.get('env', true)).some((s) =>
-            /docker-config|DOCKER_CONFIG/i.test(s)
-          )))
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function hasGithubPagesConcurrency(concurrencyNode: unknown): boolean {
@@ -226,47 +168,12 @@ function evaluateAstPolicies(
   }
 
   // Rule: Ban static Google Cloud service account keys (GCP_SA_KEY / credentials_json) across all workflows
-  const forbiddenGcpKeyPattern = /\b(GCP_SA_KEY|credentials_json)\b/;
-  const checkForbiddenGcpAuth = (node: unknown): void => {
-    if (isMap(node)) {
-      for (const pair of node.items) {
-        if (!isPair(pair)) {
-          continue;
-        }
-        const keyStr = getScalarString(pair.key)?.trim() ?? '';
-        if (keyStr === 'GCP_SA_KEY' || keyStr === 'credentials_json') {
-          addAstViolation(
-            pair.key,
-            keyStr,
-            `Static Google Cloud key "${keyStr}" is prohibited in workflows; authenticate via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) instead.`
-          );
-          continue;
-        }
-        checkForbiddenGcpAuth(pair.value);
-      }
-      return;
-    }
-    if (isSeq(node)) {
-      for (const item of node.items) {
-        checkForbiddenGcpAuth(item);
-      }
-      return;
-    }
-    if (isScalar(node)) {
-      const str = getScalarString(node);
-      if (str !== null) {
-        const match = str.match(forbiddenGcpKeyPattern);
-        if (match) {
-          addAstViolation(
-            node,
-            match[1],
-            `Static Google Cloud key reference "${match[1]}" is prohibited in workflows; authenticate via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) instead.`
-          );
-        }
-      }
-    }
-  };
-  checkForbiddenGcpAuth(doc.contents);
+  evaluateForbiddenGcpAuth(doc.contents, {
+    lineCounter,
+    lines,
+    relPath,
+    violations,
+  });
 
   // Rule: workflow_call.secrets must not declare unused secrets
   const jobsNode: unknown = doc.contents.get('jobs', true);
@@ -483,20 +390,30 @@ function evaluateAstPolicies(
         }
       }
 
-      const stepUsesPair = findMapPair(stepNode, 'uses');
-      const usesNode: unknown = stepUsesPair?.value;
-      const usesRaw = stepUsesPair
-        ? validateUsesPair(
-          stepUsesPair,
-          `jobs.${jobId}.steps[${stepIdx}].uses`,
-          lineCounter,
-          lines,
-          relPath,
-          violations,
-          pinnedOccurrences,
-          baseDir
-        )
-        : '';
+      const {
+        usesRaw,
+        usesNode,
+        withNode,
+        runNode,
+        runScript,
+        stepEnvNode,
+      } = evaluateStepPolicies({
+        stepNode,
+        stepsItems: stepsNode.items,
+        stepIdx,
+        scopeKind: 'workflow',
+        scopePrefix: `jobs.${jobId}`,
+        stepPrefix: `jobs.${jobId}.steps[${stepIdx}]`,
+        subjectLabel: `Job "${jobId}"`,
+        fileLabel: fileName,
+        lineCounter,
+        lines,
+        relPath,
+        violations,
+        pinnedOccurrences,
+        parentEnvNode: jobEnvNode,
+        baseDir,
+      });
 
       const stepIfNode: unknown = stepNode.get('if', true);
       const stepIf = getConditionString(stepIfNode);
@@ -518,28 +435,6 @@ function evaluateAstPolicies(
               viaWorkflowCall: info.viaWorkflowCall,
             })
         );
-      const withNode: unknown = stepNode.get('with', true);
-      const runNode: unknown = stepNode.get('run', true);
-      const runScript = getScalarString(runNode);
-
-      // Rule 1: Every actions/checkout step must set with.persist-credentials: false
-      if (
-        usesRaw === 'actions/checkout' ||
-        usesRaw.startsWith('actions/checkout@')
-      ) {
-        const persistCredsNode: unknown = isMap(withNode)
-          ? withNode.get('persist-credentials', true)
-          : undefined;
-        const hasPersistFalse =
-          isScalar(persistCredsNode) && persistCredsNode.value === false;
-        if (!hasPersistFalse) {
-          addAstViolation(
-            usesNode ?? stepNode,
-            usesRaw,
-            'actions/checkout must set "with.persist-credentials: false" to avoid persisting GITHUB_TOKEN in .git/config.'
-          );
-        }
-      }
 
       // Rule 2a: crazy-max/ghaction-github-runtime must be guarded against untrusted triggers
       if (
@@ -599,32 +494,6 @@ function evaluateAstPolicies(
         );
       }
 
-      // Rule 2c: steps[].run and actions/github-script with.script must never interpolate ${{ ... }} expressions directly
-      if (runScript && /\$\{\{/.test(runScript)) {
-        addAstViolation(
-          runNode ?? stepNode,
-          `jobs.${jobId}.steps[${stepIdx}].run`,
-          `Job "${jobId}" interpolates "\${{ ... }}" directly inside a step "run" script; bind GitHub Actions expressions via "env:" instead.`
-        );
-      }
-
-      const usesLower = usesRaw.toLowerCase();
-      if (
-        (usesLower === 'actions/github-script' ||
-          usesLower.startsWith('actions/github-script@')) &&
-        isMap(withNode)
-      ) {
-        const githubScriptNode: unknown = withNode.get('script', true);
-        const githubScript = getScalarString(githubScriptNode);
-        if (githubScript && /\$\{\{/.test(githubScript)) {
-          addAstViolation(
-            githubScriptNode ?? withNode ?? stepNode,
-            `jobs.${jobId}.steps[${stepIdx}].with.script`,
-            `Job "${jobId}" interpolates "\${{ ... }}" directly inside an actions/github-script "with.script" block; bind GitHub Actions expressions via "env:" and read them from "process.env" instead.`
-          );
-        }
-      }
-
       // Rule 3: Every actions/deploy-pages step must execute inside github-pages concurrency
       if (
         usesRaw === 'actions/deploy-pages' ||
@@ -639,44 +508,7 @@ function evaluateAstPolicies(
         }
       }
 
-      // Rule 4: Release cache isolation, safe tar extraction, scoped DOCKER_CONFIG registry logins, and non-redirecting webhook curl checks
-      const stepEnvNode: unknown = stepNode.get('env', true);
-      const effectiveStepDockerConfig =
-        getScopedDockerConfigBinding(stepEnvNode) ??
-        getScopedDockerConfigBinding(jobEnvNode);
-
-      if (
-        usesRaw === 'docker/login-action' ||
-        usesRaw.startsWith('docker/login-action@')
-      ) {
-        if (
-          !effectiveStepDockerConfig ||
-          !subsequentStepCleansDockerConfig(stepsNode.items, stepIdx)
-        ) {
-          addAstViolation(
-            usesNode ?? stepNode,
-            usesRaw,
-            `Job "${jobId}" uses docker/login-action without binding a temporary "DOCKER_CONFIG" directory and deleting it in a subsequent "if: always()" cleanup step.`
-          );
-        }
-      }
-
-      if (runScript && /\bdocker\s+login\b/.test(runScript)) {
-        const inlineScopedAndCleaned =
-          /\bmktemp\s+-d\b/.test(runScript) &&
-          /\bDOCKER_CONFIG=/.test(runScript) &&
-          /\btrap\b[^\n]*\brm\s+-rf\b/.test(runScript);
-        const envScopedAndCleaned =
-          Boolean(effectiveStepDockerConfig) &&
-          subsequentStepCleansDockerConfig(stepsNode.items, stepIdx);
-        if (!inlineScopedAndCleaned && !envScopedAndCleaned) {
-          addAstViolation(
-            runNode ?? stepNode,
-            `jobs.${jobId}.steps[${stepIdx}].docker-login`,
-            `Job "${jobId}" runs "docker login" without scoping credentials to a temporary "DOCKER_CONFIG" directory and deleting it on step exit.`
-          );
-        }
-      }
+      // Rule 4: Workflow-only release cache isolation in publish-artifact.yml
       if (fileName === 'publish-artifact.yml') {
         if (
           usesRaw === 'actions/cache' ||
@@ -740,72 +572,6 @@ function evaluateAstPolicies(
               `jobs.${jobId}.steps[${stepIdx}].env.GHA_CACHE_SCOPE`,
               'GHA_CACHE_SCOPE in publish-artifact.yml must use a "release-" namespaced cache scope.'
             );
-          }
-        }
-      }
-
-      if (
-        runScript &&
-        /\btar\b[^\n]*(?:\s-[a-zA-Z]*x[a-zA-Z]*\b|\s--extract\b)/.test(runScript)
-      ) {
-        if (
-          !runScript.includes('--no-same-owner') ||
-          !runScript.includes('--no-same-permissions')
-        ) {
-          addAstViolation(
-            runNode ?? stepNode,
-            `jobs.${jobId}.tar`,
-            `tar archive extraction in ${fileName} must pass "--no-same-owner --no-same-permissions".`
-          );
-        } else if (
-          (runScript.includes('mounts.tar') ||
-            runScript.includes('/ctx/deps.tar') ||
-            runScript.includes('/ctx/next.tar')) &&
-          !runScript.includes('validate_cache_archive')
-        ) {
-          addAstViolation(
-            runNode ?? stepNode,
-            `jobs.${jobId}.tar`,
-            `BuildKit cache archive extraction in ${fileName} must run "validate_cache_archive" before extracting tar archives.`
-          );
-        }
-      }
-
-      if (runScript && /\bcurl\b/.test(runScript)) {
-        const flattenedRun = runScript.replace(/\\\r?\n/g, ' ');
-        const stepEnvHasWebhook =
-          isMap(stepEnvNode) &&
-          stepEnvNode.items.some(
-            (pair) =>
-              isPair(pair) &&
-              isScalar(pair.key) &&
-              /webhook/i.test(String(pair.key.value))
-          );
-        const stepReferencesWebhook =
-          stepEnvHasWebhook ||
-          /DEPLOY_WEBHOOK_URL|WEBHOOK_URL|X-Hub-Signature|X-Deploy-Signature/i.test(
-            flattenedRun
-          );
-        for (const statement of flattenedRun.split(/\r?\n|;|&&|\|\|/)) {
-          if (!/\bcurl\b/.test(statement)) {
-            continue;
-          }
-          const hasLongLocation = /(?:^|\s)--location(?:-trusted)?(?:\s|$)/.test(
-            statement
-          );
-          const hasShortLocation = /(?:^|\s)-[a-zA-Z]*L[a-zA-Z]*(?:\s|$)/.test(
-            statement
-          );
-          const statementTargetsWebhook =
-            /WEBHOOK|X-Hub-Signature|X-Deploy-Signature/i.test(statement) ||
-            (stepReferencesWebhook && !/\bAPI_BASE\b|api\.github\.com/i.test(statement));
-          if (hasLongLocation || (hasShortLocation && statementTargetsWebhook)) {
-            addAstViolation(
-              runNode ?? stepNode,
-              `jobs.${jobId}.steps[${stepIdx}].curl`,
-              `Job "${jobId}" invokes curl with "--location" / "-L" redirect following; signed webhook requests must fail on redirects without following them.`
-            );
-            break;
           }
         }
       }
@@ -977,6 +743,13 @@ function evaluateCompositeActionRecord(
     return;
   }
 
+  evaluateForbiddenGcpAuth(record.doc.contents, {
+    lineCounter: record.lineCounter,
+    lines: record.lines,
+    relPath: record.relPath,
+    violations,
+  });
+
   const runsNode: unknown = record.doc.contents.get('runs', true);
   if (!isMap(runsNode)) {
     return;
@@ -992,53 +765,22 @@ function evaluateCompositeActionRecord(
       continue;
     }
 
-    const stepUsesPair = findMapPair(stepNode, 'uses');
-    const usesRaw = stepUsesPair
-      ? validateUsesPair(
-        stepUsesPair,
-        `runs.steps[${stepIdx}].uses`,
-        record.lineCounter,
-        record.lines,
-        record.relPath,
-        violations,
-        pinnedOccurrences,
-        record.baseDir
-      )
-      : '';
-
-    const withNode: unknown = stepNode.get('with', true);
-    if (usesRaw === 'actions/checkout' || usesRaw.startsWith('actions/checkout@')) {
-      const persistCredsNode: unknown = isMap(withNode)
-        ? withNode.get('persist-credentials', true)
-        : undefined;
-      const hasPersistFalse =
-        isScalar(persistCredsNode) && persistCredsNode.value === false;
-      if (!hasPersistFalse) {
-        const lineNumber = getNodeLineNumber(stepUsesPair?.value ?? stepNode, record.lineCounter);
-        violations.push({
-          filePath: record.relPath,
-          lineNumber,
-          lineContent: (record.lines[lineNumber - 1] ?? '').trim(),
-          actionRef: usesRaw,
-          reason:
-            'actions/checkout must set "with.persist-credentials: false" to avoid persisting GITHUB_TOKEN in .git/config.',
-        });
-      }
-    }
-
-    const runNode: unknown = stepNode.get('run', true);
-    const runScript = getScalarString(runNode);
-    if (runScript && /\$\{\{/.test(runScript)) {
-      const lineNumber = getNodeLineNumber(runNode ?? stepNode, record.lineCounter);
-      violations.push({
-        filePath: record.relPath,
-        lineNumber,
-        lineContent: (record.lines[lineNumber - 1] ?? '').trim(),
-        actionRef: `runs.steps[${stepIdx}].run`,
-        reason:
-          'Composite action step interpolates "${{ ... }}" directly inside a "run" script; bind GitHub Actions expressions via "env:" instead.',
-      });
-    }
+    evaluateStepPolicies({
+      stepNode,
+      stepsItems: stepsNode.items,
+      stepIdx,
+      scopeKind: 'composite',
+      scopePrefix: 'runs',
+      stepPrefix: `runs.steps[${stepIdx}]`,
+      subjectLabel: 'Composite action step',
+      fileLabel: record.relPath,
+      lineCounter: record.lineCounter,
+      lines: record.lines,
+      relPath: record.relPath,
+      violations,
+      pinnedOccurrences,
+      baseDir: record.baseDir,
+    });
   }
 }
 
@@ -1047,23 +789,39 @@ function discoverCompositeActionFiles(actionsDir: string): string[] {
     return [];
   }
   const results: string[] = [];
-  for (const entry of fs.readdirSync(actionsDir).sort()) {
-    const entryPath = path.join(actionsDir, entry);
+
+  const walk = (dirPath: string): void => {
+    let entries: string[];
     try {
-      if (!fs.statSync(entryPath).isDirectory()) {
-        continue;
-      }
-      for (const candidate of ['action.yml', 'action.yaml']) {
-        const candidatePath = path.join(entryPath, candidate);
-        if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-          results.push(candidatePath);
-        }
-      }
+      entries = fs.readdirSync(dirPath).sort();
     } catch {
-      // Ignore unreadable entries
+      // Ignore unreadable directories
+      return;
     }
-  }
-  return results;
+
+    for (const entry of entries) {
+      const entryPath = path.join(dirPath, entry);
+      try {
+        const stats = fs.lstatSync(entryPath);
+        if (stats.isSymbolicLink()) {
+          continue;
+        }
+        if (stats.isDirectory()) {
+          walk(entryPath);
+        } else if (
+          stats.isFile() &&
+          (entry === 'action.yml' || entry === 'action.yaml')
+        ) {
+          results.push(entryPath);
+        }
+      } catch {
+        // Ignore unreadable entries
+      }
+    }
+  };
+
+  walk(actionsDir);
+  return results.sort();
 }
 
 function evaluateWorkflowRecord(
