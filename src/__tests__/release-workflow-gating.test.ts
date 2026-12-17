@@ -183,9 +183,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'concurrency'
     );
     expect(readmeMaintenanceConcurrency).toContain(
-      "group: ${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref) }}"
+      "group: ${{ github.event_name == 'workflow_dispatch' && format('readme-maintenance-dispatch-{0}', github.ref) || (github.event_name == 'schedule' && format('readme-maintenance-schedule-{0}', github.ref) || format('readme-maintenance-{0}', github.event.pull_request.number || github.ref)) }}"
     );
-    expect(readmeMaintenanceConcurrency).toContain('cancel-in-progress: true');
+    expect(readmeMaintenanceConcurrency).toContain(
+      "cancel-in-progress: ${{ github.event_name == 'pull_request' }}"
+    );
     expect(readmeMaintenanceConcurrency).not.toContain('github.run_id');
     expect(readmeMaintenanceConcurrency).not.toContain('github.run_attempt');
     expect(readmeMaintenanceConcurrency).not.toContain('queue:');
