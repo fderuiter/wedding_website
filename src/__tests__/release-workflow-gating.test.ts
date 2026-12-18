@@ -1570,6 +1570,19 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(uploadSarifJobSection).toContain("category: 'trivy-${{ matrix.arch }}'");
     expect(uploadSarifJobSection).not.toContain('actions/checkout');
 
+    // Verify preflight promoted metadata checksum manifest wiring
+    const preflightJobSection = extractJobSection(publishWorkflow, 'preflight');
+    expect(preflightJobSection).toContain(
+      'promoted_sums_sha256: ${{ steps.extract-promoted.outputs.promoted_sums_sha256 }}'
+    );
+    expect(preflightJobSection).toContain('id: extract-promoted');
+    expect(preflightJobSection).toContain('--output /tmp/oci-handoff/sha256-promoted.sums');
+    expect(preflightJobSection).toContain('--manifest /tmp/oci-handoff/sha256-promoted.sums');
+    expect(preflightJobSection).toContain(
+      'echo "promoted_sums_sha256=${PROMOTED_SUMS_SHA256}" >> "$GITHUB_OUTPUT"'
+    );
+    expect(preflightJobSection).toContain('/tmp/oci-handoff/sha256-promoted.sums');
+
     // Verify publish job step ordering (GHCR-only, fail-closed): download -> verify SBOMs -> scoped DOCKER_CONFIG -> GHCR login -> skopeo inspect & copy --preserve-digests -> merge -> index SBOM -> v4.2.2 per-arch & index GHCR provenance + SPDX SBOM attestations -> upload verified SBOM artifact -> DOCKER_CONFIG cleanup -> summary
     const publishJobSection = extractJobSection(publishWorkflow, 'publish');
     const mirrorJobSection = extractJobSection(publishWorkflow, 'mirror-dockerhub');
@@ -1577,6 +1590,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(publishJobSection).toContain(
       "(needs.build.result == 'success' || (needs.preflight.outputs.promote_existing == 'true' && needs.build.result == 'skipped'))"
     );
+    expect(publishJobSection).toContain(
+      'PROMOTED_SUMS_SHA256: ${{ needs.preflight.outputs.promoted_sums_sha256 }}'
+    );
+    expect(publishJobSection).toContain('SUMS_FILE="/tmp/oci-handoff/sha256-promoted.sums"');
+    expect(publishJobSection).toContain('sha256sum --check --strict "sha256-promoted.sums"');
 
     // Canonical publish job must contain zero references to Docker Hub
     expect(publishJobSection).not.toContain('DOCKERHUB_USERNAME');
@@ -3199,10 +3217,164 @@ process.exit(1);
       });
       expect(okSbomRes.status).toBe(0);
 
+      // 4b. Verifies promoted metadata checksum manifest and digest binding under PROMOTE_EXISTING=true
       const amd64Digest = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
       const arm64Digest = 'sha256:2222222222222222222222222222222222222222222222222222222222222222';
       const indexDigest = 'sha256:3333333333333333333333333333333333333333333333333333333333333333';
       const revision = '0123456789abcdef0123456789abcdef01234567';
+
+      fs.writeFileSync(path.join(handoffDir, 'amd64.digest'), `${amd64Digest}\n`);
+      fs.writeFileSync(path.join(handoffDir, 'arm64.digest'), `${arm64Digest}\n`);
+      const promotedSumsPath = path.join(handoffDir, 'sha256-promoted.sums');
+
+      // Missing PROMOTED_SUMS_SHA256 fails closed
+      const missingPromotedDigestRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifySbomScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PROMOTE_EXISTING: 'true',
+          PROMOTED_SUMS_SHA256: '',
+        },
+      });
+      expect(missingPromotedDigestRes.status).not.toBe(0);
+      expect(missingPromotedDigestRes.stdout + missingPromotedDigestRes.stderr).toContain(
+        'Missing or invalid expected promoted checksum manifest digest'
+      );
+
+      // Missing sha256-promoted.sums fails closed
+      const missingPromotedManifestRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifySbomScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PROMOTE_EXISTING: 'true',
+          PROMOTED_SUMS_SHA256: 'a'.repeat(64),
+        },
+      });
+      expect(missingPromotedManifestRes.status).not.toBe(0);
+      expect(missingPromotedManifestRes.stdout + missingPromotedManifestRes.stderr).toContain(
+        'Missing or empty promoted checksum manifest'
+      );
+
+      // Generate valid promoted manifest and compute its SHA-256 digest
+      execFileSync('bash', [
+        integrityScriptPath,
+        'generate-sums',
+        '--dir',
+        handoffDir,
+        '--output',
+        promotedSumsPath,
+        'amd64.digest',
+        'arm64.digest',
+        'sbom-amd64.spdx.json',
+        'sbom-arm64.spdx.json',
+      ]);
+      const validPromotedSumsSha256 = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(promotedSumsPath))
+        .digest('hex');
+
+      // Valid promoted manifest with matching digest passes
+      const okPromotedRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifySbomScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PROMOTE_EXISTING: 'true',
+          PROMOTED_SUMS_SHA256: validPromotedSumsSha256,
+        },
+      });
+      expect(okPromotedRes.status).toBe(0);
+
+      // Tampered SBOM with unmodified manifest fails sha256sum --check
+      fs.writeFileSync(
+        path.join(handoffDir, 'sbom-amd64.spdx.json'),
+        JSON.stringify({
+          spdxVersion: 'SPDX-2.3',
+          SPDXID: 'SPDXRef-DOCUMENT',
+          packages: [{ name: 'tampered', SPDXID: 'SPDXRef-Pkg-tampered', versionInfo: '9.9.9' }],
+        })
+      );
+      const tamperedPromotedSbomRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifySbomScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PROMOTE_EXISTING: 'true',
+          PROMOTED_SUMS_SHA256: validPromotedSumsSha256,
+        },
+      });
+      expect(tamperedPromotedSbomRes.status).not.toBe(0);
+      expect(tamperedPromotedSbomRes.stdout + tamperedPromotedSbomRes.stderr).toContain(
+        'SHA-256 checksum verification failed'
+      );
+
+      // Tampered SBOM + recalculated sha256-promoted.sums fails digest binding check
+      execFileSync('bash', [
+        integrityScriptPath,
+        'generate-sums',
+        '--dir',
+        handoffDir,
+        '--output',
+        promotedSumsPath,
+        'amd64.digest',
+        'arm64.digest',
+        'sbom-amd64.spdx.json',
+        'sbom-arm64.spdx.json',
+      ]);
+      const mismatchedPromotedDigestRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifySbomScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PROMOTE_EXISTING: 'true',
+          PROMOTED_SUMS_SHA256: validPromotedSumsSha256,
+        },
+      });
+      expect(mismatchedPromotedDigestRes.status).not.toBe(0);
+      expect(mismatchedPromotedDigestRes.stdout + mismatchedPromotedDigestRes.stderr).toContain(
+        'Promoted checksum manifest digest mismatch'
+      );
+
+      // Restore valid SBOM and test incomplete manifest file list (even with matching digest)
+      fs.writeFileSync(path.join(handoffDir, 'sbom-amd64.spdx.json'), origAmd64Sbom);
+      execFileSync('bash', [
+        integrityScriptPath,
+        'generate-sums',
+        '--dir',
+        handoffDir,
+        '--output',
+        promotedSumsPath,
+        'amd64.digest',
+        'sbom-amd64.spdx.json',
+        'sbom-arm64.spdx.json',
+      ]);
+      const incompletePromotedSumsSha256 = crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(promotedSumsPath))
+        .digest('hex');
+      const incompletePromotedListRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifySbomScript!], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PROMOTE_EXISTING: 'true',
+          PROMOTED_SUMS_SHA256: incompletePromotedSumsSha256,
+        },
+      });
+      expect(incompletePromotedListRes.status).not.toBe(0);
+      expect(incompletePromotedListRes.stdout + incompletePromotedListRes.stderr).toContain(
+        'does not match expected promoted handoff files'
+      );
+
+      // Restore valid promoted manifest before index SBOM synthesis
+      execFileSync('bash', [
+        integrityScriptPath,
+        'generate-sums',
+        '--dir',
+        handoffDir,
+        '--output',
+        promotedSumsPath,
+        'amd64.digest',
+        'arm64.digest',
+        'sbom-amd64.spdx.json',
+        'sbom-arm64.spdx.json',
+      ]);
 
       const synthRes = spawnSync('bash', ['-eo', 'pipefail', '-c', indexSbomScript!], {
         encoding: 'utf8',
