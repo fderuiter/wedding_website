@@ -2603,7 +2603,7 @@ export function verifyDeploymentRunbooks(
     }
     return matchedAtLeastOneGroup;
   };
-  for (const groupName of ['production-dependencies', 'development-dependencies']) {
+  for (const groupName of ['storybook', 'production-dependencies', 'development-dependencies']) {
     if (!hasMinorPatchOnlyGroup('npm', groupName)) {
       errors.push(
         `.github/dependabot.yml: Group \`${groupName}\` under \`npm\` ecosystem must restrict \`update-types\` to \`["minor", "patch"]\``
@@ -2730,6 +2730,33 @@ export function verifyDeploymentRunbooks(
     );
   }
 
+  const declaredRepoLabels = new Set<string>();
+  const labelsManifestPath = path.join(repoRoot, '.github/labels.json');
+  if (!fs.existsSync(labelsManifestPath)) {
+    errors.push('.github/labels.json: Required repository labels manifest not found');
+  } else {
+    try {
+      const parsedLabels: unknown = JSON.parse(fs.readFileSync(labelsManifestPath, 'utf8'));
+      if (!Array.isArray(parsedLabels)) {
+        errors.push('.github/labels.json: Expected a JSON array of label definitions');
+      } else {
+        for (const entry of parsedLabels) {
+          if (
+            typeof entry === 'object' &&
+            entry !== null &&
+            !Array.isArray(entry) &&
+            typeof (entry as { name?: unknown }).name === 'string' &&
+            (entry as { name: string }).name.trim().length > 0
+          ) {
+            declaredRepoLabels.add((entry as { name: string }).name.trim());
+          }
+        }
+      }
+    } catch {
+      errors.push('.github/labels.json: Failed to parse repository labels manifest as valid JSON');
+    }
+  }
+
   const dependabotUpdatesNode: unknown = isMap(dependabotDoc.contents)
     ? dependabotDoc.contents.get('updates', true)
     : null;
@@ -2756,6 +2783,50 @@ export function verifyDeploymentRunbooks(
       if (defaultDays === null || defaultDays < 7) {
         errors.push(
           `.github/dependabot.yml: \`${ecosystemLabel}\` ecosystem must configure \`cooldown.default-days\` >= 7`
+        );
+      }
+
+      const labelsNode: unknown = updateEntry.get('labels', true);
+      if (!isSeq(labelsNode) || labelsNode.items.length === 0) {
+        errors.push(
+          `.github/dependabot.yml: \`${ecosystemLabel}\` ecosystem must configure a non-empty \`labels\` list`
+        );
+      } else {
+        const normalizedLabels: string[] = [];
+        let hasInvalidLabelItem = false;
+        for (const item of labelsNode.items) {
+          if (isScalar(item) && typeof item.value === 'string' && item.value.trim().length > 0) {
+            normalizedLabels.push(item.value.trim());
+          } else {
+            hasInvalidLabelItem = true;
+          }
+        }
+        if (hasInvalidLabelItem || normalizedLabels.length === 0) {
+          errors.push(
+            `.github/dependabot.yml: \`${ecosystemLabel}\` ecosystem must configure a non-empty \`labels\` list`
+          );
+        } else {
+          for (const label of normalizedLabels) {
+            if (!declaredRepoLabels.has(label)) {
+              errors.push(
+                `.github/dependabot.yml: \`${ecosystemLabel}\` ecosystem references undeclared label \`${label}\` missing from \`.github/labels.json\``
+              );
+            }
+          }
+        }
+      }
+
+      const commitMessageNode: unknown = updateEntry.get('commit-message', true);
+      const commitPrefixNode: unknown = isMap(commitMessageNode)
+        ? commitMessageNode.get('prefix', true)
+        : null;
+      const commitPrefix =
+        isScalar(commitPrefixNode) && typeof commitPrefixNode.value === 'string'
+          ? commitPrefixNode.value.trim()
+          : '';
+      if (!commitPrefix) {
+        errors.push(
+          `.github/dependabot.yml: \`${ecosystemLabel}\` ecosystem must configure a non-empty \`commit-message.prefix\``
         );
       }
     }
@@ -2877,6 +2948,63 @@ export function verifyDeploymentRunbooks(
       if (!composeCoveredDirs.has(dir)) {
         errors.push(
           `.github/dependabot.yml: Missing \`docker-compose\` ecosystem directory coverage for \`${dir}\``
+        );
+      }
+    }
+
+    const hasCrossDirectoryContainerGroup = (ecosystem: string): boolean => {
+      for (const updateEntry of dependabotUpdatesNode.items) {
+        if (!isMap(updateEntry)) {
+          continue;
+        }
+        const ecoNode: unknown = updateEntry.get('package-ecosystem', true);
+        if (!isScalar(ecoNode) || String(ecoNode.value).trim() !== ecosystem) {
+          continue;
+        }
+        const entryDirs = new Set<string>();
+        const dirNode: unknown = updateEntry.get('directory', true);
+        if (isScalar(dirNode) && typeof dirNode.value === 'string' && dirNode.value.trim()) {
+          entryDirs.add(normalizeDependabotDirectory(dirNode.value));
+        }
+        const dirsNode: unknown = updateEntry.get('directories', true);
+        if (isSeq(dirsNode)) {
+          for (const item of dirsNode.items) {
+            if (isScalar(item) && typeof item.value === 'string' && item.value.trim()) {
+              entryDirs.add(normalizeDependabotDirectory(item.value));
+            }
+          }
+        }
+        if (!entryDirs.has('/') || !entryDirs.has('/.devcontainer')) {
+          continue;
+        }
+        const groupsNode: unknown = updateEntry.get('groups', true);
+        if (!isMap(groupsNode) || groupsNode.items.length === 0) {
+          continue;
+        }
+        const hasValidGroup = groupsNode.items.some((groupPair) => {
+          const groupNode: unknown = groupPair.value;
+          if (!isMap(groupNode)) {
+            return false;
+          }
+          const patternsNode: unknown = groupNode.get('patterns', true);
+          return (
+            isSeq(patternsNode) &&
+            patternsNode.items.some(
+              (item) => isScalar(item) && typeof item.value === 'string' && item.value.trim().length > 0
+            )
+          );
+        });
+        if (hasValidGroup) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const ecosystem of ['docker', 'docker-compose']) {
+      if (!hasCrossDirectoryContainerGroup(ecosystem)) {
+        errors.push(
+          `.github/dependabot.yml: \`${ecosystem}\` ecosystem must group \`/\` and \`/.devcontainer\` updates in a single entry with a non-empty \`groups\` rule`
         );
       }
     }
