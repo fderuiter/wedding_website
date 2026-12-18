@@ -15,7 +15,11 @@ import { useRouter } from 'next/navigation';
 import { useToast } from '@/components/ui/ToastProvider';
 import { Button } from '@/components/ui/Button';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
-import { Dialog } from '@/components/ui/Dialog';
+import {
+  Dialog,
+  DEFAULT_CONFIRM_DISCARD_MESSAGE,
+  useDialogRequestClose,
+} from '@/components/ui/Dialog';
 import { Input, Label, Textarea, FormGroup } from '@/components/ui/forms';
 import { Switch } from '@/components/ui/Switch';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
@@ -34,6 +38,7 @@ import {
 } from '@/utils/invitationValidation';
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { withBasePath } from '@/lib/basePath';
 import { downloadExportBlob } from '@/utils/exportDownload';
 
@@ -614,25 +619,33 @@ interface ThankYouEmailComposerFormProps {
   composerItem: ThankYouContributorItem;
   onClose: () => void;
   onSent: () => Promise<void>;
+  onDirtyChange: (isDirty: boolean) => void;
 }
+
+const DEFAULT_COMPOSER_SUBJECT = 'Thank you for your generous gift!';
 
 function ThankYouEmailComposerForm({
   composerItem,
   onClose,
   onSent,
+  onDirtyChange,
 }: ThankYouEmailComposerFormProps) {
   const { addToast } = useToast();
+  const dialogRequestClose = useDialogRequestClose();
+  const handleRequestClose = dialogRequestClose ?? onClose;
+
+  const initialRecipientEmail = useMemo(
+    () => composerItem.email || composerItem.invitationCode?.email || '',
+    [composerItem]
+  );
+  const initialBody = useMemo(() => getInitialComposerBody(composerItem), [composerItem]);
 
   const [composerTemplateId, setComposerTemplateId] = useState<string>('');
   const [composerRecipientEmail, setComposerRecipientEmail] = useState<string>(
-    () => composerItem.email || composerItem.invitationCode?.email || ''
+    () => initialRecipientEmail
   );
-  const [composerSubject, setComposerSubject] = useState<string>(
-    'Thank you for your generous gift!'
-  );
-  const [composerBody, setComposerBody] = useState<string>(() =>
-    getInitialComposerBody(composerItem)
-  );
+  const [composerSubject, setComposerSubject] = useState<string>(DEFAULT_COMPOSER_SUBJECT);
+  const [composerBody, setComposerBody] = useState<string>(() => initialBody);
   const [composerPreview, setComposerPreview] = useState<{
     subject: string;
     textBody: string;
@@ -643,6 +656,21 @@ function ThankYouEmailComposerForm({
   const [composerSubmittingMode, setComposerSubmittingMode] = useState<
     'preview' | 'test' | 'send' | null
   >(null);
+
+  const isDirty =
+    composerRecipientEmail !== initialRecipientEmail ||
+    composerSubject !== DEFAULT_COMPOSER_SUBJECT ||
+    composerBody !== initialBody;
+
+  useEffect(() => {
+    onDirtyChange(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange(false);
+    };
+  }, [onDirtyChange]);
 
   const handleComposerTemplateChange = (templateId: string) => {
     setComposerTemplateId(templateId);
@@ -667,7 +695,7 @@ function ThankYouEmailComposerForm({
     setComposerSubmittingMode(mode);
     try {
       const res = await fetch(
-        `/api/admin/thank-you-notes/${encodeURIComponent(composerItem.id)}/send-email`,
+        withBasePath(`/api/admin/thank-you-notes/${encodeURIComponent(composerItem.id)}/send-email`),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -708,6 +736,7 @@ function ThankYouEmailComposerForm({
         addToast(`Sent test thank-you email to ${data.to || 'couple inbox'}.`, 'success');
       } else {
         addToast(`Thank-you email sent to ${data.to || composerItem.name}.`, 'success');
+        onDirtyChange(false);
         onClose();
         await onSent();
       }
@@ -857,7 +886,7 @@ function ThankYouEmailComposerForm({
             size="sm"
             variant="ghost"
             disabled={composerSubmittingMode !== null}
-            onClick={onClose}
+            onClick={handleRequestClose}
           >
             Cancel
           </Button>
@@ -887,10 +916,18 @@ const ThankYouEmailComposerModal = memo(function ThankYouEmailComposerModal({
   onClose,
   onSent,
 }: ThankYouEmailComposerModalProps) {
+  const [isDirty, setIsDirty] = useState(false);
+
+  const handleClose = useCallback(() => {
+    setIsDirty(false);
+    onClose();
+  }, [onClose]);
+
   return (
     <Dialog
       isOpen={Boolean(composerItem)}
-      onClose={onClose}
+      onClose={handleClose}
+      isDirty={isDirty}
       title={
         composerItem
           ? `Compose Thank-You Email — ${composerItem.name}`
@@ -903,20 +940,23 @@ const ThankYouEmailComposerModal = memo(function ThankYouEmailComposerModal({
         <ThankYouEmailComposerForm
           key={composerItem.id}
           composerItem={composerItem}
-          onClose={onClose}
+          onClose={handleClose}
           onSent={onSent}
+          onDirtyChange={setIsDirty}
         />
       )}
     </Dialog>
   );
 });
 
+type EditTriggerSource = 'edit' | 'link-address';
+
 interface ThankYouContributorRowProps {
   item: ThankYouContributorItem;
   isSelected: boolean;
   isPendingAction: boolean;
   onToggleSelect: (id: string) => void;
-  onStartEditing: (item: ThankYouContributorItem) => void;
+  onStartEditing: (item: ThankYouContributorItem, source?: EditTriggerSource) => void;
   onOpenEmailComposer: (item: ThankYouContributorItem) => void;
   onLifecycleAction: (
     item: ThankYouContributorItem,
@@ -942,6 +982,7 @@ const ThankYouContributorRow = memo(function ThankYouContributorRow({
     <TableRow className={isSelected ? 'bg-primary/5 dark:bg-primary/10' : undefined}>
       <TableCell className="text-center">
         <input
+          id={`select-contributor-${item.id}`}
           type="checkbox"
           aria-label={`Select contributor ${item.name}`}
           checked={isSelected}
@@ -980,8 +1021,9 @@ const ThankYouContributorRow = memo(function ThankYouContributorRow({
               No address on file
             </span>
             <button
+              id={`link-address-btn-${item.id}`}
               type="button"
-              onClick={() => onStartEditing(item)}
+              onClick={() => onStartEditing(item, 'link-address')}
               aria-label={`Link Address for ${item.name}`}
               className="text-[11px] font-medium text-primary underline hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-primary rounded"
             >
@@ -1132,9 +1174,10 @@ const ThankYouContributorRow = memo(function ThankYouContributorRow({
             Send Email
           </Button>
           <Button
+            id={`edit-note-btn-${item.id}`}
             size="sm"
             variant="secondary"
-            onClick={() => onStartEditing(item)}
+            onClick={() => onStartEditing(item, 'edit')}
             aria-label={`Edit thank-you note for ${item.name}`}
           >
             Edit
@@ -1160,6 +1203,7 @@ interface ThankYouRowEditorProps {
   onToggleSelect: (id: string) => void;
   onCancel: () => void;
   onSaved: () => Promise<void>;
+  onDirtyChange?: (isDirty: boolean) => void;
   onProfilerRender?: ProfilerOnRenderCallback;
 }
 
@@ -1170,25 +1214,44 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
   onToggleSelect,
   onCancel,
   onSaved,
+  onDirtyChange,
   onProfilerRender,
 }: ThankYouRowEditorProps) {
   const { addToast, confirm } = useToast();
 
-  const [editStatus, setEditStatus] = useState<'Unsent' | 'Sent' | 'Not Needed'>(() =>
-    normalizeThankYouStatus(item.thankYouStatus)
+  const initialValues = useMemo(
+    () => ({
+      status: normalizeThankYouStatus(item.thankYouStatus),
+      note: item.thankYouNote || '',
+      sentAt: item.thankYouSentAt ? new Date(item.thankYouSentAt).toISOString().split('T')[0] : '',
+      addressLine1: item.addressLine1 || '',
+      addressLine2: item.addressLine2 || '',
+      city: item.city || '',
+      state: item.state || '',
+      zipCode: item.zipCode || '',
+      country: item.country || '',
+      invitationCodeId: item.invitationCodeId ?? item.invitationCode?.id ?? null,
+    }),
+    [item]
   );
-  const [editNote, setEditNote] = useState<string>(() => item.thankYouNote || '');
-  const [editSentAt, setEditSentAt] = useState<string>(() =>
-    item.thankYouSentAt ? new Date(item.thankYouSentAt).toISOString().split('T')[0] : ''
+
+  const [editStatus, setEditStatus] = useState<'Unsent' | 'Sent' | 'Not Needed'>(
+    () => initialValues.status
   );
-  const [editAddressLine1, setEditAddressLine1] = useState<string>(() => item.addressLine1 || '');
-  const [editAddressLine2, setEditAddressLine2] = useState<string>(() => item.addressLine2 || '');
-  const [editCity, setEditCity] = useState<string>(() => item.city || '');
-  const [editState, setEditState] = useState<string>(() => item.state || '');
-  const [editZipCode, setEditZipCode] = useState<string>(() => item.zipCode || '');
-  const [editCountry, setEditCountry] = useState<string>(() => item.country || '');
+  const [editNote, setEditNote] = useState<string>(() => initialValues.note);
+  const [editSentAt, setEditSentAt] = useState<string>(() => initialValues.sentAt);
+  const [editAddressLine1, setEditAddressLine1] = useState<string>(
+    () => initialValues.addressLine1
+  );
+  const [editAddressLine2, setEditAddressLine2] = useState<string>(
+    () => initialValues.addressLine2
+  );
+  const [editCity, setEditCity] = useState<string>(() => initialValues.city);
+  const [editState, setEditState] = useState<string>(() => initialValues.state);
+  const [editZipCode, setEditZipCode] = useState<string>(() => initialValues.zipCode);
+  const [editCountry, setEditCountry] = useState<string>(() => initialValues.country);
   const [editInvitationCodeId, setEditInvitationCodeId] = useState<string | null>(
-    () => item.invitationCodeId ?? item.invitationCode?.id ?? null
+    () => initialValues.invitationCodeId
   );
   const [editLinkedHouseholdLabel, setEditLinkedHouseholdLabel] = useState<string>(() =>
     item.invitationCode?.guestName || item.invitationCode?.householdName
@@ -1197,10 +1260,50 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
   );
   const [syncAddressToGuest, setSyncAddressToGuest] = useState<boolean>(false);
   const [householdSearchQuery, setHouseholdSearchQuery] = useState<string>('');
+  const [completedHouseholdSearchQuery, setCompletedHouseholdSearchQuery] = useState<string>('');
   const [householdResults, setHouseholdResults] = useState<InvitationHouseholdOption[]>([]);
   const [isSearchingHouseholds, setIsSearchingHouseholds] = useState<boolean>(false);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
+
+  const isDirty = useMemo(
+    () =>
+      editStatus !== initialValues.status ||
+      editNote !== initialValues.note ||
+      editSentAt !== initialValues.sentAt ||
+      editAddressLine1 !== initialValues.addressLine1 ||
+      editAddressLine2 !== initialValues.addressLine2 ||
+      editCity !== initialValues.city ||
+      editState !== initialValues.state ||
+      editZipCode !== initialValues.zipCode ||
+      editCountry !== initialValues.country ||
+      editInvitationCodeId !== initialValues.invitationCodeId ||
+      syncAddressToGuest,
+    [
+      editStatus,
+      editNote,
+      editSentAt,
+      editAddressLine1,
+      editAddressLine2,
+      editCity,
+      editState,
+      editZipCode,
+      editCountry,
+      editInvitationCodeId,
+      syncAddressToGuest,
+      initialValues,
+    ]
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [onDirtyChange]);
 
   const householdSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const householdSearchAbortRef = useRef<AbortController | null>(null);
@@ -1252,11 +1355,13 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
     const trimmed = query.trim();
     if (!trimmed) {
       setHouseholdResults([]);
+      setCompletedHouseholdSearchQuery('');
       setIsSearchingHouseholds(false);
       return;
     }
 
     const requestId = householdSearchRequestIdRef.current;
+    setCompletedHouseholdSearchQuery('');
     setIsSearchingHouseholds(true);
 
     householdSearchTimerRef.current = setTimeout(() => {
@@ -1282,6 +1387,7 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
           }
           const payload = json?.data ?? json;
           setHouseholdResults(Array.isArray(payload?.items) ? payload.items : []);
+          setCompletedHouseholdSearchQuery(trimmed);
         })
         .catch((err: unknown) => {
           if (
@@ -1292,6 +1398,7 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
             return;
           }
           setHouseholdResults([]);
+          setCompletedHouseholdSearchQuery(trimmed);
         })
         .finally(() => {
           if (householdSearchAbortRef.current === controller) {
@@ -1312,6 +1419,7 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
       `${household.guestName}${household.code ? ` (${household.code})` : ''}`
     );
     setHouseholdSearchQuery('');
+    setCompletedHouseholdSearchQuery('');
     setHouseholdResults([]);
     if (
       !editAddressLine1.trim() &&
@@ -1395,6 +1503,7 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
       addToast('Thank-you note record updated successfully.', 'success');
       abortHouseholdSearch();
       setIsSearchingHouseholds(false);
+      onDirtyChange?.(false);
       await onSaved();
     } catch (err: unknown) {
       addToast(
@@ -1406,10 +1515,26 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
     }
   };
 
+  const trimmedHouseholdQuery = householdSearchQuery.trim();
+  const hasCompletedHouseholdSearch =
+    !isSearchingHouseholds &&
+    trimmedHouseholdQuery.length > 0 &&
+    completedHouseholdSearchQuery === trimmedHouseholdQuery;
+  const hasCompletedEmptyHouseholdSearch =
+    hasCompletedHouseholdSearch && householdResults.length === 0;
+  const householdSearchStatusMessage = isSearchingHouseholds
+    ? 'Searching households...'
+    : hasCompletedHouseholdSearch
+      ? householdResults.length === 0
+        ? 'No matching households found'
+        : `${householdResults.length} matching ${householdResults.length === 1 ? 'household' : 'households'} found`
+      : '';
+
   const rowContent = (
     <TableRow className={isSelected ? 'bg-primary/5 dark:bg-primary/10' : undefined}>
       <TableCell className="text-center">
         <input
+          id={`select-contributor-${item.id}`}
           type="checkbox"
           aria-label={`Select contributor ${item.name}`}
           checked={isSelected}
@@ -1524,11 +1649,17 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
               placeholder="Search guest name, code, or email..."
               className="w-full text-xs p-1.5 rounded border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white"
             />
-            {isSearchingHouseholds && (
-              <div className="text-[11px] text-gray-600 dark:text-gray-400">
-                Searching households...
-              </div>
-            )}
+            <LiveStatusRegion
+              visuallyHidden={!isSearchingHouseholds && !hasCompletedEmptyHouseholdSearch}
+              data-testid={`household-search-status-${item.id}`}
+              className={
+                isSearchingHouseholds || hasCompletedEmptyHouseholdSearch
+                  ? 'text-[11px] text-gray-600 dark:text-gray-400'
+                  : undefined
+              }
+            >
+              {householdSearchStatusMessage}
+            </LiveStatusRegion>
             {householdResults.length > 0 && (
               <ul
                 aria-label={`Household search results for ${item.name}`}
@@ -1731,6 +1862,7 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
             ))}
           </select>
           <textarea
+            id={`edit-note-${item.id}`}
             aria-label={`Thank-you note message for ${item.name}`}
             rows={2}
             value={editNote}
@@ -1755,10 +1887,7 @@ const ThankYouRowEditor = memo(function ThankYouRowEditor({
             size="sm"
             variant="ghost"
             disabled={isSaving}
-            onClick={() => {
-              abortHouseholdSearch();
-              onCancel();
-            }}
+            onClick={onCancel}
           >
             Cancel
           </Button>
@@ -1807,6 +1936,42 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
 
   // Active row editing, lifecycle action, and modal state
   const [editingId, setEditingId] = useState<string | null>(null);
+  const editingIdRef = useRef<string | null>(null);
+  const isRowEditorDirtyRef = useRef<boolean>(false);
+  const isConfirmingDiscardRef = useRef<boolean>(false);
+  const editTriggerSourceRef = useRef<{ itemId: string; source: EditTriggerSource } | null>(null);
+  const { requestFocusHandoff } = useFocusHandoff();
+
+  const setEditingRowId = useCallback((nextId: string | null) => {
+    editingIdRef.current = nextId;
+    if (nextId === null) {
+      isRowEditorDirtyRef.current = false;
+    }
+    setEditingId(nextId);
+  }, []);
+
+  const handleRowEditorDirtyChange = useCallback((dirty: boolean) => {
+    isRowEditorDirtyRef.current = dirty;
+  }, []);
+
+  const confirmDiscardInlineDraft = useCallback(async (): Promise<boolean> => {
+    if (!editingIdRef.current || !isRowEditorDirtyRef.current) {
+      return true;
+    }
+    if (isConfirmingDiscardRef.current) {
+      return false;
+    }
+    isConfirmingDiscardRef.current = true;
+    try {
+      const confirmed = await confirm(DEFAULT_CONFIRM_DISCARD_MESSAGE);
+      if (confirmed) {
+        isRowEditorDirtyRef.current = false;
+      }
+      return confirmed;
+    } finally {
+      isConfirmingDiscardRef.current = false;
+    }
+  }, [confirm]);
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const [skipUnaddressedLabels, setSkipUnaddressedLabels] = useState<boolean>(true);
   const [composerItem, setComposerItem] = useState<ThankYouContributorItem | null>(null);
@@ -1919,22 +2084,88 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
   );
 
   const handleStatusFilterChange = (tab: 'All' | 'Unsent' | 'Sent' | 'Not Needed') => {
-    setIsLoading(true);
-    setError(null);
-    setStatusFilter(tab);
-    setCurrentPage(1);
+    if (tab === statusFilter) {
+      return;
+    }
+    const apply = () => {
+      if (editingIdRef.current) {
+        setEditingRowId(null);
+      }
+      setIsLoading(true);
+      setError(null);
+      setStatusFilter(tab);
+      setCurrentPage(1);
+    };
+    if (editingIdRef.current && isRowEditorDirtyRef.current) {
+      void confirmDiscardInlineDraft().then((confirmed) => {
+        if (confirmed) {
+          apply();
+        }
+      });
+      return;
+    }
+    apply();
   };
 
   const handleSearchChange = (query: string) => {
+    if (editingIdRef.current && isRowEditorDirtyRef.current) {
+      void confirmDiscardInlineDraft().then((confirmed) => {
+        if (confirmed) {
+          setEditingRowId(null);
+          setSearchQuery(query);
+        }
+      });
+      return;
+    }
     setSearchQuery(query);
   };
 
   const handleContributorLifecycleChange = (nextFilter: ContributorLifecycleFilter) => {
-    setIsLoading(true);
-    setError(null);
-    setContributorStatusFilter(nextFilter);
-    setSelectedIds([]);
-    setCurrentPage(1);
+    if (nextFilter === contributorStatusFilter) {
+      return;
+    }
+    const apply = () => {
+      if (editingIdRef.current) {
+        setEditingRowId(null);
+      }
+      setIsLoading(true);
+      setError(null);
+      setContributorStatusFilter(nextFilter);
+      setSelectedIds([]);
+      setCurrentPage(1);
+    };
+    if (editingIdRef.current && isRowEditorDirtyRef.current) {
+      void confirmDiscardInlineDraft().then((confirmed) => {
+        if (confirmed) {
+          apply();
+        }
+      });
+      return;
+    }
+    apply();
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    if (nextPage === currentPage) {
+      return;
+    }
+    const apply = () => {
+      if (editingIdRef.current) {
+        setEditingRowId(null);
+      }
+      setIsLoading(true);
+      setError(null);
+      setCurrentPage(nextPage);
+    };
+    if (editingIdRef.current && isRowEditorDirtyRef.current) {
+      void confirmDiscardInlineDraft().then((confirmed) => {
+        if (confirmed) {
+          apply();
+        }
+      });
+      return;
+    }
+    apply();
   };
 
   const handleToggleConfirmedOnly = () => {
@@ -1995,6 +2226,16 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
 
   const handleExportLabels = async (template: 'avery_5160' | 'avery_5163') => {
     setIsLabelDropdownOpen(false);
+    if (skipUnaddressedLabels && addressCollectionMatches.length > 0) {
+      const matchCount = addressCollectionMatches.length;
+      const isConfirmed = await confirm(
+        `${matchCount} matched guest address ${matchCount === 1 ? 'submission has' : 'submissions have'} not been merged into invited households yet. Because "Skip unaddressed labels" is enabled, unmerged guests may be omitted from this Avery PDF export. Continue exporting anyway, or cancel to merge them first?`
+      );
+      if (!isConfirmed) {
+        exportTriggerRef.current?.focus();
+        return;
+      }
+    }
     exportTriggerRef.current?.focus();
     const params = new URLSearchParams();
     params.set('template', template);
@@ -2156,30 +2397,103 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
   };
 
   useEffect(() => {
+    void loadInvitationCatalog();
     return () => {
       if (invitationCatalogAbortRef.current) {
         invitationCatalogAbortRef.current.abort();
         invitationCatalogAbortRef.current = null;
       }
+      invitationCatalogPromiseRef.current = null;
     };
-  }, []);
+  }, [loadInvitationCatalog]);
+
+  const scheduleFocusReturnToRowTrigger = useCallback(
+    (triggerMeta: { itemId: string; source: EditTriggerSource } | null) => {
+      const targetId = triggerMeta?.itemId;
+      const source = triggerMeta?.source ?? 'edit';
+      requestFocusHandoff(
+        () => {
+          if (!targetId) {
+            return null;
+          }
+          if (source === 'link-address') {
+            return (
+              document.getElementById(`link-address-btn-${targetId}`) ??
+              document.getElementById(`edit-note-btn-${targetId}`)
+            );
+          }
+          return document.getElementById(`edit-note-btn-${targetId}`);
+        },
+        {
+          fallback: () =>
+            (targetId ? document.getElementById(`select-contributor-${targetId}`) : null) ??
+            document.getElementById('thank-you-notes-table'),
+        }
+      );
+    },
+    [requestFocusHandoff]
+  );
 
   const startEditing = useCallback(
-    (item: ThankYouContributorItem) => {
-      void loadInvitationCatalog();
-      setEditingId(item.id);
+    (item: ThankYouContributorItem, source: EditTriggerSource = 'edit') => {
+      const openRowEditor = () => {
+        void loadInvitationCatalog();
+        editTriggerSourceRef.current = { itemId: item.id, source };
+        setEditingRowId(item.id);
+        requestFocusHandoff(
+          () =>
+            document.getElementById(
+              source === 'link-address' ? `edit-household-${item.id}` : `edit-note-${item.id}`
+            ),
+          {
+            fallback: () =>
+              document.getElementById(`edit-household-${item.id}`) ??
+              document.getElementById(`select-contributor-${item.id}`),
+          }
+        );
+      };
+
+      if (editingIdRef.current && editingIdRef.current !== item.id && isRowEditorDirtyRef.current) {
+        void confirmDiscardInlineDraft().then((confirmed) => {
+          if (confirmed) {
+            openRowEditor();
+          }
+        });
+        return;
+      }
+
+      openRowEditor();
     },
-    [loadInvitationCatalog]
+    [confirmDiscardInlineDraft, loadInvitationCatalog, requestFocusHandoff, setEditingRowId]
   );
 
   const cancelEditing = useCallback(() => {
-    setEditingId(null);
-  }, []);
+    const closeRowEditor = () => {
+      const triggerMeta = editTriggerSourceRef.current;
+      editTriggerSourceRef.current = null;
+      setEditingRowId(null);
+      scheduleFocusReturnToRowTrigger(triggerMeta);
+    };
+
+    if (editingIdRef.current && isRowEditorDirtyRef.current) {
+      void confirmDiscardInlineDraft().then((confirmed) => {
+        if (confirmed) {
+          closeRowEditor();
+        }
+      });
+      return;
+    }
+
+    closeRowEditor();
+  }, [confirmDiscardInlineDraft, scheduleFocusReturnToRowTrigger, setEditingRowId]);
 
   const handleRowEditSaved = useCallback(async () => {
-    setEditingId(null);
+    const triggerMeta = editTriggerSourceRef.current;
+    editTriggerSourceRef.current = null;
+    setEditingRowId(null);
     await fetchData();
-  }, [fetchData]);
+    scheduleFocusReturnToRowTrigger(triggerMeta);
+  }, [fetchData, scheduleFocusReturnToRowTrigger, setEditingRowId]);
 
   const openEmailComposer = useCallback((item: ThankYouContributorItem) => {
     setComposerItem(item);
@@ -2691,7 +3005,7 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
           </LiveStatusRegion>
         ) : (
           <div className="overflow-x-auto rounded-xl shadow bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700">
-            <Table aria-label="Gift contributors and thank-you notes">
+            <Table id="thank-you-notes-table" aria-label="Gift contributors and thank-you notes">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-12 text-center">
@@ -2724,6 +3038,7 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
                       onToggleSelect={toggleSelectItem}
                       onCancel={cancelEditing}
                       onSaved={handleRowEditSaved}
+                      onDirtyChange={handleRowEditorDirtyChange}
                       onProfilerRender={onProfilerRender}
                     />
                   ) : (
@@ -2769,11 +3084,7 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
                   variant="secondary"
                   size="sm"
                   disabled={currentPage <= 1 || isLoading}
-                  onClick={() => {
-                    setIsLoading(true);
-                    setError(null);
-                    setCurrentPage((p) => Math.max(1, p - 1));
-                  }}
+                  onClick={() => handlePageChange(Math.max(1, currentPage - 1))}
                   aria-label="Previous page"
                 >
                   Previous
@@ -2785,11 +3096,7 @@ export default function ThankYouNotesPage({ onProfilerRender }: ThankYouNotesCli
                   variant="secondary"
                   size="sm"
                   disabled={currentPage >= pagination.totalPages || isLoading}
-                  onClick={() => {
-                    setIsLoading(true);
-                    setError(null);
-                    setCurrentPage((p) => Math.min(pagination.totalPages, p + 1));
-                  }}
+                  onClick={() => handlePageChange(Math.min(pagination.totalPages, currentPage + 1))}
                   aria-label="Next page"
                 >
                   Next
