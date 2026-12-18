@@ -1246,19 +1246,29 @@ export async function handleInvitationWorkflowRoutes(
             new Set(
               codes
                 .filter((inv) => {
-                  if (invIdSet.size > 0 && invIdSet.has(inv.id)) return true;
-                  if (tagSet.size > 0 && Array.isArray(inv.partyTags) && inv.partyTags.some((t) => tagSet.has(t))) {
-                    return true;
+                  if (invIdSet.size > 0 && !invIdSet.has(inv.id)) return false;
+                  if (
+                    tagSet.size > 0 &&
+                    (!Array.isArray(inv.partyTags) || !inv.partyTags.some((t) => tagSet.has(t)))
+                  ) {
+                    return false;
                   }
-                  if (groupSet.size > 0 && inv.partyGroup && groupSet.has(inv.partyGroup)) return true;
-                  if (householdSet.size > 0 && inv.householdName && householdSet.has(inv.householdName)) return true;
+                  if (groupSet.size > 0 && (!inv.partyGroup || !groupSet.has(inv.partyGroup))) {
+                    return false;
+                  }
+                  if (
+                    householdSet.size > 0 &&
+                    (!inv.householdName || !householdSet.has(inv.householdName))
+                  ) {
+                    return false;
+                  }
                   if (search.length > 0) {
                     const nameMatch = inv.guestName?.toLowerCase().includes(search);
                     const codeMatch = inv.code?.toLowerCase().includes(search);
                     const householdMatch = inv.householdName?.toLowerCase().includes(search);
-                    if (nameMatch || codeMatch || householdMatch) return true;
+                    if (!nameMatch && !codeMatch && !householdMatch) return false;
                   }
-                  return false;
+                  return true;
                 })
                 .map((inv) => inv.id),
             ),

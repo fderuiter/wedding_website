@@ -2974,7 +2974,7 @@ export class SubEventService {
     let targetCodes: { id: string }[] = [];
     if (conditions.length > 0) {
       targetCodes = await this.client.invitationCode.findMany({
-        where: { OR: conditions },
+        where: { AND: conditions },
         select: { id: true },
       });
     } else if (!dto.invitationCodeIds) {

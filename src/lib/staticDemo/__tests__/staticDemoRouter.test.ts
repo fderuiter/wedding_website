@@ -2791,4 +2791,91 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     const preserved = store.syncSeedDates(futureVisit);
     expect(preserved.appConfig[0].weddingDate).toBe(customDate.toISOString());
   });
+
+  test('intersects combined filters with AND in POST /api/admin/sub-events/access/batch', async () => {
+    const store = createDemoStore({ storage: null, initialArchetype: 'classic' });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    store.mutate((draft) => {
+      const baseEvent = draft.subEvent[0]!;
+      const baseInvite = draft.invitationCode[0]!;
+      draft.subEvent = [
+        {
+          ...baseEvent,
+          id: 'se-welcome',
+          title: 'Welcome Dinner',
+          isPrivate: true,
+        },
+      ];
+      draft.invitationCode = [
+        {
+          ...baseInvite,
+          id: 'inv-both',
+          code: 'SMITHVIP',
+          guestName: 'Elena Smith',
+          householdName: 'Smith Family',
+          partyGroup: 'VIP',
+          partyTags: ['Family', 'VIP'],
+        },
+        {
+          ...baseInvite,
+          id: 'inv-tag-only',
+          code: 'JONESFAM',
+          guestName: 'Noah Jones',
+          householdName: 'Jones Family',
+          partyGroup: 'Friends',
+          partyTags: ['Family'],
+        },
+        {
+          ...baseInvite,
+          id: 'inv-group-only',
+          code: 'LEEVIP',
+          guestName: 'Maya Lee',
+          householdName: 'Lee Household',
+          partyGroup: 'VIP',
+          partyTags: ['Friends'],
+        },
+      ];
+      draft.subEventAccess = [];
+      draft.subEventRsvp = [];
+    });
+
+    // Dry-run with combined partyTags + partyGroups + search must match ONLY inv-both
+    const dryRunRes = await router('http://localhost:3000/api/admin/sub-events/access/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subEventIds: ['se-welcome'],
+        action: 'grant',
+        partyTags: ['Family'],
+        partyGroups: ['VIP'],
+        search: 'Smith',
+        dryRun: true,
+      }),
+    });
+    expect(dryRunRes?.status).toBe(200);
+    const dryRunJson = await dryRunRes!.json();
+    expect(dryRunJson.targetCodeCount).toBe(1);
+
+    // Grant with combined partyTags + partyGroups must grant access ONLY to inv-both
+    const grantRes = await router('http://localhost:3000/api/admin/sub-events/access/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        subEventIds: ['se-welcome'],
+        action: 'grant',
+        partyTags: ['Family'],
+        partyGroups: ['VIP'],
+      }),
+    });
+    expect(grantRes?.status).toBe(200);
+    const grantJson = await grantRes!.json();
+    expect(grantJson.count).toBe(1);
+
+    const grantedIds = store
+      .getSnapshot()
+      .subEventAccess.filter((a) => a.subEventId === 'se-welcome')
+      .map((a) => a.invitationCodeId);
+    expect(grantedIds).toEqual(['inv-both']);
+  });
 });
