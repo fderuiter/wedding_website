@@ -1340,6 +1340,16 @@ function HouseholdRsvpWorkspaceComponent({
       } else {
         setLegacyBaselineStandingDietary(legacyStandingDietary);
       }
+
+      setIsReceiptCollapsed(false);
+      const scrollBehavior: ScrollBehavior = prefersReducedMotion ? 'auto' : 'smooth';
+      requestFocusHandoff(
+        () => {
+          receiptCardRef.current?.scrollIntoView?.({ behavior: scrollBehavior, block: 'nearest' });
+          return receiptHeadingRef.current;
+        },
+        { preventScroll: true }
+      );
       onSubmitted?.();
     },
     [
@@ -1349,6 +1359,8 @@ function HouseholdRsvpWorkspaceComponent({
       legacyStandingDietary,
       onSubmitted,
       partyDrafts,
+      prefersReducedMotion,
+      requestFocusHandoff,
       rsvpManager,
       storageKey,
     ]

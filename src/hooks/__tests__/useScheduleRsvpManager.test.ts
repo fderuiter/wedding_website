@@ -1350,4 +1350,206 @@ describe('useScheduleRsvpManager', () => {
       maskedEmail: 'e***a@example.com',
     });
   });
+
+  it('builds a complete household receipt snapshot on submitSingle in relational mode and excludes unsaved dirty edits', async () => {
+    const members = [
+      { id: 'm-1', fullName: 'Alex Rivera', role: 'PRIMARY' as const },
+      { id: 'm-2', fullName: 'Jordan Rivera', role: 'PARTNER' as const },
+    ];
+
+    const initialEvents = [
+      {
+        id: 'se-ceremony',
+        title: 'Wedding Ceremony',
+        mealOptions: [],
+        userRsvp: {
+          status: 'attending' as const,
+          plusOneCount: 1,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          memberRsvps: [
+            { householdMemberId: 'm-1', status: 'attending' as const, mealOptionId: '', dietaryNotes: '' },
+            { householdMemberId: 'm-2', status: 'attending' as const, mealOptionId: '', dietaryNotes: '' },
+          ],
+        },
+      },
+      {
+        id: 'se-brunch',
+        title: 'Farewell Brunch',
+        mealOptions: [],
+        userRsvp: null,
+      },
+      {
+        id: 'se-afterparty',
+        title: 'After Party',
+        mealOptions: [],
+        userRsvp: null,
+      },
+    ];
+
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'rsvp-brunch',
+            subEventId: 'se-brunch',
+            status: 'declined',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            memberRsvps: [
+              { householdMemberId: 'm-1', status: 'declined', mealOptionId: '', dietaryNotes: '' },
+              { householdMemberId: 'm-2', status: 'declined', mealOptionId: '', dietaryNotes: '' },
+            ],
+          },
+        ],
+        emailReceipt: {
+          status: 'sent',
+          maskedEmail: 'a***x@example.com',
+        },
+      }),
+    });
+
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        initialEvents,
+        householdMembers: members,
+      })
+    );
+
+    // Dirty se-brunch to declined (will be saved) AND dirty se-afterparty (unsaved!)
+    act(() => {
+      result.current.updateAllMembersRsvp('se-brunch', 'declined');
+      result.current.updateAllMembersRsvp('se-afterparty', 'attending');
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.submitSingle('se-brunch');
+    });
+
+    expect(ok).toBe(true);
+    const receipt = result.current.lastReceipt;
+    expect(receipt).not.toBeNull();
+    expect(receipt!.submissionScope).toBe('single');
+    expect(receipt!.updatedEventId).toBe('se-brunch');
+    expect(receipt!.updatedEventTitle).toBe('Farewell Brunch');
+    expect(receipt!.savedEventCount).toBe(2);
+    expect(receipt!.skippedEventCount).toBe(1);
+    expect(receipt!.events.map((e) => e.subEventId)).toEqual(['se-ceremony', 'se-brunch']);
+    expect(receipt!.events[0]).toEqual(
+      expect.objectContaining({
+        subEventId: 'se-ceremony',
+        status: 'attending',
+        attendingCount: 2,
+        totalMembers: 2,
+      })
+    );
+    expect(receipt!.events[1]).toEqual(
+      expect.objectContaining({
+        subEventId: 'se-brunch',
+        status: 'declined',
+        attendingCount: 0,
+        totalMembers: 2,
+      })
+    );
+  });
+
+  it('builds a complete household receipt snapshot on submitSingle in legacy mode with zero skipped when all events are saved', async () => {
+    const legacyEvents = [
+      {
+        id: 'se-ceremony',
+        title: 'Wedding Ceremony',
+        mealOptions: [],
+        userRsvp: {
+          status: 'attending' as const,
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+        },
+      },
+      {
+        id: 'se-brunch',
+        title: 'Farewell Brunch',
+        mealOptions: [],
+        userRsvp: null,
+      },
+    ];
+
+    let resolveFetch!: (val: unknown) => void;
+    (global.fetch as jest.Mock).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        initialEvents: legacyEvents,
+      })
+    );
+
+    // Dirty brunch to declined and submit single
+    act(() => {
+      result.current.updateRsvp('se-brunch', { status: 'declined' });
+    });
+
+    let submitPromise!: Promise<boolean>;
+    act(() => {
+      submitPromise = result.current.submitSingle('se-brunch');
+    });
+
+    // While submitSingle is in flight, make an unsaved dirty edit to se-ceremony
+    act(() => {
+      result.current.updateRsvp('se-ceremony', { status: 'declined' });
+    });
+
+    await act(async () => {
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          success: true,
+          data: [
+            {
+              id: 'rsvp-brunch',
+              subEventId: 'se-brunch',
+              status: 'declined',
+              plusOneCount: 0,
+              dietaryNotes: '',
+            },
+          ],
+          emailReceipt: null,
+        }),
+      });
+      const ok = await submitPromise;
+      expect(ok).toBe(true);
+    });
+
+    const receipt = result.current.lastReceipt;
+    expect(receipt).not.toBeNull();
+    expect(receipt!.submissionScope).toBe('single');
+    expect(receipt!.updatedEventId).toBe('se-brunch');
+    expect(receipt!.updatedEventTitle).toBe('Farewell Brunch');
+    expect(receipt!.savedEventCount).toBe(2);
+    expect(receipt!.skippedEventCount).toBe(0);
+    // se-ceremony in the receipt must reflect its persisted 'attending' baseline, not the unsaved dirty 'declined' edit
+    expect(receipt!.events).toEqual([
+      expect.objectContaining({
+        subEventId: 'se-ceremony',
+        status: 'attending',
+        attendingCount: 1,
+      }),
+      expect.objectContaining({
+        subEventId: 'se-brunch',
+        status: 'declined',
+        attendingCount: 0,
+      }),
+    ]);
+  });
 });

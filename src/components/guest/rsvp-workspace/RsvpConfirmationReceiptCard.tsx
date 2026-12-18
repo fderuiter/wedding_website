@@ -67,6 +67,30 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
     [events]
   );
 
+  const eventIndexById = useMemo(
+    () => new Map(events.map((ev, index) => [ev.id, index])),
+    [events]
+  );
+
+  const orderedReceiptEvents = useMemo(() => {
+    if (receipt.events.length <= 1) return receipt.events;
+    return receipt.events
+      .map((evSummary, receiptIndex) => ({
+        evSummary,
+        receiptIndex,
+        scheduleIndex: eventIndexById.get(evSummary.subEventId),
+      }))
+      .sort((a, b) => {
+        if (a.scheduleIndex !== undefined && b.scheduleIndex !== undefined) {
+          return a.scheduleIndex - b.scheduleIndex;
+        }
+        if (a.scheduleIndex !== undefined) return -1;
+        if (b.scheduleIndex !== undefined) return 1;
+        return a.receiptIndex - b.receiptIndex;
+      })
+      .map((entry) => entry.evSummary);
+  }, [eventIndexById, receipt.events]);
+
   const hasExportableAttendingEvent = useMemo(() => {
     if (!showAddToCalendar) return false;
     return receipt.events.some((evSummary) => {
@@ -96,13 +120,29 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
     }
   };
 
+  const isSingleSave = receipt.submissionScope === 'single';
+  const updatedEventTitle = isSingleSave
+    ? (receipt.updatedEventTitle?.trim() ||
+      (receipt.updatedEventId
+        ? (eventById.get(receipt.updatedEventId)?.title?.trim() ||
+          receipt.events.find((ev) => ev.subEventId === receipt.updatedEventId)?.title?.trim())
+        : undefined))
+    : undefined;
+
   const savedCountLabel =
     receipt.skippedEventCount > 0
-      ? `Saved RSVPs for ${receipt.savedEventCount} event${receipt.savedEventCount === 1 ? '' : 's'} (${receipt.skippedEventCount} undecided skipped)`
+      ? isSingleSave
+        ? `Saved RSVPs for ${receipt.savedEventCount} event${receipt.savedEventCount === 1 ? '' : 's'} (${receipt.skippedEventCount} undecided)`
+        : `Saved RSVPs for ${receipt.savedEventCount} event${receipt.savedEventCount === 1 ? '' : 's'} (${receipt.skippedEventCount} undecided skipped)`
       : `Saved RSVPs for all ${receipt.savedEventCount} event${receipt.savedEventCount === 1 ? '' : 's'}`;
 
   const emailSubtitle = getEmailReceiptSubtitle(receipt);
-  const fullSubtitle = emailSubtitle ? `${savedCountLabel} · ${emailSubtitle}` : savedCountLabel;
+  const subtitleParts = [
+    ...(isSingleSave && updatedEventTitle ? [`Updated ${updatedEventTitle}`] : []),
+    savedCountLabel,
+    ...(emailSubtitle ? [emailSubtitle] : []),
+  ];
+  const fullSubtitle = subtitleParts.join(' · ');
 
   return (
     <section
@@ -193,7 +233,7 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
         </div>
       </div>
 
-      {!isCollapsed && receipt.events.length > 0 && (
+      {!isCollapsed && orderedReceiptEvents.length > 0 && (
         <div id={detailsId} data-testid="rsvp-receipt-details" className="mt-4 overflow-x-auto">
           <table aria-label="RSVP confirmation summary" className="w-full text-left border-collapse">
             <thead className="sr-only">
@@ -204,8 +244,12 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
               </tr>
             </thead>
             <tbody className="divide-y divide-emerald-200/80 dark:divide-emerald-800/60">
-              {receipt.events.map((evSummary) => {
+              {orderedReceiptEvents.map((evSummary) => {
                 const rawEvent = eventById.get(evSummary.subEventId);
+                const isUpdatedRow =
+                  isSingleSave &&
+                  Boolean(receipt.updatedEventId) &&
+                  evSummary.subEventId === receipt.updatedEventId;
                 const dateTimeLabel = rawEvent
                   ? formatWorkspaceEventDateTime(
                     rawEvent.startTime,
@@ -228,10 +272,26 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
                   <tr
                     key={evSummary.subEventId}
                     data-testid={`rsvp-receipt-row-${evSummary.subEventId}`}
+                    data-just-updated={isUpdatedRow ? 'true' : undefined}
+                    className={
+                      isUpdatedRow ? 'bg-emerald-100/70 dark:bg-emerald-900/40' : undefined
+                    }
                   >
-                    <td className="py-2.5 pr-4 align-top">
-                      <div className="text-sm font-semibold text-gray-900 dark:text-zinc-100">
-                        {evSummary.title}
+                    <td
+                      className={`py-2.5 pr-4 align-top ${isUpdatedRow ? 'pl-2.5 rounded-l-lg' : ''}`}
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-gray-900 dark:text-zinc-100">
+                          {evSummary.title}
+                        </span>
+                        {isUpdatedRow && (
+                          <span
+                            data-testid={`rsvp-receipt-updated-badge-${evSummary.subEventId}`}
+                            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white dark:bg-zinc-900 text-emerald-900 dark:text-emerald-100 border border-emerald-400 dark:border-emerald-700"
+                          >
+                            Just updated
+                          </span>
+                        )}
                       </div>
                       {evSummary.members.length > 1 && (
                         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-gray-700 dark:text-zinc-300">
@@ -259,7 +319,11 @@ export const RsvpConfirmationReceiptCard = memo(function RsvpConfirmationReceipt
                     <td className="py-2.5 px-3 text-xs sm:text-sm text-gray-700 dark:text-zinc-300 align-top whitespace-nowrap">
                       {dateTimeLabel || '—'}
                     </td>
-                    <td className="py-2.5 pl-3 text-right text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200 align-top">
+                    <td
+                      className={`py-2.5 pl-3 text-right text-xs sm:text-sm font-semibold text-emerald-900 dark:text-emerald-200 align-top ${
+                        isUpdatedRow ? 'pr-2.5 rounded-r-lg' : ''
+                      }`}
+                    >
                       {`${countSummary}${mealSummary}`}
                     </td>
                   </tr>
