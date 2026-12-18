@@ -64,6 +64,7 @@ jobs:
       amd64_digest: ${{ steps.inspect-ghcr.outputs.amd64_digest }}
       arm64_digest: ${{ steps.inspect-ghcr.outputs.arm64_digest }}
       source_index_digest: ${{ steps.inspect-ghcr.outputs.source_index_digest }}
+      promoted_sums_sha256: ${{ steps.extract-promoted.outputs.promoted_sums_sha256 }}
       image_repository: ${{ steps.meta.outputs.image_repository }}
       dockerhub_enabled: ${{ steps.meta.outputs.dockerhub_enabled }}
       revision: ${{ steps.meta.outputs.revision }}
@@ -355,6 +356,7 @@ jobs:
         run: bash scripts/ghcr-release-promotion.sh inspect-preflight
 
       - name: Extract & Verify Promoted GHCR Metadata
+        id: extract-promoted
         if: steps.inspect-ghcr.outputs.promote_existing == 'true'
         timeout-minutes: 5
         env:
@@ -380,6 +382,29 @@ jobs:
           fi
           bash scripts/ghcr-release-promotion.sh extract-promoted-sboms
           bash scripts/ghcr-release-promotion.sh mirror-promoted-digests
+          bash scripts/release-integrity.sh verify-spdx \
+            /tmp/oci-handoff/sbom-amd64.spdx.json \
+            /tmp/oci-handoff/sbom-arm64.spdx.json
+          bash scripts/release-integrity.sh generate-sums \
+            --dir /tmp/oci-handoff \
+            --output /tmp/oci-handoff/sha256-promoted.sums \
+            amd64.digest \
+            arm64.digest \
+            sbom-amd64.spdx.json \
+            sbom-arm64.spdx.json
+          bash scripts/release-integrity.sh verify-sums \
+            --dir /tmp/oci-handoff \
+            --manifest /tmp/oci-handoff/sha256-promoted.sums \
+            amd64.digest \
+            arm64.digest \
+            sbom-amd64.spdx.json \
+            sbom-arm64.spdx.json
+          PROMOTED_SUMS_SHA256=$(sha256sum /tmp/oci-handoff/sha256-promoted.sums | awk '{print $1}')
+          if [[ ! "$PROMOTED_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for /tmp/oci-handoff/sha256-promoted.sums."
+            exit 1
+          fi
+          echo "promoted_sums_sha256=${PROMOTED_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Verified Promoted Metadata Artifact
         if: steps.inspect-ghcr.outputs.promote_existing == 'true'
@@ -391,6 +416,7 @@ jobs:
             /tmp/oci-handoff/arm64.digest
             /tmp/oci-handoff/sbom-amd64.spdx.json
             /tmp/oci-handoff/sbom-arm64.spdx.json
+            /tmp/oci-handoff/sha256-promoted.sums
           if-no-files-found: error
           retention-days: 1
 
@@ -807,6 +833,7 @@ jobs:
         timeout-minutes: 5
         env:
           PROMOTE_EXISTING: ${{ needs.preflight.outputs.promote_existing }}
+          PROMOTED_SUMS_SHA256: ${{ needs.preflight.outputs.promoted_sums_sha256 }}
         run: |
           if [ -n "$(find /tmp/oci-handoff -type l -print -quit 2>/dev/null || true)" ]; then
             echo "::error::Symbolic links are forbidden inside /tmp/oci-handoff."
@@ -831,6 +858,46 @@ jobs:
                 exit 1
               fi
             done
+          else
+            if [[ ! "${PROMOTED_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+              echo "::error::Missing or invalid expected promoted checksum manifest digest '${PROMOTED_SUMS_SHA256:-}'."
+              exit 1
+            fi
+            SUMS_FILE="/tmp/oci-handoff/sha256-promoted.sums"
+            if [ ! -s "$SUMS_FILE" ]; then
+              echo "::error::Missing or empty promoted checksum manifest '${SUMS_FILE}'."
+              exit 1
+            fi
+            ACTUAL_PROMOTED_SUMS_SHA256=$(sha256sum "$SUMS_FILE" | awk '{print $1}')
+            if [ "$ACTUAL_PROMOTED_SUMS_SHA256" != "$PROMOTED_SUMS_SHA256" ]; then
+              echo "::error::Promoted checksum manifest digest mismatch (expected '${PROMOTED_SUMS_SHA256}', got '${ACTUAL_PROMOTED_SUMS_SHA256}')."
+              exit 1
+            fi
+            while IFS= read -r line || [ -n "$line" ]; do
+              if [[ "$line" == *$'\r'* ]] || [[ ! "$line" =~ ^[a-f0-9]{64}\ \ ([^/].+)$ ]]; then
+                echo "::error::Malformed entry in '${SUMS_FILE}'."
+                exit 1
+              fi
+              entry_path="${BASH_REMATCH[1]}"
+              if [[ "$entry_path" == *".."* ]] || [[ "$entry_path" == *"/"* ]]; then
+                echo "::error::Unexpected path '${entry_path}' in '${SUMS_FILE}'."
+                exit 1
+              fi
+            done < "$SUMS_FILE"
+            EXPECTED_LIST=$(printf '%s\n' \
+              "amd64.digest" \
+              "arm64.digest" \
+              "sbom-amd64.spdx.json" \
+              "sbom-arm64.spdx.json" | LC_ALL=C sort)
+            ACTUAL_LIST=$(sed 's/^[a-f0-9]\{64\}  //' "$SUMS_FILE" | LC_ALL=C sort)
+            if [ "$EXPECTED_LIST" != "$ACTUAL_LIST" ]; then
+              echo "::error::Checksum manifest '${SUMS_FILE}' does not match expected promoted handoff files."
+              exit 1
+            fi
+            if ! (cd /tmp/oci-handoff && sha256sum --check --strict "sha256-promoted.sums"); then
+              echo "::error::SHA-256 checksum verification failed for '${SUMS_FILE}'."
+              exit 1
+            fi
           fi
 
           for required_arch in amd64 arm64; do
