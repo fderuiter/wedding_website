@@ -1,4 +1,6 @@
-import { renderHook, act } from '@testing-library/react';
+import React from 'react';
+import { render, renderHook, act } from '@testing-library/react';
+import { renderToString } from 'react-dom/server';
 import { useReducedMotion } from '../useReducedMotion';
 
 describe('useReducedMotion', () => {
@@ -128,5 +130,43 @@ describe('useReducedMotion', () => {
 
     expect(undefinedResult.current).toBe(false);
     expect(() => unmountUndefined()).not.toThrow();
+  });
+
+  it('uses false server snapshot during SSR and hydrates cleanly when reduced motion is active on the client', () => {
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      onchange: null,
+      addEventListener: jest.fn(),
+      removeEventListener: jest.fn(),
+      dispatchEvent: jest.fn(),
+    }));
+
+    function ReducedMotionProbe() {
+      const reduced = useReducedMotion();
+      return React.createElement('span', { 'data-testid': 'probe' }, reduced ? 'reduced' : 'full');
+    }
+
+    const ssrHtml = renderToString(React.createElement(ReducedMotionProbe));
+    expect(ssrHtml).toContain('full');
+
+    const container = document.createElement('div');
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { getByTestId, unmount } = render(React.createElement(ReducedMotionProbe), {
+        container,
+        hydrate: true,
+      });
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(getByTestId('probe')).toHaveTextContent('reduced');
+      unmount();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      container.remove();
+    }
   });
 });

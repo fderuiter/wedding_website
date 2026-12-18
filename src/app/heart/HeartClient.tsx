@@ -461,7 +461,6 @@ export default function HeartClient({
   const [interacted, setInteracted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const prefersReducedMotion = useReducedMotion();
-  const [prevReducedMotion, setPrevReducedMotion] = useState(prefersReducedMotion);
   const [motionAnnouncement, setMotionAnnouncement] = useState('');
   const [scale, setScale] = useState(0.6);
   const [resetKey, setResetKey] = useState(0);
@@ -515,18 +514,34 @@ export default function HeartClient({
   const effectivePaused = prefersReducedMotion || isStaticPreset || isPaused;
   const canToggleMotion = !prefersReducedMotion && !isStaticPreset;
 
-  if (prevReducedMotion !== prefersReducedMotion) {
-    setPrevReducedMotion(prefersReducedMotion);
-    setMotionAnnouncement(
-      prefersReducedMotion
-        ? 'Reduced motion enabled. Animation paused.'
-        : isStaticPreset
-          ? 'Reduced motion disabled. Animation stays paused for Still Monument.'
-          : isPaused
-            ? 'Reduced motion disabled. Animation remains paused.'
-            : 'Reduced motion disabled. Animation resumed.',
-    );
-  }
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+
+    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (!mediaQuery?.addEventListener) {
+      return;
+    }
+
+    const handleChange = (event: MediaQueryListEvent) => {
+      setMotionAnnouncement(
+        event.matches
+          ? 'Reduced motion enabled. Animation paused.'
+          : isStaticPreset
+            ? 'Reduced motion disabled. Animation stays paused for Still Monument.'
+            : isPaused
+              ? 'Reduced motion disabled. Animation remains paused.'
+              : 'Reduced motion disabled. Animation resumed.',
+      );
+    };
+
+    mediaQuery.addEventListener('change', handleChange);
+
+    return () => {
+      mediaQuery.removeEventListener?.('change', handleChange);
+    };
+  }, [isStaticPreset, isPaused]);
 
   useEffect(() => {
     if (isAdminProp !== undefined || demo?.isDemoMode || typeof fetch !== 'function') {

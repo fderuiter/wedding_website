@@ -3,6 +3,7 @@ import { createRequire } from 'module';
 import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
+import { renderToString } from 'react-dom/server';
 import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { Heart3D } from '../components/Heart3D';
@@ -1855,5 +1856,61 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(resumeBtn).toHaveAttribute('aria-pressed', 'true');
     expect(resumeBtn).not.toHaveAttribute('aria-disabled');
     expect(statusRegion).toHaveTextContent('Classic Spin selected. Animation remains paused.');
+  });
+
+  it('hydrates SSR markup cleanly under prefers-reduced-motion: reduce without mismatch or initial announcement', () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: jest.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })),
+    });
+
+    const ssrHtml = renderToString(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+    expect(ssrHtml).toContain('Pause Animation');
+
+    const container = document.createElement('div');
+    container.innerHTML = ssrHtml;
+    document.body.appendChild(container);
+
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />, {
+        container,
+        hydrate: true,
+      });
+
+      const hydrationErrors = consoleErrorSpy.mock.calls
+        .map((args) => args.map(String).join(' '))
+        .filter((msg) => /hydrat|did not match|mismatch|#418|#425/i.test(msg));
+      expect(hydrationErrors).toEqual([]);
+
+      const reducedBtn = screen.getByRole('button', { name: /Reduced Motion Active/ });
+      expect(reducedBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(reducedBtn).toHaveAttribute('aria-disabled', 'true');
+
+      const statusRegion = screen.getByTestId('heart-animation-status');
+      expect(statusRegion).toHaveTextContent('');
+      expect(statusRegion).not.toHaveAttribute('role');
+
+      unmount();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      container.remove();
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
   });
 });
