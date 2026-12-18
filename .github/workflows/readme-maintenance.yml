@@ -29,6 +29,7 @@ on:
       - '.github/workflows/readme-maintenance.yml'
       - '.github/repo-metadata.json'
       - '.github/labels.json'
+      - '.github/starter-issues.json'
       - '.github/ISSUE_TEMPLATE/**'
       - 'scripts/sync-github-metadata.sh'
   workflow_dispatch:
@@ -91,12 +92,40 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Audit live GitHub repository metadata and social preview
+      - name: Audit live GitHub repository metadata, social preview, and starter issues
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REPO: ${{ github.repository }}
-        run: ./scripts/sync-github-metadata.sh --check --repo "${TARGET_REPO}"
+        run: |
+          output_file="$(mktemp)"
+          trap 'rm -f "${output_file}"' EXIT
+          set +e
+          ./scripts/sync-github-metadata.sh --check --repo "${TARGET_REPO}" >"${output_file}" 2>&1
+          status=$?
+          set -e
+          cat "${output_file}"
+          if [ "${status}" -ne 0 ]; then
+            {
+              echo "### Repository Metadata & Starter Issue Drift Detected (\`${TARGET_REPO}\`)"
+              echo ""
+              echo '```text'
+              cat "${output_file}"
+              echo '```'
+              echo ""
+              echo "#### Remediation"
+              echo "1. Sync repository metadata, labels, and seed missing starter issues locally:"
+              echo '   ```bash'
+              echo "   ./scripts/sync-github-metadata.sh --seed-starter-issues --repo ${TARGET_REPO}"
+              echo '   ```'
+              echo "2. If \`Drift [social_preview]\` was reported, upload \`docs/assets/social-preview.png\` in [Repository Settings](https://github.com/${TARGET_REPO}/settings)."
+              echo "3. Re-verify with:"
+              echo '   ```bash'
+              echo "   ./scripts/sync-github-metadata.sh --check --repo ${TARGET_REPO}"
+              echo '   ```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit "${status}"
+          fi
 
   refresh-visual-assets:
     if: github.event_name == 'workflow_dispatch'

@@ -1,0 +1,40 @@
+[
+  {
+    "title": "[Docs]: Add reverse-proxy TLS examples for Caddy and Traefik in DEPLOYMENT.md",
+    "labels": [
+      "good first issue",
+      "help wanted",
+      "documentation"
+    ],
+    "body": "## Goal\nAdd concise, copy-pasteable Caddy and Traefik reverse-proxy configuration snippets to `DEPLOYMENT.md` for self-hosters running Docker Compose.\n\n## Acceptance Criteria\n- [ ] Add Caddy and Traefik examples forwarding `Host` and `X-Forwarded-Proto` headers to port `3000`.\n- [ ] Note `ALLOWED_HOSTS` alignment for custom domains.\n- [ ] Pass `npm run check:links`, `npm run check:runbooks`, and `python3 scripts/check-doc-prose.py`.\n\nSee [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started."
+  },
+  {
+    "title": "[A11y/UX]: Add keyboard shortcut hint for closing the registry checkout modal",
+    "labels": [
+      "good first issue",
+      "help wanted",
+      "accessibility",
+      "ui/ux"
+    ],
+    "body": "## Goal\nSurface a subtle, accessible keyboard hint (e.g., `Esc` to close) in the registry checkout modal and verify focus returns to the triggering button when dismissed.\n\n## Acceptance Criteria\n- [ ] Verify `Esc` closes the modal and restores focus cleanly.\n- [ ] Confirm light and dark theme contrast meets WCAG 2.2 AA.\n- [ ] Pass `npm test`, `npm run lint`, and `npm run typecheck`.\n\nSee [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started."
+  },
+  {
+    "title": "[Deploy]: Add healthcheck troubleshooting table to DEPLOYMENT.md",
+    "labels": [
+      "good first issue",
+      "help wanted",
+      "deployment",
+      "documentation"
+    ],
+    "body": "## Goal\nDocument common `/api/live` and `/api/health` failure modes (database unreachable, missing `ADMIN_PASSWORD` hash, `ALLOWED_HOSTS` mismatch) with remediation steps.\n\n## Acceptance Criteria\n- [ ] Add a concise troubleshooting table referencing `npm run preflight:env`.\n- [ ] Pass `npm run check:links` and `npm run check:runbooks`.\n\nSee [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started."
+  },
+  {
+    "title": "[Feature]: Allow CSV export of dietary restrictions summary from Admin RSVP view",
+    "labels": [
+      "good first issue",
+      "help wanted",
+      "enhancement"
+    ],
+    "body": "## Goal\nAdd a focused dietary summary CSV export option in the Admin RSVP panel so couples can share meal counts with caterers quickly.\n\n## Acceptance Criteria\n- [ ] Reuse existing CSV escaping utilities and feature barrel boundaries.\n- [ ] Add unit tests covering special characters and empty dietary notes.\n- [ ] Pass `npm test`, `npm run typecheck`, `npm run lint`, and `npm run lint:unused`.\n\nSee [`CONTRIBUTING.md`](https://github.com/fderuiter/wedding_website/blob/main/CONTRIBUTING.md) to get started."
+  }
+]
