@@ -1,0 +1,31 @@
+title = "Wedding Website Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Allowlist intentional non-secret environment examples, identifier guardrails, synthetic test fixtures, and verified non-secret placeholders."
+paths = [
+  '''^\.env\.example$''',
+  '''^\.env\.test$''',
+  '''^scripts/check-personal-identifiers\.ts$''',
+  '''(^|/)__tests__/''',
+  '''\.test\.[jt]sx?$''',
+  '''^src/testing/''',
+  '''^src/mocks/''',
+]
+regexes = [
+  # Placeholder bearer token in docs/deployment/docker-vps.md cron example
+  '''replace-with-random-cron-secret''',
+  # UI placeholder string in admin Resend API key input
+  '''re_123456789\.\.\.''',
+  # CSS custom property name for 3D scene slider controls
+  '''--3d-extrusion-depth''',
+  # TypeScript union type alias in src/lib/theme/scene3d.ts
+  '''Scene3DNumericBound''',
+]
+commits = [
+  # Historical pre-template public shared album URLs in src/app/photos/page.tsx (removed when generalizing the template)
+  "24d858265dfbbaff4e717314a8c1311a63e50fa9",
+  "242f9b6ec174d06aeb786233dd117b08f9dba41e",
+]

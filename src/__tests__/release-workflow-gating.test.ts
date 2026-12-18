@@ -229,6 +229,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     for (const jobId of [
       'changes:',
       'dependency-review:',
+      'secret-scan:',
       'verify:',
       'docs-build:',
       'doc-drift-comment:',
@@ -476,6 +477,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const expectedVerificationJobs = [
       'changes',
       'dependency-review',
+      'secret-scan',
       'verify',
       'docs-build',
       'unit-test',
@@ -3487,6 +3489,7 @@ process.exit(1);
       IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
       DEPENDENCY_REVIEW_RESULT: 'success',
+      SECRET_SCAN_RESULT: 'success',
       VERIFY_RESULT: 'success',
       DOCS_BUILD_RESULT: 'success',
       UNIT_TEST_RESULT: 'success',
@@ -3568,6 +3571,7 @@ process.exit(1);
     for (const [envKey, jobName] of [
       ['CHANGES_RESULT', 'changes'],
       ['DEPENDENCY_REVIEW_RESULT', 'dependency-review'],
+      ['SECRET_SCAN_RESULT', 'secret-scan'],
       ['VERIFY_RESULT', 'verify'],
       ['DOCS_BUILD_RESULT', 'docs-build'],
       ['UNIT_TEST_RESULT', 'unit-test'],
@@ -5036,6 +5040,7 @@ process.exit(1);
       IS_PULL_REQUEST: 'true',
       CHANGES_RESULT: 'success',
       DEPENDENCY_REVIEW_RESULT: 'success',
+      SECRET_SCAN_RESULT: 'success',
       VERIFY_RESULT: 'success',
       DOCS_BUILD_RESULT: 'success',
       UNIT_TEST_RESULT: 'success',

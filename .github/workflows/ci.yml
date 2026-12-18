@@ -116,6 +116,80 @@ jobs:
           deny-licenses: GPL-2.0-only, LGPL-2.0-only, SSPL-1.0, BUSL-1.1
           comment-summary-in-pr: never
 
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install SHA-256 verified Gitleaks binary
+        timeout-minutes: 3
+        env:
+          GITLEAKS_VERSION: '8.30.1'
+          GITLEAKS_SHA256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb'
+        run: |
+          set -euo pipefail
+          GITLEAKS_TMPDIR="$(mktemp -d)"
+          GITLEAKS_ARCHIVE="${GITLEAKS_TMPDIR}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --connect-timeout 10 --max-time 60 \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+            -o "${GITLEAKS_ARCHIVE}"
+          echo "${GITLEAKS_SHA256}  ${GITLEAKS_ARCHIVE}" | sha256sum --check --strict
+          tar --no-same-owner --no-same-permissions -xzf "${GITLEAKS_ARCHIVE}" -C "${GITLEAKS_TMPDIR}" gitleaks
+          chmod +x "${GITLEAKS_TMPDIR}/gitleaks"
+          rm -f "${GITLEAKS_ARCHIVE}"
+          echo "${GITLEAKS_TMPDIR}" >> "$GITHUB_PATH"
+
+      - name: Run Gitleaks Secret Scan (Redacted)
+        timeout-minutes: 5
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          SCAN_RANGE=""
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if [ -n "${PR_BASE_SHA:-}" ] && [ -n "${PR_HEAD_SHA:-}" ] && \
+               git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null && \
+               git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null; then
+              SCAN_RANGE="${PR_BASE_SHA}..${PR_HEAD_SHA}"
+            fi
+          elif [ "${EVENT_NAME}" = "merge_group" ]; then
+            if [ -n "${MERGE_GROUP_BASE_SHA:-}" ] && [ -n "${MERGE_GROUP_HEAD_SHA:-}" ] && \
+               git cat-file -e "${MERGE_GROUP_BASE_SHA}^{commit}" 2>/dev/null && \
+               git cat-file -e "${MERGE_GROUP_HEAD_SHA}^{commit}" 2>/dev/null; then
+              SCAN_RANGE="${MERGE_GROUP_BASE_SHA}..${MERGE_GROUP_HEAD_SHA}"
+            fi
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            if [ -n "${PUSH_BEFORE_SHA:-}" ] && [ "${PUSH_BEFORE_SHA}" != "${ZERO_SHA}" ] && \
+               git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null && \
+               git cat-file -e "${GITHUB_SHA_VALUE}^{commit}" 2>/dev/null; then
+              SCAN_RANGE="${PUSH_BEFORE_SHA}..${GITHUB_SHA_VALUE}"
+            fi
+          fi
+
+          if [ -n "${SCAN_RANGE}" ]; then
+            echo "Scanning git commit range: ${SCAN_RANGE}"
+            gitleaks git --redact --no-banner --verbose --config .gitleaks.toml --log-opts="${SCAN_RANGE}" .
+          else
+            echo "Scanning full git history for event '${EVENT_NAME}'"
+            gitleaks git --redact --no-banner --verbose --config .gitleaks.toml .
+          fi
+
   verify:
     needs: [changes]
     runs-on: ubuntu-latest
@@ -1413,6 +1487,7 @@ jobs:
     needs:
       - changes
       - dependency-review
+      - secret-scan
       - verify
       - docs-build
       - unit-test
@@ -1439,6 +1514,7 @@ jobs:
           IS_PULL_REQUEST: ${{ github.event_name == 'pull_request' }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
+          SECRET_SCAN_RESULT: ${{ needs.secret-scan.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           DOCS_BUILD_RESULT: ${{ needs.docs-build.result }}
           UNIT_TEST_RESULT: ${{ needs.unit-test.result }}
@@ -1505,6 +1581,7 @@ jobs:
 
           check_required "changes" "$CHANGES_RESULT"
           check_conditional "dependency-review" "$DEPENDENCY_REVIEW_RESULT" "$IS_PULL_REQUEST"
+          check_required "secret-scan" "$SECRET_SCAN_RESULT"
           check_required "verify" "$VERIFY_RESULT"
           check_required "docs-build" "$DOCS_BUILD_RESULT"
 
