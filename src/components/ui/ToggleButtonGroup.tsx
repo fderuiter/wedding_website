@@ -123,8 +123,10 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
       : -1;
   const firstFocusableIndex = options.findIndex((opt) => !opt.disabled);
 
+  const shouldActivateOnFocus = activateOnFocus ?? mode === 'radiogroup';
+
   const rovingIndex =
-    mode === 'radiogroup'
+    mode === 'radiogroup' && shouldActivateOnFocus
       ? firstSelectedIndex >= 0
         ? firstSelectedIndex
         : firstFocusableIndex
@@ -133,8 +135,6 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
         : firstSelectedIndex >= 0
           ? firstSelectedIndex
           : firstFocusableIndex;
-
-  const shouldActivateOnFocus = activateOnFocus ?? mode === 'radiogroup';
 
   const triggerSelect = (opt: ToggleButtonOption<T>, e?: React.MouseEvent<HTMLButtonElement>) => {
     if (opt.disabled || isGroupBusy || opt.busy) {
@@ -196,6 +196,15 @@ export function ToggleButtonGroup<T extends string = string>(props: ToggleButton
         e.preventDefault();
         targetIndex = findLastEnabledIndex(options);
         break;
+      case ' ':
+      case 'Enter':
+        if (!shouldActivateOnFocus && !multiple && currentOpt) {
+          e.preventDefault();
+          if (!e.repeat) {
+            triggerSelect(currentOpt);
+          }
+        }
+        return;
       default:
         return;
     }

@@ -335,4 +335,92 @@ describe('ToggleButtonGroup', () => {
     const standalone = screen.getByRole('radiogroup', { name: 'Standalone attendance' });
     expect(standalone).not.toHaveAttribute('aria-describedby');
   });
+
+  it('supports manual activation in radiogroup mode when activateOnFocus is false (arrow/Home/End move focus without onChange; Space/Enter commit)', async () => {
+    const onChangeSpy = jest.fn();
+
+    function ManualActivationRadioGroup() {
+      const [val, setVal] = useState<'attending' | 'declined' | 'pending'>('attending');
+      return (
+        <div>
+          <span id="manual-rsvp-label">Attendance response</span>
+          <ToggleButtonGroup
+            mode="radiogroup"
+            activateOnFocus={false}
+            aria-labelledby="manual-rsvp-label"
+            value={val}
+            onChange={(next) => {
+              onChangeSpy(next);
+              setVal(next);
+            }}
+            options={rsvpOptions}
+          />
+        </div>
+      );
+    }
+
+    const { container } = render(<ManualActivationRadioGroup />);
+    const attending = screen.getByRole('radio', { name: 'Attending' });
+    const declined = screen.getByRole('radio', { name: 'Declined' });
+    const pending = screen.getByRole('radio', { name: 'Pending' });
+
+    expect(attending).toHaveAttribute('aria-checked', 'true');
+    expect(attending).toHaveAttribute('tabIndex', '0');
+    expect(declined).toHaveAttribute('tabIndex', '-1');
+    expect(pending).toHaveAttribute('tabIndex', '-1');
+
+    act(() => {
+      attending.focus();
+    });
+
+    // ArrowRight moves focus and roving tabIndex to Declined without invoking onChange
+    fireEvent.keyDown(attending, { key: 'ArrowRight' });
+    expect(declined).toHaveFocus();
+    expect(declined).toHaveAttribute('tabIndex', '0');
+    expect(attending).toHaveAttribute('tabIndex', '-1');
+    expect(attending).toHaveAttribute('aria-checked', 'true');
+    expect(declined).toHaveAttribute('aria-checked', 'false');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+
+    // End moves focus and roving tabIndex to Pending without invoking onChange
+    fireEvent.keyDown(declined, { key: 'End' });
+    expect(pending).toHaveFocus();
+    expect(pending).toHaveAttribute('tabIndex', '0');
+    expect(declined).toHaveAttribute('tabIndex', '-1');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+
+    // ArrowLeft moves focus back to Declined without invoking onChange
+    fireEvent.keyDown(pending, { key: 'ArrowLeft' });
+    expect(declined).toHaveFocus();
+    expect(declined).toHaveAttribute('tabIndex', '0');
+    expect(pending).toHaveAttribute('tabIndex', '-1');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+
+    // Home moves focus back to Attending without invoking onChange
+    fireEvent.keyDown(declined, { key: 'Home' });
+    expect(attending).toHaveFocus();
+    expect(attending).toHaveAttribute('tabIndex', '0');
+    expect(declined).toHaveAttribute('tabIndex', '-1');
+    expect(onChangeSpy).not.toHaveBeenCalled();
+
+    // Navigate to Declined and press Space to commit selection
+    fireEvent.keyDown(attending, { key: 'ArrowRight' });
+    expect(declined).toHaveFocus();
+    fireEvent.keyDown(declined, { key: ' ' });
+    expect(onChangeSpy).toHaveBeenCalledTimes(1);
+    expect(onChangeSpy).toHaveBeenCalledWith('declined');
+    expect(declined).toHaveAttribute('aria-checked', 'true');
+    expect(attending).toHaveAttribute('aria-checked', 'false');
+
+    // Navigate to Pending and press Enter to commit selection
+    fireEvent.keyDown(declined, { key: 'ArrowRight' });
+    expect(pending).toHaveFocus();
+    expect(onChangeSpy).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(pending, { key: 'Enter' });
+    expect(onChangeSpy).toHaveBeenCalledTimes(2);
+    expect(onChangeSpy).toHaveBeenLastCalledWith('pending');
+    expect(pending).toHaveAttribute('aria-checked', 'true');
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
 });

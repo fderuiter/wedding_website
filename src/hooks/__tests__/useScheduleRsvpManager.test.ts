@@ -619,10 +619,55 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateRsvp('event-dinner', { status: 'declined' });
     });
     const declinedState = result.current.getRsvpState('event-dinner').current;
-    expect(declinedState.plusOneCount).toBe(0);
-    expect(declinedState.mealSelections).toEqual([]);
-    expect(declinedState.customAnswers).toEqual({});
-    expect(declinedState.plusOneNames).toEqual([]);
+    expect(declinedState.status).toBe('declined');
+    expect(declinedState.plusOneCount).toBe(1);
+    expect(declinedState.mealSelections).toEqual(['m-salmon', 'm-beef']);
+    expect(declinedState.customAnswers).toEqual({ 'q-shuttle': 'Yes' });
+    expect(declinedState.plusOneNames).toEqual(['Jordan Taylor']);
+
+    // Submitting while declined strips hidden declined fields in the payload and clears them post-save
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            subEventId: 'event-dinner',
+            status: 'declined',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            mealSelections: [],
+            customAnswers: {},
+            plusOneNames: [],
+          },
+        ],
+      }),
+    });
+    await act(async () => {
+      await result.current.submitAll();
+    });
+    expect(global.fetch).toHaveBeenLastCalledWith('/api/rsvp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rsvps: [
+          {
+            subEventId: 'event-dinner',
+            status: 'declined',
+            plusOneCount: 0,
+            dietaryNotes: '',
+            mealSelections: [],
+            customAnswers: {},
+            plusOneNames: [],
+          },
+        ],
+      }),
+    });
+    const postSaveDeclinedState = result.current.getRsvpState('event-dinner').current;
+    expect(postSaveDeclinedState.plusOneCount).toBe(0);
+    expect(postSaveDeclinedState.mealSelections).toEqual([]);
+    expect(postSaveDeclinedState.customAnswers).toEqual({});
+    expect(postSaveDeclinedState.plusOneNames).toEqual([]);
   });
 
   it('rejects submitAll when status remains pending', async () => {
@@ -1091,7 +1136,7 @@ describe('useScheduleRsvpManager', () => {
     );
   });
 
-  it('supports updateAllMembersRsvp to toggle all members attending/declined, clears meals on declined, and returns structured receipt payload with emailReceipt from submitAll', async () => {
+  it('supports updateAllMembersRsvp to toggle all members attending/declined, strips meals on declined submission, and returns structured receipt payload with emailReceipt from submitAll', async () => {
     const members = [
       { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY' as const, displayOrder: 0 },
       { id: 'm-2', fullName: 'Marco Rivera', role: 'PARTNER' as const, displayOrder: 1 },
@@ -1172,7 +1217,7 @@ describe('useScheduleRsvpManager', () => {
       result.current.updateMemberRsvp('se-dinner', 'm-3', { mealOptionId: 'meal-pasta' });
     });
 
-    // Mark brunch attending with a meal, then bulk decline to verify meals are cleared
+    // Mark brunch attending with a meal, then bulk decline to verify meal is preserved in state until save
     act(() => {
       result.current.updateAllMembersRsvp('se-brunch', 'attending');
       result.current.updateMemberRsvp('se-brunch', 'm-1', { mealOptionId: 'meal-pancakes' });
@@ -1180,12 +1225,37 @@ describe('useScheduleRsvpManager', () => {
     });
     const brunchState = result.current.getRsvpState('se-brunch');
     expect(brunchState.current.status).toBe('declined');
-    expect(brunchState.current.memberRsvps?.every((m) => m.status === 'declined' && m.mealOptionId === '')).toBe(true);
+    expect(brunchState.current.memberRsvps?.every((m) => m.status === 'declined')).toBe(true);
+    expect(brunchState.current.memberRsvps?.[0]?.mealOptionId).toBe('meal-pancakes');
 
     let receipt = null as Awaited<ReturnType<typeof result.current.submitAll>>;
     await act(async () => {
       receipt = await result.current.submitAll();
     });
+
+    const submittedBody = JSON.parse(
+      ((global.fetch as jest.Mock).mock.calls[0]?.[1]?.body as string) ?? '{}'
+    );
+    const brunchPayload = submittedBody.rsvps.find(
+      (r: { subEventId: string }) => r.subEventId === 'se-brunch'
+    );
+    expect(brunchPayload).toEqual(
+      expect.objectContaining({
+        subEventId: 'se-brunch',
+        status: 'declined',
+        mealSelections: [],
+        memberRsvps: [
+          expect.objectContaining({ householdMemberId: 'm-1', status: 'declined', mealOptionId: null }),
+          expect.objectContaining({ householdMemberId: 'm-2', status: 'declined', mealOptionId: null }),
+          expect.objectContaining({ householdMemberId: 'm-3', status: 'declined', mealOptionId: null }),
+        ],
+      })
+    );
+    expect(
+      result.current
+        .getRsvpState('se-brunch')
+        .current.memberRsvps?.every((m) => m.status === 'declined' && m.mealOptionId === '')
+    ).toBe(true);
 
     expect(receipt).not.toBeNull();
     const resolvedReceipt = receipt!;
@@ -1551,5 +1621,368 @@ describe('useScheduleRsvpManager', () => {
         attendingCount: 0,
       }),
     ]);
+  });
+
+  it('preserves relational member mealOptionId, dietaryNotes, and event customAnswers across Attending -> Declined -> Attending', () => {
+    const members = [
+      { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY' as const, displayOrder: 0 },
+    ];
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        householdMembers: members,
+        initialEvents: [
+          {
+            id: 'se-dinner',
+            title: 'Reception Dinner',
+            mealOptions: [{ id: 'meal-salmon', label: 'Salmon', dietaryTags: [] }],
+            customQuestions: [
+              { id: 'q-song', prompt: 'Song request', type: 'text', required: false, options: [] },
+            ],
+            userRsvp: null,
+          },
+        ],
+      })
+    );
+
+    act(() => {
+      result.current.updateMemberRsvp('se-dinner', 'm-1', {
+        status: 'attending',
+        mealOptionId: 'meal-salmon',
+        dietaryNotes: 'No shellfish',
+      });
+      result.current.updateRsvp('se-dinner', {
+        customAnswers: { 'q-song': 'September' },
+      });
+    });
+
+    act(() => {
+      result.current.updateMemberRsvp('se-dinner', 'm-1', { status: 'declined' });
+    });
+
+    expect(result.current.getRsvpState('se-dinner').current.status).toBe('declined');
+    expect(result.current.getRsvpState('se-dinner').current.memberRsvps?.[0]).toEqual(
+      expect.objectContaining({
+        householdMemberId: 'm-1',
+        status: 'declined',
+        mealOptionId: 'meal-salmon',
+        dietaryNotes: 'No shellfish',
+      })
+    );
+    expect(result.current.getRsvpState('se-dinner').current.customAnswers).toEqual({
+      'q-song': 'September',
+    });
+
+    // Toggling back to Attending restores all selections intact
+    act(() => {
+      result.current.updateMemberRsvp('se-dinner', 'm-1', { status: 'attending' });
+    });
+
+    const restored = result.current.getRsvpState('se-dinner').current;
+    expect(restored.status).toBe('attending');
+    expect(restored.memberRsvps?.[0]).toEqual(
+      expect.objectContaining({
+        householdMemberId: 'm-1',
+        status: 'attending',
+        mealOptionId: 'meal-salmon',
+        dietaryNotes: 'No shellfish',
+      })
+    );
+    expect(restored.customAnswers).toEqual({ 'q-song': 'September' });
+  });
+
+  it('preserves all household member meals, dietaryNotes, and customAnswers across All Declined -> All Attending', () => {
+    const members = [
+      { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY' as const, displayOrder: 0 },
+      { id: 'm-2', fullName: 'Marco Rivera', role: 'PARTNER' as const, displayOrder: 1 },
+    ];
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        householdMembers: members,
+        initialEvents: [
+          {
+            id: 'se-dinner',
+            title: 'Reception Dinner',
+            mealOptions: [
+              { id: 'meal-salmon', label: 'Salmon', dietaryTags: [] },
+              { id: 'meal-risotto', label: 'Risotto', dietaryTags: [] },
+            ],
+            customQuestions: [
+              { id: 'q-shuttle', prompt: 'Need shuttle?', type: 'text', required: false, options: [] },
+            ],
+            userRsvp: null,
+          },
+        ],
+      })
+    );
+
+    act(() => {
+      result.current.updateAllMembersRsvp('se-dinner', 'attending');
+      result.current.updateMemberRsvp('se-dinner', 'm-1', {
+        mealOptionId: 'meal-salmon',
+        dietaryNotes: 'Dairy free',
+      });
+      result.current.updateMemberRsvp('se-dinner', 'm-2', {
+        mealOptionId: 'meal-risotto',
+        dietaryNotes: 'Nut allergy',
+      });
+      result.current.updateRsvp('se-dinner', {
+        customAnswers: { 'q-shuttle': 'Yes please' },
+      });
+    });
+
+    act(() => {
+      result.current.updateAllMembersRsvp('se-dinner', 'declined');
+    });
+    expect(result.current.getRsvpState('se-dinner').current.status).toBe('declined');
+
+    act(() => {
+      result.current.updateAllMembersRsvp('se-dinner', 'attending');
+    });
+
+    const restored = result.current.getRsvpState('se-dinner').current;
+    expect(restored.status).toBe('attending');
+    expect(restored.memberRsvps).toEqual([
+      expect.objectContaining({
+        householdMemberId: 'm-1',
+        status: 'attending',
+        mealOptionId: 'meal-salmon',
+        dietaryNotes: 'Dairy free',
+      }),
+      expect.objectContaining({
+        householdMemberId: 'm-2',
+        status: 'attending',
+        mealOptionId: 'meal-risotto',
+        dietaryNotes: 'Nut allergy',
+      }),
+    ]);
+    expect(restored.customAnswers).toEqual({ 'q-shuttle': 'Yes please' });
+  });
+
+  it('preserves legacy plusOneCount, mealSelections, plusOneNames, and customAnswers across Attending -> Declined -> Attending', () => {
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        maxPlusOnes: 2,
+        initialEvents: [
+          {
+            id: 'se-legacy',
+            title: 'Legacy Dinner',
+            mealOptions: [
+              { id: 'm-salmon', label: 'Salmon', dietaryTags: [] },
+              { id: 'm-beef', label: 'Beef', dietaryTags: [] },
+            ],
+            customQuestions: [
+              { id: 'q-song', prompt: 'Song', type: 'text', required: false, options: [] },
+            ],
+            userRsvp: null,
+          },
+        ],
+      })
+    );
+
+    act(() => {
+      result.current.updateRsvp('se-legacy', {
+        status: 'attending',
+        plusOneCount: 1,
+        mealSelections: ['m-salmon', 'm-beef'],
+        plusOneNames: ['Jordan Taylor'],
+        customAnswers: { 'q-song': 'Dancing Queen' },
+      });
+    });
+
+    act(() => {
+      result.current.updateRsvp('se-legacy', { status: 'declined' });
+    });
+    expect(result.current.getRsvpState('se-legacy').current.status).toBe('declined');
+
+    act(() => {
+      result.current.updateRsvp('se-legacy', { status: 'attending' });
+    });
+
+    const restored = result.current.getRsvpState('se-legacy').current;
+    expect(restored.status).toBe('attending');
+    expect(restored.plusOneCount).toBe(1);
+    expect(restored.mealSelections).toEqual(['m-salmon', 'm-beef']);
+    expect(restored.plusOneNames).toEqual(['Jordan Taylor']);
+    expect(restored.customAnswers).toEqual({ 'q-song': 'Dancing Queen' });
+  });
+
+  it('reports isDirty as false when toggling a saved Declined RSVP to Attending, editing fields, and returning to Declined', () => {
+    // 1. Relational mode
+    const members = [
+      { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY' as const, displayOrder: 0 },
+    ];
+    const { result: relResult } = renderHook(() =>
+      useScheduleRsvpManager({
+        householdMembers: members,
+        initialEvents: [
+          {
+            id: 'se-rel',
+            title: 'Dinner',
+            mealOptions: [{ id: 'm-salmon', label: 'Salmon', dietaryTags: [] }],
+            customQuestions: [
+              { id: 'q-1', prompt: 'Song', type: 'text', required: false, options: [] },
+            ],
+            userRsvp: {
+              status: 'declined',
+              plusOneCount: 0,
+              dietaryNotes: '',
+              memberRsvps: [
+                { householdMemberId: 'm-1', status: 'declined', mealOptionId: '', dietaryNotes: '' },
+              ],
+            },
+          },
+        ],
+      })
+    );
+
+    expect(relResult.current.getRsvpState('se-rel').isDirty).toBe(false);
+
+    act(() => {
+      relResult.current.updateMemberRsvp('se-rel', 'm-1', {
+        status: 'attending',
+        mealOptionId: 'm-salmon',
+        dietaryNotes: 'No dairy',
+      });
+      relResult.current.updateRsvp('se-rel', { customAnswers: { 'q-1': 'Hello' } });
+    });
+    expect(relResult.current.getRsvpState('se-rel').isDirty).toBe(true);
+
+    act(() => {
+      relResult.current.updateMemberRsvp('se-rel', 'm-1', { status: 'declined' });
+    });
+    expect(relResult.current.getRsvpState('se-rel').isDirty).toBe(false);
+    expect(relResult.current.dirtyCount).toBe(0);
+
+    // 2. Legacy mode
+    const { result: legacyResult } = renderHook(() =>
+      useScheduleRsvpManager({
+        maxPlusOnes: 1,
+        initialEvents: [
+          {
+            id: 'se-legacy',
+            title: 'Brunch',
+            mealOptions: [{ id: 'm-pancakes', label: 'Pancakes', dietaryTags: [] }],
+            userRsvp: {
+              status: 'declined',
+              plusOneCount: 0,
+              dietaryNotes: '',
+              mealSelections: [],
+              plusOneNames: [],
+              customAnswers: {},
+            },
+          },
+        ],
+      })
+    );
+
+    expect(legacyResult.current.getRsvpState('se-legacy').isDirty).toBe(false);
+
+    act(() => {
+      legacyResult.current.updateRsvp('se-legacy', {
+        status: 'attending',
+        plusOneCount: 1,
+        mealSelections: ['m-pancakes', 'm-pancakes'],
+        plusOneNames: ['Sam Lee'],
+        customAnswers: { 'q-1': 'Yes' },
+      });
+    });
+    expect(legacyResult.current.getRsvpState('se-legacy').isDirty).toBe(true);
+
+    act(() => {
+      legacyResult.current.updateRsvp('se-legacy', { status: 'declined' });
+    });
+    expect(legacyResult.current.getRsvpState('se-legacy').isDirty).toBe(false);
+    expect(legacyResult.current.dirtyCount).toBe(0);
+  });
+
+  it('clears hidden declined values from local state after successful save even when server returns empty data array, and preserves them across draft hydration while dirty', async () => {
+    const members = [
+      { id: 'm-1', fullName: 'Elena Rivera', role: 'PRIMARY' as const, displayOrder: 0 },
+    ];
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({
+        householdMembers: members,
+        initialEvents: [
+          {
+            id: 'se-dinner',
+            title: 'Dinner',
+            mealOptions: [{ id: 'm-salmon', label: 'Salmon', dietaryTags: [] }],
+            customQuestions: [
+              { id: 'q-1', prompt: 'Song', type: 'text', required: false, options: [] },
+            ],
+            userRsvp: {
+              status: 'attending',
+              plusOneCount: 0,
+              dietaryNotes: '',
+              customAnswers: { 'q-1': 'September' },
+              memberRsvps: [
+                {
+                  householdMemberId: 'm-1',
+                  status: 'attending',
+                  mealOptionId: 'm-salmon',
+                  dietaryNotes: 'No nuts',
+                },
+              ],
+            },
+          },
+        ],
+      })
+    );
+
+    // Hydrate a dirty draft that has declined status alongside preserved selections
+    act(() => {
+      result.current.hydrateDraftEvents({
+        'se-dinner': {
+          status: 'declined',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: { 'q-1': 'September' },
+          plusOneNames: [],
+          memberRsvps: [
+            {
+              householdMemberId: 'm-1',
+              status: 'declined',
+              mealOptionId: 'm-salmon',
+              dietaryNotes: 'No nuts',
+            },
+          ],
+        },
+      });
+    });
+
+    expect(result.current.getRsvpState('se-dinner').isDirty).toBe(true);
+    expect(result.current.getRsvpState('se-dinner').current.memberRsvps?.[0]?.mealOptionId).toBe(
+      'm-salmon'
+    );
+    expect(result.current.getRsvpState('se-dinner').current.customAnswers).toEqual({
+      'q-1': 'September',
+    });
+
+    // Save the declined RSVP with empty data array returned from server
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ success: true, data: [] }),
+    });
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.submitSingle('se-dinner');
+    });
+    expect(ok).toBe(true);
+
+    // Post-save local state clears hidden declined values
+    const saved = result.current.getRsvpState('se-dinner');
+    expect(saved.isDirty).toBe(false);
+    expect(saved.current.status).toBe('declined');
+    expect(saved.current.customAnswers).toEqual({});
+    expect(saved.current.memberRsvps?.[0]).toEqual(
+      expect.objectContaining({
+        householdMemberId: 'm-1',
+        status: 'declined',
+        mealOptionId: '',
+        dietaryNotes: '',
+      })
+    );
   });
 });

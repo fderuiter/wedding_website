@@ -176,6 +176,7 @@ const WorkspaceEventMemberRow = memo(function WorkspaceEventMemberRow({
         >
           <ToggleButtonGroup
             mode="radiogroup"
+            activateOnFocus={false}
             aria-label={`Attendance for ${displayMemberName} at ${eventTitle}`}
             aria-invalid={memberStatusError ? true : undefined}
             data-rsvp-status-invalid={memberStatusError ? 'true' : undefined}
@@ -949,6 +950,7 @@ export const WorkspaceEventCard = memo(function WorkspaceEventCard({
       <FormGroup state={statusFieldError ? 'error' : 'default'} busy={isControlDisabled}>
         <ToggleButtonGroup
           mode="radiogroup"
+          activateOnFocus={false}
           aria-labelledby={`workspace-event-heading-${surfaceId}-${event.id}`}
           aria-invalid={statusFieldError ? true : undefined}
           busy={isControlDisabled}
