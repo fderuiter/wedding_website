@@ -101,7 +101,7 @@ describe('scripts/jest/cli-options.mjs & jest.config.mjs coverageThreshold scopi
     ).toBe(false);
   });
 
-  it('applies coverageThreshold.global in jest.config.mjs on unfiltered coverage runs and omits it on targeted runs', () => {
+  it('applies coverageThreshold (global and security-path floors) in jest.config.mjs on unfiltered coverage runs and omits it on targeted runs', () => {
     const probeScript = `
       import defaultCfgPromise from './jest.config.mjs';
       const cfg = await defaultCfgPromise;
@@ -126,9 +126,27 @@ describe('scripts/jest/cli-options.mjs & jest.config.mjs coverageThreshold scopi
     expect(runConfigProbe(['--coverage'])).toEqual({
       global: {
         branches: 68,
-        functions: 0,
+        functions: 80,
         lines: 80,
-        statements: 0,
+        statements: 80,
+      },
+      './src/core/auth/': {
+        branches: 78,
+        functions: 90,
+        lines: 85,
+        statements: 85,
+      },
+      './src/middleware.ts': {
+        branches: 88,
+        functions: 95,
+        lines: 92,
+        statements: 92,
+      },
+      './src/utils/ssrf.ts': {
+        branches: 82,
+        functions: 90,
+        lines: 86,
+        statements: 86,
       },
     });
     expect(runConfigProbe(['--coverage', 'src/utils/__tests__/ApiError.test.ts'])).toBeNull();

@@ -89,10 +89,10 @@ describe('SeatingTableAdminService Auto-Assign Bulk Integration', () => {
     }
     await realPrisma.invitationCode.createMany({ data: guestData });
 
-    // 3. Execute autoAssignSeats and measure duration
-    const startTime = Date.now();
+    // 3. Execute autoAssignSeats and measure duration using monotonic clock
+    const startTime = performance.now();
     const result = await service.autoAssignSeats('BulkTestAuthor');
-    const executionTimeMs = Date.now() - startTime;
+    const executionTimeMs = performance.now() - startTime;
 
     expect(result.assignedCount).toBe(500);
     expect(result.unassignedCount).toBe(0);

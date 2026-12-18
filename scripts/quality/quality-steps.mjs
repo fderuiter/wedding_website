@@ -99,6 +99,13 @@ export const staticSteps = [
       'Version parity drift detected between package.json, package-lock.json, and CHANGELOG.md.\nRun "npm run check:version-parity" locally (or "npx tsx scripts/prepare-release.ts <X.Y.Z>" when cutting a release) so package.json, package-lock.json, and the latest versioned heading in CHANGELOG.md share the same three-part SemVer version.',
   },
   {
+    name: 'Check Runtime EOL Dates',
+    script: 'check:runtime-eol',
+    command: 'npm run check:runtime-eol',
+    remediation:
+      'A pinned Node.js, Debian, or PostgreSQL runtime has passed its supported EOL date (or is missing from the checked-in EOL manifest).\nRun "npm run check:runtime-eol" locally and upgrade the affected runtime pin or update explicit LTS acknowledgment metadata in "scripts/check-runtime-eol.ts".',
+  },
+  {
     name: 'Verify Documentation Synchronization',
     script: 'check:doc-sync',
     command: 'npm run check:doc-sync',

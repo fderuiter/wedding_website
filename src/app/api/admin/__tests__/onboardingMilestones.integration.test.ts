@@ -115,16 +115,24 @@ describe('GET /api/admin/onboarding-milestones (PostgreSQL integration)', () => 
       modules: ['registry', 'guests', 'seating', 'faqs'],
     });
 
-    // Warm up connection pool once, then measure milestone detection latency
+    // Warm up connection pool once, then measure milestone detection latency across
+    // multiple samples and assert on the median to avoid single-sample GC/CPU-steal jitter
+    // on shared CI runners while keeping the 150ms latency budget intact.
     await GET(await makeAdminRequest(), {});
-    clearReactTestCache();
 
-    const startMs = performance.now();
-    const resWithOnlySample = await GET(await makeAdminRequest(), {});
-    const elapsedMs = performance.now() - startMs;
-
-    expect(resWithOnlySample.status).toBe(200);
-    expect(elapsedMs).toBeLessThan(150);
+    const latencySamplesMs: number[] = [];
+    let resWithOnlySample!: Response;
+    for (let i = 0; i < 5; i += 1) {
+      clearReactTestCache();
+      const request = await makeAdminRequest();
+      const startMs = performance.now();
+      resWithOnlySample = await GET(request, {});
+      latencySamplesMs.push(performance.now() - startMs);
+      expect(resWithOnlySample.status).toBe(200);
+    }
+    latencySamplesMs.sort((a, b) => a - b);
+    const medianElapsedMs = latencySamplesMs[Math.floor(latencySamplesMs.length / 2)]!;
+    expect(medianElapsedMs).toBeLessThan(150);
 
     const sampleOnlyBody = await resWithOnlySample.json();
     expect(sampleOnlyBody.completedCount).toBe(1);

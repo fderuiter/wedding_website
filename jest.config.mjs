@@ -182,9 +182,27 @@ export default (async () => {
         coverageThreshold: {
           global: {
             branches: 68,
-            functions: 0,
+            functions: 80,
             lines: 80,
-            statements: 0,
+            statements: 80,
+          },
+          './src/core/auth/': {
+            branches: 78,
+            functions: 90,
+            lines: 85,
+            statements: 85,
+          },
+          './src/middleware.ts': {
+            branches: 88,
+            functions: 95,
+            lines: 92,
+            statements: 92,
+          },
+          './src/utils/ssrf.ts': {
+            branches: 82,
+            functions: 90,
+            lines: 86,
+            statements: 86,
           },
         },
       }

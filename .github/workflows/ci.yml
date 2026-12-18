@@ -1232,7 +1232,11 @@ jobs:
             --coverage-out coverage/lcov.info \
             --expected-shards 4 \
             --min-lines 80 \
-            --min-branches 68
+            --min-branches 68 \
+            --min-functions 80 \
+            --path-threshold "src/core/auth/:lines=85,branches=78,functions=90" \
+            --path-threshold "src/middleware.ts:lines=92,branches=88,functions=95" \
+            --path-threshold "src/utils/ssrf.ts:lines=86,branches=82,functions=90"
       - name: Upload Merged Test Coverage
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
