@@ -10,7 +10,9 @@ import {
   UntrustedTriggerInfo,
 } from './action-pins/condition-parser';
 import {
+  CallerStepContext,
   collectScalarStrings,
+  evaluateCallerStepPolicies,
   evaluateForbiddenGcpAuth,
   evaluateStepPolicies,
 } from './action-pins/step-policy-evaluator';
@@ -24,7 +26,10 @@ import {
   Violation,
 } from './action-pins/types';
 import { verifyUpstreamPins } from './action-pins/upstream-verifier';
-import { validateUsesPair } from './action-pins/uses-validator';
+import {
+  resolveLocalCompositeActionManifest,
+  validateUsesPair,
+} from './action-pins/uses-validator';
 
 const WORKFLOWS_DIR = path.join(process.cwd(), '.github', 'workflows');
 
@@ -34,33 +39,41 @@ const REMEDIATION_STEPS = [
   'Every third-party uses: directive must include an inline "# v..." version comment:\n   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1',
   'Local workflow and composite action references (starting with ./) do not require commit SHAs, and composite actions in .github/actions/**/action.yml must also pin third-party actions to 40-character commit SHAs.',
   'Concurrency blocks must never declare the unsupported "queue" key (GitHub Actions only supports "group" and "cancel-in-progress").',
-  'Every job invoking actions/deploy-pages must set concurrency: { group: github-pages, cancel-in-progress: false }.',
+  'Every job invoking actions/deploy-pages (directly or via local composite actions) must set concurrency: { group: github-pages, cancel-in-progress: false }.',
   'deploy.yml must define a top-level non-canceling concurrency block (group + cancel-in-progress: false) to serialize overlapping release runs.',
   'Workflows must authenticate to Google Cloud via keyless OIDC Workload Identity Federation (vars.GCP_WORKLOAD_IDENTITY_PROVIDER and vars.GCP_SERVICE_ACCOUNT) and must never declare, forward, or consume GCP_SA_KEY or credentials_json.',
   'Every runs-on job must declare an integer "timeout-minutes" between 1 and 60 (reusable workflow caller jobs with uses: and no runs-on are exempt), and any step "timeout-minutes" must be an integer strictly less than its enclosing job "timeout-minutes".',
   'Step "run" scripts and "actions/github-script" "with.script" blocks must bind GitHub Actions expressions via "env:" (reading "process.env" in github-script) instead of interpolating "${{ ... }}" directly.',
-  'Jobs triggered directly or via local workflow_call by untrusted events (pull_request, pull_request_target, workflow_run) must not execute actions/checkout, npm, or repository scripts while holding write permissions.',
+  'Jobs triggered directly or via local workflow_call by untrusted events (pull_request, pull_request_target, workflow_run) must not execute actions/checkout, npm, repository scripts, or unguarded crazy-max/ghaction-github-runtime while holding write permissions (including across local composite actions).',
   'Reusable workflow callers must pass minimal explicit secret maps instead of "secrets: inherit", and workflow_call.secrets must omit unused secret declarations.',
   'Every "docker login" command and "docker/login-action" step must isolate credentials to a temporary DOCKER_CONFIG directory (mktemp -d) and delete it before later steps run.',
-  'publish-artifact.yml must isolate BuildKit GHA cache scopes under "release-*" and validate cache tar archives before extraction; webhook curl calls must never follow redirects (--location / -L).',
+  'publish-artifact.yml (including local composite actions it invokes) must isolate BuildKit GHA cache scopes under "release-*" and validate cache tar archives before extraction; webhook curl calls must never follow redirects (--location / -L).',
 ];
 
 function escapeRegExp(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function hasGithubPagesConcurrency(concurrencyNode: unknown): boolean {
-  if (!isMap(concurrencyNode)) {
-    return false;
+interface ScopedCompositeFilter {
+  scopedPaths: Set<string>;
+  reachingPaths: Set<string>;
+}
+
+function buildWorkflowTriggerInfos(
+  onNode: unknown,
+  propagatedTriggers: UntrustedTriggerInfo[]
+): UntrustedTriggerInfo[] {
+  const directTriggers = getUntrustedWorkflowTriggers(onNode);
+  const triggerInfos: UntrustedTriggerInfo[] = directTriggers.map((trigger) => ({
+    trigger,
+    viaWorkflowCall: false,
+  }));
+  for (const prop of propagatedTriggers) {
+    if (!triggerInfos.some((existing) => existing.trigger === prop.trigger)) {
+      triggerInfos.push(prop);
+    }
   }
-  const groupVal = getScalarString(concurrencyNode.get('group', true))?.trim();
-  const cancelNode: unknown = concurrencyNode.get('cancel-in-progress', true);
-  return (
-    groupVal === 'github-pages' &&
-    isScalar(cancelNode) &&
-    cancelNode.value === false &&
-    !concurrencyNode.has('queue')
-  );
+  return triggerInfos;
 }
 
 function evaluateAstPolicies(
@@ -72,7 +85,9 @@ function evaluateAstPolicies(
   violations: Violation[],
   pinnedOccurrences: PinnedActionOccurrence[],
   propagatedTriggers: UntrustedTriggerInfo[] = [],
-  baseDir?: string
+  baseDir?: string,
+  compositeRecordCache?: Map<string, ParsedWorkflowRecord>,
+  seenCallerViolations?: Set<string>
 ): void {
   if (!isMap(doc.contents)) {
     return;
@@ -114,24 +129,7 @@ function evaluateAstPolicies(
   };
 
   const onNode: unknown = doc.contents.get('on', true);
-  const directTriggers = getUntrustedWorkflowTriggers(onNode);
-  const triggerInfos: UntrustedTriggerInfo[] = directTriggers.map((trigger) => ({
-    trigger,
-    viaWorkflowCall: false,
-  }));
-  for (const prop of propagatedTriggers) {
-    if (!triggerInfos.some((existing) => existing.trigger === prop.trigger)) {
-      triggerInfos.push(prop);
-    }
-  }
-  const hasUntrustedTrigger = triggerInfos.length > 0;
-  const untrustedTriggerLabel = triggerInfos
-    .map((info) =>
-      info.viaWorkflowCall && info.callerChain
-        ? `${info.trigger} (via workflow_call from ${info.callerChain})`
-        : info.trigger
-    )
-    .join('/');
+  const triggerInfos = buildWorkflowTriggerInfos(onNode, propagatedTriggers);
   const topPermissionsNode: unknown = doc.contents.get('permissions', true);
   const topConcurrencyNode: unknown = doc.contents.get('concurrency', true);
 
@@ -424,156 +422,53 @@ function evaluateAstPolicies(
           `Step ${stepIdx + 1} in job "${jobId}" references the "secrets" context inside "if:", which GitHub Actions rejects at workflow parse time; pass secrets through a step env/output instead.`
         );
       }
-      const stepExcludesAllUntrustedTriggers =
-        hasUntrustedTrigger &&
-        triggerInfos.every(
-          (info) =>
-            conditionExcludesTrigger(jobIf, info.trigger, {
-              viaWorkflowCall: info.viaWorkflowCall,
-            }) ||
-            conditionExcludesTrigger(stepIf, info.trigger, {
-              viaWorkflowCall: info.viaWorkflowCall,
-            })
+
+      const callerContext: CallerStepContext = {
+        triggerInfos,
+        hasWritePermissions: jobHasWritePermissions,
+        effectiveJobConcurrency,
+        callerWorkflowFileName: fileName,
+        callerWorkflowRelPath: relPath,
+        callerJobId: jobId,
+        callerConditions: [jobIf],
+        compositeChain: [],
+      };
+
+      evaluateCallerStepPolicies({
+        stepNode,
+        stepPrefix: `jobs.${jobId}.steps[${stepIdx}]`,
+        usesRaw,
+        usesNode,
+        withNode,
+        runNode,
+        runScript,
+        stepEnvNode,
+        stepIf,
+        callerContext,
+        lineCounter,
+        lines,
+        relPath,
+        violations,
+        seenViolationKeys: seenCallerViolations,
+      });
+
+      const localCompositeManifest = resolveLocalCompositeActionManifest(
+        usesRaw,
+        baseDir
+      );
+      if (localCompositeManifest && baseDir) {
+        evaluateCompositeActionInCallerContext(
+          localCompositeManifest,
+          {
+            ...callerContext,
+            callerConditions: [jobIf, stepIf],
+          },
+          new Set<string>(),
+          compositeRecordCache ?? new Map<string, ParsedWorkflowRecord>(),
+          violations,
+          seenCallerViolations ?? new Set<string>(),
+          baseDir
         );
-
-      // Rule 2a: crazy-max/ghaction-github-runtime must be guarded against untrusted triggers
-      if (
-        hasUntrustedTrigger &&
-        (usesRaw === 'crazy-max/ghaction-github-runtime' ||
-          usesRaw.startsWith('crazy-max/ghaction-github-runtime@')) &&
-        !stepExcludesAllUntrustedTriggers
-      ) {
-        const guardHint = triggerInfos
-          .map((info) => `github.event_name != '${info.trigger}'`)
-          .join(' && ');
-        addAstViolation(
-          usesNode ?? stepNode,
-          usesRaw,
-          `crazy-max/ghaction-github-runtime must be guarded with "if: ${guardHint}" in ${untrustedTriggerLabel} workflows.`
-        );
-      }
-
-      // Rule 2b: Jobs running actions/checkout, npm, or repository scripts on untrusted triggers must not hold write permissions
-      if (
-        hasUntrustedTrigger &&
-        !stepExcludesAllUntrustedTriggers &&
-        jobHasWritePermissions &&
-        (usesRaw === 'actions/checkout' || usesRaw.startsWith('actions/checkout@'))
-      ) {
-        addAstViolation(
-          usesNode ?? stepNode,
-          `jobs.${jobId}.permissions`,
-          `Job "${jobId}" executes actions/checkout on ${untrustedTriggerLabel} while holding write permissions; isolate repository checkouts to read-only jobs and move write operations to a checkout-free job.`
-        );
-      }
-
-      if (
-        hasUntrustedTrigger &&
-        !stepExcludesAllUntrustedTriggers &&
-        jobHasWritePermissions &&
-        runScript &&
-        /\bnpm\s+(?:ci|install|i)\b/.test(runScript)
-      ) {
-        addAstViolation(
-          runNode ?? stepNode,
-          `jobs.${jobId}.permissions`,
-          `Job "${jobId}" executes npm install/ci on ${untrustedTriggerLabel} while holding write permissions; drop write scopes before running package scripts.`
-        );
-      } else if (
-        hasUntrustedTrigger &&
-        !stepExcludesAllUntrustedTriggers &&
-        jobHasWritePermissions &&
-        runScript &&
-        (/\bnpm\s+(?:run|exec|test|t)\b/.test(runScript) ||
-          /(?:^|[\s;&|()])(?:\.\/)?scripts\/[A-Za-z0-9_./-]+/.test(runScript))
-      ) {
-        addAstViolation(
-          runNode ?? stepNode,
-          `jobs.${jobId}.permissions`,
-          `Job "${jobId}" executes npm or repository scripts on ${untrustedTriggerLabel} while holding write permissions; move workspace script execution to a read-only preflight job.`
-        );
-      }
-
-      // Rule 3: Every actions/deploy-pages step must execute inside github-pages concurrency
-      if (
-        usesRaw === 'actions/deploy-pages' ||
-        usesRaw.startsWith('actions/deploy-pages@')
-      ) {
-        if (!hasGithubPagesConcurrency(effectiveJobConcurrency)) {
-          addAstViolation(
-            usesNode ?? stepNode,
-            usesRaw,
-            `Job "${jobId}" uses actions/deploy-pages without "github-pages" concurrency (group: github-pages, cancel-in-progress: false).`
-          );
-        }
-      }
-
-      // Rule 4: Workflow-only release cache isolation in publish-artifact.yml
-      if (fileName === 'publish-artifact.yml') {
-        if (
-          usesRaw === 'actions/cache' ||
-          usesRaw.startsWith('actions/cache@')
-        ) {
-          const keyVal = isMap(withNode)
-            ? getScalarString(withNode.get('key', true))?.trim() ?? ''
-            : '';
-          if (!keyVal.startsWith('release-')) {
-            addAstViolation(
-              usesNode ?? stepNode,
-              usesRaw,
-              'actions/cache in publish-artifact.yml must use a "release-" namespaced cache key.'
-            );
-          }
-          if (isMap(withNode) && withNode.has('restore-keys')) {
-            addAstViolation(
-              withNode.get('restore-keys', true) ?? usesNode ?? stepNode,
-              usesRaw,
-              'actions/cache in publish-artifact.yml must omit prefix "restore-keys" to enforce exact hash-locked cache hits.'
-            );
-          }
-        }
-
-        if (
-          usesRaw === 'docker/build-push-action' ||
-          usesRaw.startsWith('docker/build-push-action@')
-        ) {
-          for (const cacheField of ['cache-from', 'cache-to'] as const) {
-            const cacheFieldNode: unknown = isMap(withNode)
-              ? withNode.get(cacheField, true)
-              : undefined;
-            const cacheVal = getScalarString(cacheFieldNode)?.trim() ?? '';
-            if (cacheVal) {
-              const cacheEntries = cacheVal
-                .split(/\r?\n/)
-                .map((entry) => entry.trim())
-                .filter(Boolean);
-              const hasSharedGhaScope = cacheEntries.some(
-                (entry) =>
-                  /\btype=gha\b/.test(entry) &&
-                  !/\bscope=release-[^\s,]+/.test(entry)
-              );
-              if (hasSharedGhaScope) {
-                addAstViolation(
-                  cacheFieldNode ?? usesNode ?? stepNode,
-                  usesRaw,
-                  `docker/build-push-action "${cacheField}" in publish-artifact.yml must isolate BuildKit GitHub Actions caches under a "scope=release-..." cache scope.`
-                );
-              }
-            }
-          }
-        }
-
-        if (isMap(stepEnvNode) && stepEnvNode.has('GHA_CACHE_SCOPE')) {
-          const ghaScopeNode: unknown = stepEnvNode.get('GHA_CACHE_SCOPE', true);
-          const ghaScopeVal = getScalarString(ghaScopeNode)?.trim() ?? '';
-          if (!ghaScopeVal.startsWith('release-')) {
-            addAstViolation(
-              ghaScopeNode ?? stepEnvNode ?? stepNode,
-              `jobs.${jobId}.steps[${stepIdx}].env.GHA_CACHE_SCOPE`,
-              'GHA_CACHE_SCOPE in publish-artifact.yml must use a "release-" namespaced cache scope.'
-            );
-          }
-        }
       }
     }
   }
@@ -824,10 +719,310 @@ function discoverCompositeActionFiles(actionsDir: string): string[] {
   return results.sort();
 }
 
+function getOrParseCompositeRecord(
+  manifestPath: string,
+  baseDir: string,
+  cache: Map<string, ParsedWorkflowRecord>
+): ParsedWorkflowRecord | null {
+  const canonicalPath = path.resolve(manifestPath);
+  const cached = cache.get(canonicalPath);
+  if (cached) {
+    return cached;
+  }
+  try {
+    const parsed = parseWorkflowRecord(canonicalPath, baseDir);
+    cache.set(canonicalPath, parsed);
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function extractDirectCompositeTargets(record: ParsedWorkflowRecord): string[] {
+  if (!isMap(record.doc.contents)) {
+    return [];
+  }
+  const runsNode: unknown = record.doc.contents.get('runs', true);
+  if (!isMap(runsNode)) {
+    return [];
+  }
+  const stepsNode: unknown = runsNode.get('steps', true);
+  if (!isSeq(stepsNode)) {
+    return [];
+  }
+  const targets: string[] = [];
+  for (const stepNode of stepsNode.items) {
+    if (!isMap(stepNode)) {
+      continue;
+    }
+    const usesVal = getScalarString(stepNode.get('uses', true));
+    if (!usesVal) {
+      continue;
+    }
+    const resolved = resolveLocalCompositeActionManifest(usesVal, record.baseDir);
+    if (resolved) {
+      targets.push(path.resolve(resolved));
+    }
+  }
+  return targets;
+}
+
+function findCompositeActionsReachingTargets(
+  scopedPaths: Set<string>,
+  compositeRecordCache: Map<string, ParsedWorkflowRecord>
+): Set<string> {
+  const reverseEdges = new Map<string, Set<string>>();
+  for (const [parentPath, record] of compositeRecordCache.entries()) {
+    for (const childPath of extractDirectCompositeTargets(record)) {
+      let parents = reverseEdges.get(childPath);
+      if (!parents) {
+        parents = new Set<string>();
+        reverseEdges.set(childPath, parents);
+      }
+      parents.add(parentPath);
+    }
+  }
+
+  const reaching = new Set<string>();
+  const queue: string[] = [];
+  for (const scopedPath of scopedPaths) {
+    const canonical = path.resolve(scopedPath);
+    if (!reaching.has(canonical)) {
+      reaching.add(canonical);
+      queue.push(canonical);
+    }
+  }
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const parents = reverseEdges.get(current);
+    if (!parents) {
+      continue;
+    }
+    for (const parent of parents) {
+      if (!reaching.has(parent)) {
+        reaching.add(parent);
+        queue.push(parent);
+      }
+    }
+  }
+
+  return reaching;
+}
+
+function evaluateCompositeActionInCallerContext(
+  manifestPath: string,
+  callerContext: CallerStepContext,
+  activeCallStack: Set<string>,
+  compositeRecordCache: Map<string, ParsedWorkflowRecord>,
+  violations: Violation[],
+  seenCallerViolations: Set<string>,
+  baseDir: string,
+  scopedFilter?: ScopedCompositeFilter,
+  passedThroughScoped = false
+): void {
+  const canonicalPath = path.resolve(manifestPath);
+  if (activeCallStack.has(canonicalPath)) {
+    return;
+  }
+  if (
+    scopedFilter &&
+    !passedThroughScoped &&
+    !scopedFilter.reachingPaths.has(canonicalPath)
+  ) {
+    return;
+  }
+
+  const record = getOrParseCompositeRecord(
+    canonicalPath,
+    baseDir,
+    compositeRecordCache
+  );
+  if (!record || !isMap(record.doc.contents)) {
+    return;
+  }
+
+  const runsNode: unknown = record.doc.contents.get('runs', true);
+  if (!isMap(runsNode)) {
+    return;
+  }
+  const stepsNode: unknown = runsNode.get('steps', true);
+  if (!isSeq(stepsNode)) {
+    return;
+  }
+
+  const nowInScope =
+    !scopedFilter ||
+    passedThroughScoped ||
+    scopedFilter.scopedPaths.has(canonicalPath);
+
+  activeCallStack.add(canonicalPath);
+  try {
+    const nextChain = [...callerContext.compositeChain, record.relPath];
+    const stepCallerContext: CallerStepContext = {
+      ...callerContext,
+      compositeChain: nextChain,
+    };
+
+    for (let stepIdx = 0; stepIdx < stepsNode.items.length; stepIdx += 1) {
+      const stepNode: unknown = stepsNode.items[stepIdx];
+      if (!isMap(stepNode)) {
+        continue;
+      }
+
+      const stepUsesPair = findMapPair(stepNode, 'uses');
+      const usesNode: unknown = stepUsesPair?.value;
+      const usesRaw = getScalarString(usesNode)?.trim() ?? '';
+      const withNode: unknown = stepNode.get('with', true);
+      const runNode: unknown = stepNode.get('run', true);
+      const runScript = getScalarString(runNode);
+      const stepEnvNode: unknown = stepNode.get('env', true);
+      const stepIf = getConditionString(stepNode.get('if', true));
+
+      if (nowInScope) {
+        evaluateCallerStepPolicies({
+          stepNode,
+          stepPrefix: `runs.steps[${stepIdx}]`,
+          usesRaw,
+          usesNode,
+          withNode,
+          runNode,
+          runScript,
+          stepEnvNode,
+          stepIf,
+          callerContext: stepCallerContext,
+          lineCounter: record.lineCounter,
+          lines: record.lines,
+          relPath: record.relPath,
+          violations,
+          seenViolationKeys: seenCallerViolations,
+        });
+      }
+
+      const nestedManifest = resolveLocalCompositeActionManifest(
+        usesRaw,
+        record.baseDir
+      );
+      if (nestedManifest) {
+        evaluateCompositeActionInCallerContext(
+          nestedManifest,
+          {
+            ...stepCallerContext,
+            callerConditions: [...callerContext.callerConditions, stepIf],
+          },
+          activeCallStack,
+          compositeRecordCache,
+          violations,
+          seenCallerViolations,
+          record.baseDir,
+          scopedFilter,
+          nowInScope
+        );
+      }
+    }
+  } finally {
+    activeCallStack.delete(canonicalPath);
+  }
+}
+
+function evaluateWorkflowCompositeCallersOnly(
+  record: ParsedWorkflowRecord,
+  scopedFilter: ScopedCompositeFilter,
+  compositeRecordCache: Map<string, ParsedWorkflowRecord>,
+  violations: Violation[],
+  seenCallerViolations: Set<string>
+): void {
+  if (!isMap(record.doc.contents)) {
+    return;
+  }
+
+  const jobsNode: unknown = record.doc.contents.get('jobs', true);
+  if (!isMap(jobsNode)) {
+    return;
+  }
+
+  const onNode: unknown = record.doc.contents.get('on', true);
+  const propagatedList: UntrustedTriggerInfo[] = Array.from(
+    record.propagatedTriggers.entries()
+  ).map(([trigger, callerChain]) => ({
+    trigger,
+    viaWorkflowCall: true,
+    callerChain,
+  }));
+  const triggerInfos = buildWorkflowTriggerInfos(onNode, propagatedList);
+  const topPermissionsNode: unknown = record.doc.contents.get('permissions', true);
+  const topConcurrencyNode: unknown = record.doc.contents.get('concurrency', true);
+
+  for (const jobPair of jobsNode.items) {
+    if (!isPair(jobPair) || !isScalar(jobPair.key) || !isMap(jobPair.value)) {
+      continue;
+    }
+    const jobId = String(jobPair.key.value);
+    const jobMap = jobPair.value;
+    const stepsNode: unknown = jobMap.get('steps', true);
+    if (!isSeq(stepsNode)) {
+      continue;
+    }
+
+    const jobIf = getConditionString(jobMap.get('if', true));
+    const jobPermissionsNode: unknown = jobMap.has('permissions')
+      ? jobMap.get('permissions', true)
+      : topPermissionsNode;
+    const jobHasWritePermissions = permissionsHaveWriteScope(jobPermissionsNode);
+    const effectiveJobConcurrency: unknown = jobMap.has('concurrency')
+      ? jobMap.get('concurrency', true)
+      : topConcurrencyNode;
+
+    for (const stepNode of stepsNode.items) {
+      if (!isMap(stepNode)) {
+        continue;
+      }
+      const usesRaw = getScalarString(stepNode.get('uses', true))?.trim() ?? '';
+      if (!usesRaw) {
+        continue;
+      }
+      const localCompositeManifest = resolveLocalCompositeActionManifest(
+        usesRaw,
+        record.baseDir
+      );
+      if (!localCompositeManifest) {
+        continue;
+      }
+      const canonicalManifest = path.resolve(localCompositeManifest);
+      if (!scopedFilter.reachingPaths.has(canonicalManifest)) {
+        continue;
+      }
+      const stepIf = getConditionString(stepNode.get('if', true));
+      evaluateCompositeActionInCallerContext(
+        canonicalManifest,
+        {
+          triggerInfos,
+          hasWritePermissions: jobHasWritePermissions,
+          effectiveJobConcurrency,
+          callerWorkflowFileName: record.fileName,
+          callerWorkflowRelPath: record.relPath,
+          callerJobId: jobId,
+          callerConditions: [jobIf, stepIf],
+          compositeChain: [],
+        },
+        new Set<string>(),
+        compositeRecordCache,
+        violations,
+        seenCallerViolations,
+        record.baseDir,
+        scopedFilter,
+        false
+      );
+    }
+  }
+}
+
 function evaluateWorkflowRecord(
   record: ParsedWorkflowRecord,
   violations: Violation[],
-  pinnedOccurrences: PinnedActionOccurrence[]
+  pinnedOccurrences: PinnedActionOccurrence[],
+  compositeRecordCache?: Map<string, ParsedWorkflowRecord>,
+  seenCallerViolations?: Set<string>
 ): void {
   for (const err of record.doc.errors) {
     const lineNumber = err.linePos?.[0]?.line ?? 1;
@@ -870,7 +1065,9 @@ function evaluateWorkflowRecord(
     violations,
     pinnedOccurrences,
     propagatedList,
-    record.baseDir
+    record.baseDir,
+    compositeRecordCache,
+    seenCallerViolations
   );
 }
 
@@ -965,54 +1162,97 @@ function collectActionPins(
         }
       }
 
+      const compositeRecordCache = new Map<string, ParsedWorkflowRecord>();
+      const seenCallerViolations = new Set<string>();
+
       for (const actionFilePath of compositeActionPaths) {
-        const actionRecord = parseWorkflowRecord(actionFilePath, baseDir);
+        const canonicalActionPath = path.resolve(actionFilePath);
+        const actionRecord = parseWorkflowRecord(canonicalActionPath, baseDir);
+        compositeRecordCache.set(canonicalActionPath, actionRecord);
         evaluateCompositeActionRecord(actionRecord, violations, pinnedOccurrences);
       }
 
-      if (workflowPaths.length > 0) {
-        const scopedAbsSet = new Set(workflowPaths.map((p) => path.resolve(p)));
-        const scopedRecords = workflowPaths.map((absPath) =>
-          parseWorkflowRecord(absPath, baseDir)
-        );
-        const peerRecords: ParsedWorkflowRecord[] = [];
-        if (fs.existsSync(workflowsDir)) {
-          for (const entry of fs.readdirSync(workflowsDir).sort()) {
-            if (!entry.endsWith('.yml') && !entry.endsWith('.yaml')) {
-              continue;
-            }
-            const peerAbsPath = path.resolve(workflowsDir, entry);
-            if (scopedAbsSet.has(peerAbsPath)) {
-              continue;
-            }
-            try {
-              if (fs.statSync(peerAbsPath).isFile()) {
-                const peer = parseWorkflowRecord(peerAbsPath, baseDir);
-                if (peer.doc.errors.length === 0 && peer.doc.warnings.length === 0) {
-                  peerRecords.push(peer);
-                }
+      const scopedWorkflowAbsSet = new Set(workflowPaths.map((p) => path.resolve(p)));
+      const scopedWorkflowRecords = workflowPaths.map((absPath) =>
+        parseWorkflowRecord(absPath, baseDir)
+      );
+      const peerWorkflowRecords: ParsedWorkflowRecord[] = [];
+      if (fs.existsSync(workflowsDir)) {
+        for (const entry of fs.readdirSync(workflowsDir).sort()) {
+          if (!entry.endsWith('.yml') && !entry.endsWith('.yaml')) {
+            continue;
+          }
+          const peerAbsPath = path.resolve(workflowsDir, entry);
+          if (scopedWorkflowAbsSet.has(peerAbsPath)) {
+            continue;
+          }
+          try {
+            if (fs.statSync(peerAbsPath).isFile()) {
+              const peer = parseWorkflowRecord(peerAbsPath, baseDir);
+              if (peer.doc.errors.length === 0 && peer.doc.warnings.length === 0) {
+                peerWorkflowRecords.push(peer);
               }
-            } catch {
-              // Ignore unreadable peer workflow files during scoped checks
             }
+          } catch {
+            // Ignore unreadable peer workflow files during scoped checks
           }
         }
+      }
 
-        const allRecords = [...scopedRecords, ...peerRecords];
-        propagateUntrustedTriggersAcrossWorkflows(allRecords);
+      const allWorkflowRecords = [...scopedWorkflowRecords, ...peerWorkflowRecords];
+      propagateUntrustedTriggersAcrossWorkflows(allWorkflowRecords);
 
-        for (const record of scopedRecords) {
-          evaluateWorkflowRecord(record, violations, pinnedOccurrences);
+      if (scopedWorkflowRecords.length > 0) {
+        for (const record of scopedWorkflowRecords) {
+          evaluateWorkflowRecord(
+            record,
+            violations,
+            pinnedOccurrences,
+            compositeRecordCache,
+            seenCallerViolations
+          );
         }
 
         const reachableCallees = findReachableCalleeFiles(
-          scopedRecords.map((r) => r.fileName),
-          allRecords
+          scopedWorkflowRecords.map((r) => r.fileName),
+          allWorkflowRecords
         );
-        for (const peer of peerRecords) {
+        for (const peer of peerWorkflowRecords) {
           if (reachableCallees.has(peer.fileName) && peer.propagatedTriggers.size > 0) {
-            evaluateWorkflowRecord(peer, violations, []);
+            evaluateWorkflowRecord(
+              peer,
+              violations,
+              [],
+              compositeRecordCache,
+              seenCallerViolations
+            );
           }
+        }
+      }
+
+      if (compositeActionPaths.length > 0) {
+        for (const peerActionPath of discoverCompositeActionFiles(actionsDir)) {
+          getOrParseCompositeRecord(peerActionPath, baseDir, compositeRecordCache);
+        }
+        const scopedCompositePaths = new Set(
+          compositeActionPaths.map((p) => path.resolve(p))
+        );
+        const reachingPaths = findCompositeActionsReachingTargets(
+          scopedCompositePaths,
+          compositeRecordCache
+        );
+        const scopedFilter: ScopedCompositeFilter = {
+          scopedPaths: scopedCompositePaths,
+          reachingPaths,
+        };
+        for (const workflowRecord of allWorkflowRecords) {
+          evaluateWorkflowCompositeCallersOnly(
+            workflowRecord,
+            scopedFilter,
+            compositeRecordCache,
+            violations,
+            seenCallerViolations
+          );
         }
       }
 
@@ -1030,13 +1270,32 @@ function collectActionPins(
   );
   propagateUntrustedTriggersAcrossWorkflows(records);
 
-  for (const record of records) {
-    evaluateWorkflowRecord(record, violations, pinnedOccurrences);
+  const compositeRecordCache = new Map<string, ParsedWorkflowRecord>();
+  const seenCallerViolations = new Set<string>();
+  const discoveredActionFiles = discoverCompositeActionFiles(actionsDir);
+  for (const actionFilePath of discoveredActionFiles) {
+    getOrParseCompositeRecord(actionFilePath, baseDir, compositeRecordCache);
   }
 
-  for (const actionFilePath of discoverCompositeActionFiles(actionsDir)) {
-    const actionRecord = parseWorkflowRecord(actionFilePath, baseDir);
-    evaluateCompositeActionRecord(actionRecord, violations, pinnedOccurrences);
+  for (const record of records) {
+    evaluateWorkflowRecord(
+      record,
+      violations,
+      pinnedOccurrences,
+      compositeRecordCache,
+      seenCallerViolations
+    );
+  }
+
+  for (const actionFilePath of discoveredActionFiles) {
+    const actionRecord = getOrParseCompositeRecord(
+      actionFilePath,
+      baseDir,
+      compositeRecordCache
+    );
+    if (actionRecord) {
+      evaluateCompositeActionRecord(actionRecord, violations, pinnedOccurrences);
+    }
   }
 
   return { workflowFiles, violations, pinnedOccurrences };
