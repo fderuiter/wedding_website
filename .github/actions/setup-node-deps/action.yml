@@ -7,9 +7,9 @@ inputs:
     required: false
     default: 'npm'
   ignore-scripts:
-    description: 'Run npm ci --ignore-scripts when lifecycle scripts are not needed'
+    description: 'Run npm ci --ignore-scripts (defaults to true; must remain true in CI)'
     required: false
-    default: 'false'
+    default: 'true'
   skip-next-typegen:
     description: 'Set SKIP_NEXT_TYPEGEN=true during npm ci (ignored when ignore-scripts is true)'
     required: false
@@ -30,8 +30,8 @@ runs:
         IGNORE_SCRIPTS: ${{ inputs.ignore-scripts }}
         SKIP_NEXT_TYPEGEN: ${{ inputs.skip-next-typegen }}
       run: |
-        if [ "$IGNORE_SCRIPTS" = "true" ]; then
-          npm ci --ignore-scripts
-        else
-          npm ci
+        if [ "$IGNORE_SCRIPTS" != "true" ]; then
+          echo "::error::setup-node-deps requires ignore-scripts='true' in CI."
+          exit 1
         fi
+        npm ci --ignore-scripts

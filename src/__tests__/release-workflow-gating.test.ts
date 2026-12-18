@@ -413,7 +413,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'needs: [changes, docs-build, static-export-build, storybook-build]'
     );
     expect(pagesVerifySection).toContain('uses: ./.github/actions/setup-node-deps');
-    expect(pagesVerifySection).toContain("ignore-scripts: 'true'");
+    expect(pagesVerifySection).not.toContain("ignore-scripts: 'false'");
     expect(pagesVerifySection).toContain('name: docs-portal-static');
     expect(pagesVerifySection).toContain('name: demo-static');
     expect(pagesVerifySection).toContain('name: storybook-static');
@@ -2881,7 +2881,7 @@ process.exit(1);
     );
 
     const verifySection = ciWorkflow.split(/\n  doc-drift-comment:\n/)[0] ?? '';
-    expect(verifySection).not.toContain('run: npm run prisma:generate');
+    expect(verifySection).toContain('run: npm run prisma:generate');
     expect(verifySection).toContain('db_image: ${{ steps.resolve-db-image.outputs.db_image }}');
     expect(verifySection).toContain('mirror.gcr.io/library/${image}');
     expect(verifySection).toContain('uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0');
@@ -2963,8 +2963,20 @@ process.exit(1);
     expect(unitJestCacheIdx).toBeGreaterThan(unitSetupIdx);
     expect(unitRunTestsIdx).toBeGreaterThan(unitJestCacheIdx);
 
+    const setupNodeDepsAction = fs.readFileSync(
+      path.join(process.cwd(), '.github/actions/setup-node-deps/action.yml'),
+      'utf8'
+    );
+    expect(setupNodeDepsAction).toMatch(/ignore-scripts:[\s\S]*?default:\s*'true'/);
+    expect(setupNodeDepsAction).toContain('npm ci --ignore-scripts');
+    expect(setupNodeDepsAction).not.toMatch(/^\s*npm ci\s*$/m);
+
     const unitTestDbSection = extractJobSection(ciWorkflow, 'unit-test-db');
     expect(unitTestDbSection).toContain('image: ${{ needs.changes.outputs.db_image }}');
+    expect(unitTestDbSection).toContain('run: npm run prisma:generate');
+    expect(unitTestDbSection.indexOf('run: npm run prisma:generate')).toBeLessThan(
+      unitTestDbSection.indexOf('prisma migrate diff')
+    );
     expect(unitTestDbSection).toContain('--selectProjects db-serial');
 
     const nextBuildSection = extractJobSection(ciWorkflow, 'next-build');
@@ -2999,12 +3011,24 @@ process.exit(1);
 
     const storybookWorkflow = readWorkflow('storybook.yml');
     expect(storybookWorkflow).toContain('uses: ./.github/actions/setup-node-deps');
-    expect(storybookWorkflow).toContain("ignore-scripts: 'true'");
+    expect(storybookWorkflow).not.toContain("ignore-scripts: 'false'");
+
+    const readmeWorkflow = readWorkflow('readme-maintenance.yml');
+    expect(readmeWorkflow).toContain('run: npm run lint:markdown');
+    expect(readmeWorkflow).not.toMatch(/\bnpx\s+(?:--yes|-y)\b/);
+
+    const postCreateScript = fs.readFileSync(
+      path.join(process.cwd(), '.devcontainer/post-create.sh'),
+      'utf8'
+    );
+    expect(postCreateScript).toContain('CI=true npm ci --ignore-scripts');
+    expect(postCreateScript).toContain('npm run prisma:generate');
+    expect(postCreateScript).toContain('node scripts/pretest.mjs --record-install-state');
 
     const e2eSection = extractJobSection(ciWorkflow, 'e2e-test');
     expect(e2eSection).toContain('needs: [changes, next-build]');
     expect(e2eSection).toContain('uses: ./.github/actions/setup-node-deps');
-    expect(e2eSection).toContain("ignore-scripts: 'true'");
+    expect(e2eSection).not.toContain("ignore-scripts: 'false'");
     expect(e2eSection).toContain('name: next-build-artifact');
     expect(e2eSection).toContain('test -d node_modules/.prisma/client');
     expect(e2eSection).toContain('test -d node_modules/@prisma/client');

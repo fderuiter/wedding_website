@@ -5,7 +5,13 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 echo "Installing dependencies..."
-CI=true npm ci
+CI=true npm ci --ignore-scripts
+
+echo "Generating Prisma Client..."
+npm run prisma:generate
+
+echo "Recording install state..."
+node scripts/pretest.mjs --record-install-state
 
 echo "Configuring Git hooks..."
 env -u CI -u CONTINUOUS_INTEGRATION node scripts/install-git-hooks.js

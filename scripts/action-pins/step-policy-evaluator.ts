@@ -342,6 +342,74 @@ export function evaluateStepPolicies(
     }
   }
 
+  // Rule: setup-node-deps must never pass ignore-scripts != 'true'
+  if (
+    usesRaw === './.github/actions/setup-node-deps' ||
+    usesRaw.endsWith('/setup-node-deps')
+  ) {
+    if (isMap(withNode) && withNode.has('ignore-scripts')) {
+      const ignoreScriptsNode: unknown = withNode.get('ignore-scripts', true);
+      const ignoreScriptsVal = isScalar(ignoreScriptsNode)
+        ? String(ignoreScriptsNode.value).trim().toLowerCase()
+        : '';
+      if (ignoreScriptsVal !== 'true') {
+        pushAstViolation(
+          params,
+          ignoreScriptsNode ?? withNode ?? stepNode,
+          `${stepPrefix}.with.ignore-scripts`,
+          `${subjectLabel} invokes "${usesRaw}" with "ignore-scripts: ${ignoreScriptsVal || '<non-scalar>'}"; CI workflows must run npm ci with "--ignore-scripts" (omit "ignore-scripts" or set it to 'true').`
+        );
+      }
+    }
+  }
+
+  // Rule: Workflow and composite action run scripts must pass --ignore-scripts to npm ci/install and never invoke npx --yes / -y
+  if (runScript) {
+    const flattenedRun = runScript.replace(/\\\r?\n/g, ' ');
+    let flaggedBareNpmInstall = false;
+    let flaggedNpxYes = false;
+
+    for (const rawLine of flattenedRun.split(/\r?\n/)) {
+      const trimmedLine = rawLine.trim();
+      if (!trimmedLine || trimmedLine.startsWith('#')) {
+        continue;
+      }
+      for (const rawStatement of trimmedLine.split(/;|&&|\|\||\|/)) {
+        const statement = rawStatement.trim();
+        if (!statement || statement.startsWith('#') || /^(?:echo|printf)\b/.test(statement)) {
+          continue;
+        }
+        if (
+          !flaggedBareNpmInstall &&
+          /\bnpm(?:\s+(?:--[a-z-]+(?:=\S+|\s+\S+)|-[a-zA-Z]+))*\s+(?:ci|install|i)\b/.test(
+            statement
+          ) &&
+          !/--ignore-scripts\b/.test(statement)
+        ) {
+          pushAstViolation(
+            params,
+            runNode ?? stepNode,
+            `${stepPrefix}.npm-ignore-scripts`,
+            `${subjectLabel} runs "npm ci" or "npm install" without "--ignore-scripts"; pass "--ignore-scripts" and run explicit generation/build steps instead.`
+          );
+          flaggedBareNpmInstall = true;
+        }
+        if (
+          !flaggedNpxYes &&
+          /\bnpx\b[^\n;&|]*(?:^|\s)(?:--yes|-y)(?:\s|$)/.test(statement)
+        ) {
+          pushAstViolation(
+            params,
+            runNode ?? stepNode,
+            `${stepPrefix}.npx-yes`,
+            `${subjectLabel} invokes "npx --yes" / "npx -y", which downloads unlocked packages outside package-lock.json; lock the dependency in package.json and invoke it via an npm script instead.`
+          );
+          flaggedNpxYes = true;
+        }
+      }
+    }
+  }
+
   // Rule: Ban redirecting curl calls (--location, --location-trusted, and webhook -L)
   if (runScript && /\bcurl\b/.test(runScript)) {
     const flattenedRun = runScript.replace(/\\\r?\n/g, ' ');
