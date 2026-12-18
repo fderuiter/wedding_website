@@ -52,6 +52,7 @@ function copyRepoFixture(srcRoot: string, destRoot: string): void {
     'e2e/pages-showcase.spec.ts',
     'docker/prisma-cli/package.json',
     '.github/dependabot.yml',
+    '.github/labels.json',
   ];
 
   for (const relPath of filesToCopy) {
@@ -860,6 +861,61 @@ describe('verify-deployment-runbooks', () => {
     );
     expect(uncoveredSubdirErrors.some((err) => err.includes('/.next/standalone'))).toBe(false);
     expect(uncoveredSubdirErrors.some((err) => err.includes('/node_modules/fake-pkg'))).toBe(false);
+  });
+
+  it('rejects missing Dependabot cross-directory container groups, undeclared or missing labels, missing commit prefixes, and Storybook major grouping', () => {
+    const dependabotPath = path.join(tempDir, '.github/dependabot.yml');
+    const originalDependabot = fs.readFileSync(dependabotPath, 'utf8');
+
+    const mutatedDependabot = originalDependabot
+      .replace(
+        '    labels:\n      - "dependencies"\n      - "github-actions"\n    commit-message:\n      prefix: "ci"\n',
+        ''
+      )
+      .replace(
+        '    groups:\n      docker-images:\n        patterns:\n          - "*"\n',
+        ''
+      )
+      .replace(
+        '    groups:\n      docker-compose-images:\n        patterns:\n          - "*"\n',
+        ''
+      )
+      .replace('      - "javascript"\n', '      - "undeclared-triage-label"\n')
+      .replace('      prefix: "chore"\n', '      prefix: "   "\n')
+      .replace(
+        '      storybook:\n        patterns:\n          - "storybook"\n          - "@storybook/*"\n        update-types:\n          - "minor"\n          - "patch"',
+        '      storybook:\n        patterns:\n          - "storybook"\n          - "@storybook/*"\n        update-types:\n          - "major"\n          - "minor"\n          - "patch"'
+      );
+
+    expect(mutatedDependabot).not.toBe(originalDependabot);
+    fs.writeFileSync(dependabotPath, mutatedDependabot, 'utf8');
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          '.github/dependabot.yml: `github-actions` ecosystem must configure a non-empty `labels` list'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `github-actions` ecosystem must configure a non-empty `commit-message.prefix`'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `docker` ecosystem must group `/` and `/.devcontainer` updates in a single entry with a non-empty `groups` rule'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `docker-compose` ecosystem must group `/` and `/.devcontainer` updates in a single entry with a non-empty `groups` rule'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `npm` ecosystem references undeclared label `undeclared-triage-label` missing from `.github/labels.json`'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: `npm` ecosystem must configure a non-empty `commit-message.prefix`'
+        ),
+        expect.stringContaining(
+          '.github/dependabot.yml: Group `storybook` under `npm` ecosystem must restrict `update-types` to `["minor", "patch"]`'
+        ),
+      ])
+    );
   });
 
   it('rejects gcloud run deploy commands missing TRUST_PROXY=2 and Compose manifests missing TRUST_PROXY: ${TRUST_PROXY:-1}', () => {
