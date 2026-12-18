@@ -722,4 +722,194 @@ describe('ClaimFulfillmentHub, Access Tier Gates & Shipping Disclosure UI', () =
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('persists resolved RESERVED holds for reloads while skipping non-RESERVED and incomplete holds, and strips ?token= only after preview succeeds', async () => {
+    window.history.replaceState({}, '', '/guest/claim?token=tok-confirm-espresso&ref=email');
+    const previewRequests: Array<Record<string, unknown>> = [];
+
+    server.use(
+      http.post('/api/registry/claim', async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        previewRequests.push(body);
+        return HttpResponse.json({
+          success: true,
+          data: {
+            ...mockMultiHoldResponse,
+            holds: [
+              mockMultiHoldResponse.holds[0],
+              {
+                ...mockMultiHoldResponse.holds[1],
+                contributorId: 'hold-confirmed',
+                status: 'CONFIRMED',
+                confirmToken: 'tok-confirmed-skip',
+                cancelToken: 'tok-confirmed-cancel-skip',
+                itemId: 'item-confirmed-skip',
+              },
+              {
+                ...mockMultiHoldResponse.holds[1],
+                contributorId: 'hold-incomplete',
+                status: 'RESERVED',
+                confirmToken: 'tok-incomplete-confirm',
+                cancelToken: '',
+                itemId: 'item-incomplete',
+              },
+            ],
+            selectedContributorId: 'hold-espresso',
+          },
+        });
+      })
+    );
+
+    const { unmount } = render(
+      <GuestSessionProvider>
+        <ClaimFulfillmentHub mode="page" initialToken="tok-confirm-espresso" />
+      </GuestSessionProvider>
+    );
+
+    expect(
+      await screen.findByTestId('claim-hub-hold-card-hold-espresso')
+    ).toBeInTheDocument();
+
+    // Only the valid RESERVED hold with confirmToken, cancelToken, and itemId is persisted
+    const stored = readStoredSessionClaimHolds();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({
+      confirmToken: 'tok-confirm-espresso',
+      cancelToken: 'tok-cancel-espresso',
+      itemId: 'item-espresso',
+      itemName: 'Breville Barista Express Espresso Machine',
+      amount: 599.95,
+    });
+
+    // ?token= is stripped after preview succeeds while preserving other query params
+    expect(window.location.search).toBe('?ref=email');
+    // Same-tab persistence must not trigger a duplicate preview fetch
+    expect(previewRequests).toHaveLength(1);
+
+    unmount();
+
+    // Simulated reload without ?token= in the URL recovers the active hold from storage
+    render(
+      <GuestSessionProvider>
+        <ClaimFulfillmentHub mode="page" />
+      </GuestSessionProvider>
+    );
+
+    expect(
+      await screen.findByTestId('claim-hub-hold-card-hold-espresso')
+    ).toBeInTheDocument();
+    expect(previewRequests).toHaveLength(2);
+    expect(previewRequests[1]).toMatchObject({
+      action: 'preview',
+      hub: true,
+      tokens: ['tok-confirm-espresso'],
+    });
+  });
+
+  it('keeps ?token= in the URL on transient load error and recovers when clicking Try Again', async () => {
+    window.history.replaceState({}, '', '/guest/claim?token=tok-confirm-espresso&ref=email');
+    let attempt = 0;
+
+    server.use(
+      http.post('/api/registry/claim', async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return HttpResponse.json(
+            { success: false, error: 'Unable to load your gift reservation right now.' },
+            { status: 503 }
+          );
+        }
+        return HttpResponse.json({
+          success: true,
+          data: {
+            ...mockMultiHoldResponse,
+            holds: [mockMultiHoldResponse.holds[0]],
+            selectedContributorId: 'hold-espresso',
+          },
+        });
+      })
+    );
+
+    const { container } = render(
+      <GuestSessionProvider>
+        <ClaimFulfillmentHub mode="page" initialToken="tok-confirm-espresso" />
+      </GuestSessionProvider>
+    );
+
+    const errorAlert = await screen.findByTestId('guest-claim-error');
+    expect(errorAlert).toHaveTextContent('Unable to load your gift reservation right now.');
+    // ?token= remains in the URL while preview failed so browser reload still recovers
+    expect(window.location.search).toBe('?token=tok-confirm-espresso&ref=email');
+
+    const retryBtn = within(errorAlert).getByRole('button', { name: 'Try Again' });
+    expect(retryBtn).toBeInTheDocument();
+
+    const a11yErrorState = await axe(container);
+    expect(a11yErrorState).toHaveNoViolations();
+
+    fireEvent.click(retryBtn);
+
+    expect(
+      await screen.findByTestId('claim-hub-hold-card-hold-espresso')
+    ).toBeInTheDocument();
+    expect(attempt).toBe(2);
+    expect(readStoredSessionClaimHolds().map((h) => h.confirmToken)).toEqual([
+      'tok-confirm-espresso',
+    ]);
+    expect(window.location.search).toBe('?ref=email');
+  });
+
+  it('handles blocked browser storage gracefully without throwing on preview success', async () => {
+    window.history.replaceState({}, '', '/guest/claim?token=tok-confirm-espresso');
+    const originalLocalStorage = window.localStorage;
+    const originalSessionStorage = window.sessionStorage;
+
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get: () => {
+        throw new Error('localStorage blocked');
+      },
+    });
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get: () => {
+        throw new Error('sessionStorage blocked');
+      },
+    });
+
+    server.use(
+      http.post('/api/registry/claim', () =>
+        HttpResponse.json({
+          success: true,
+          data: {
+            ...mockMultiHoldResponse,
+            holds: [mockMultiHoldResponse.holds[0]],
+            selectedContributorId: 'hold-espresso',
+          },
+        })
+      )
+    );
+
+    try {
+      render(
+        <GuestSessionProvider>
+          <ClaimFulfillmentHub mode="page" initialToken="tok-confirm-espresso" />
+        </GuestSessionProvider>
+      );
+
+      expect(
+        await screen.findByTestId('claim-hub-hold-card-hold-espresso')
+      ).toBeInTheDocument();
+      expect(window.location.search).toBe('');
+    } finally {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: originalLocalStorage,
+      });
+      Object.defineProperty(window, 'sessionStorage', {
+        configurable: true,
+        value: originalSessionStorage,
+      });
+    }
+  });
 });

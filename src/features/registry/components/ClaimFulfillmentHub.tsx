@@ -22,6 +22,7 @@ import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
 import {
   readStoredSessionClaimHolds,
   reconcileStoredSessionClaimHolds,
+  recordStoredSessionClaimHold,
   removeStoredSessionClaimHoldByToken,
   removeStoredSessionClaimHoldsByTokens,
   subscribeClaimHubStorage,
@@ -149,10 +150,6 @@ const EMPTY_HUB_DATA: ClaimHubResponse = {
   selectedAction: 'confirm',
 };
 
-function subscribeCrossTabClaimHubStorage(listener: () => void): () => void {
-  return subscribeClaimHubStorage(listener, { crossTabOnly: true });
-}
-
 function getStoredClaimTokensSnapshot(): string {
   return readStoredSessionClaimHolds()
     .map((entry) => entry.confirmToken)
@@ -162,6 +159,32 @@ function getStoredClaimTokensSnapshot(): string {
 
 function getServerClaimTokensSnapshot(): string {
   return '';
+}
+
+function createCrossTabClaimTokensStore() {
+  let initialized = false;
+  let snapshot = '';
+
+  return {
+    subscribe(listener: () => void): () => void {
+      return subscribeClaimHubStorage(
+        () => {
+          snapshot = getStoredClaimTokensSnapshot();
+          initialized = true;
+          listener();
+        },
+        { crossTabOnly: true }
+      );
+    },
+    getSnapshot(): string {
+      if (!initialized) {
+        snapshot = getStoredClaimTokensSnapshot();
+        initialized = true;
+      }
+      return snapshot;
+    },
+    getServerSnapshot: getServerClaimTokensSnapshot,
+  };
 }
 
 export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
@@ -184,10 +207,11 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   const [hasVerifiedLookupCode, setHasVerifiedLookupCode] = useState(false);
   const [isHouseholdLookupExpanded, setIsHouseholdLookupExpanded] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const crossTabTokensStore = useMemo(() => createCrossTabClaimTokensStore(), []);
   const storedTokensSnapshot = useSyncExternalStore(
-    subscribeCrossTabClaimHubStorage,
-    getStoredClaimTokensSnapshot,
-    getServerClaimTokensSnapshot
+    crossTabTokensStore.subscribe,
+    crossTabTokensStore.getSnapshot,
+    crossTabTokensStore.getServerSnapshot
   );
   const extraTokens = useMemo(
     () =>
@@ -259,23 +283,6 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
   }, []);
 
   useEffect(() => {
-    if (mode !== 'page' || !token || typeof window === 'undefined') {
-      return;
-    }
-    try {
-      const currentUrl = new URL(window.location.href);
-      if (currentUrl.searchParams.has('token')) {
-        currentUrl.searchParams.delete('token');
-        const nextSearch = currentUrl.searchParams.toString();
-        const nextUrl = `${currentUrl.pathname}${nextSearch ? `?${nextSearch}` : ''}${currentUrl.hash}`;
-        window.history.replaceState(window.history.state, '', nextUrl);
-      }
-    } catch {
-      // Ignore malformed URLs in non-browser environments
-    }
-  }, [mode, token]);
-
-  useEffect(() => {
     if (isSessionLoading || shouldSkipFetch) {
       return;
     }
@@ -295,9 +302,39 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
       .then((raw) => {
         if (!active) return;
         const normalized = normalizeClaimResponse(raw, token);
+        for (const hold of normalized.holds) {
+          if (
+            (hold.status ?? '').toUpperCase() === 'RESERVED' &&
+            hold.confirmToken?.trim() &&
+            hold.cancelToken?.trim() &&
+            hold.itemId?.trim()
+          ) {
+            recordStoredSessionClaimHold({
+              confirmToken: hold.confirmToken,
+              cancelToken: hold.cancelToken,
+              itemId: hold.itemId,
+              itemName: hold.itemName,
+              amount: hold.amount,
+              unitCount: hold.unitCount,
+            });
+          }
+        }
         const queriedTokens = [...(token ? [token] : []), ...extraTokens];
         if (queriedTokens.length > 0) {
           reconcileStoredSessionClaimHolds(queriedTokens, normalized.holds);
+        }
+        if (mode === 'page' && token && typeof window !== 'undefined') {
+          try {
+            const currentUrl = new URL(window.location.href);
+            if (currentUrl.searchParams.has('token')) {
+              currentUrl.searchParams.delete('token');
+              const nextSearch = currentUrl.searchParams.toString();
+              const nextUrl = `${currentUrl.pathname}${nextSearch ? `?${nextSearch}` : ''}${currentUrl.hash}`;
+              window.history.replaceState(window.history.state, '', nextUrl);
+            }
+          } catch {
+            // Ignore malformed URLs in non-browser environments
+          }
         }
         setFetchState({ key: requestKey, hubData: normalized, error: null });
         setSelectedId((prev) => {
@@ -361,7 +398,7 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
     return () => {
       active = false;
     };
-  }, [extraTokens, isSessionLoading, requestKey, shouldSkipFetch, token]);
+  }, [extraTokens, isSessionLoading, mode, requestKey, shouldSkipFetch, token]);
 
   const isLoading = !shouldSkipFetch && (isSessionLoading || fetchState?.key !== requestKey);
   const hubData = shouldSkipFetch
@@ -790,6 +827,21 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
             <p>
               If you claimed gifts using your household invitation code, enter your code below to manage all active reservations.
             </p>
+            {Boolean(token || extraTokens.length > 0 || hasVerifiedSession) && (
+              <div className="pt-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="guest-claim-retry-button"
+                  onClick={() => setReloadNonce((n) => n + 1)}
+                  className="gap-2 bg-white dark:bg-rose-900/40 border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-100 hover:bg-rose-100/70 dark:hover:bg-rose-900/70 font-semibold"
+                >
+                  <Icon name="RotateCw" className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Try Again</span>
+                </Button>
+              </div>
+            )}
           </div>
 
           <form

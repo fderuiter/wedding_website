@@ -292,4 +292,73 @@ describe('claimHubStorage', () => {
 
     unsub();
   });
+
+  it('ignores incomplete holds missing confirmToken, cancelToken, or itemId', () => {
+    recordStoredSessionClaimHold({
+      confirmToken: '   ',
+      cancelToken: 'tok-cancel',
+      itemId: 'item-1',
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: 'tok-confirm',
+      cancelToken: '',
+      itemId: 'item-1',
+    });
+    recordStoredSessionClaimHold({
+      confirmToken: 'tok-confirm',
+      cancelToken: 'tok-cancel',
+      itemId: '   ',
+    });
+
+    expect(readStoredSessionClaimHolds()).toEqual([]);
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  it('handles completely blocked storage gracefully without throwing', () => {
+    const originalLocalStorage = window.localStorage;
+    const originalSessionStorage = window.sessionStorage;
+
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get: () => {
+        throw new Error('localStorage blocked');
+      },
+    });
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get: () => {
+        throw new Error('sessionStorage blocked');
+      },
+    });
+
+    try {
+      expect(() =>
+        recordStoredSessionClaimHold({
+          confirmToken: 'tok-blocked-confirm',
+          cancelToken: 'tok-blocked-cancel',
+          itemId: 'item-blocked',
+        })
+      ).not.toThrow();
+      expect(readStoredSessionClaimHolds()).toEqual([]);
+      expect(() =>
+        reconcileStoredSessionClaimHolds(['tok-blocked-confirm'], [
+          {
+            contributorId: 'contrib-blocked',
+            status: 'RESERVED',
+            confirmToken: 'tok-blocked-confirm',
+            cancelToken: 'tok-blocked-cancel',
+          },
+        ])
+      ).not.toThrow();
+    } finally {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        value: originalLocalStorage,
+      });
+      Object.defineProperty(window, 'sessionStorage', {
+        configurable: true,
+        value: originalSessionStorage,
+      });
+    }
+  });
 });
