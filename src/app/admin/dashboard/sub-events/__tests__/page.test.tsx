@@ -2045,4 +2045,210 @@ describe('SubEventsMatrixPage', () => {
       jest.useRealTimers();
     }
   });
+
+  test('keeps table mounted with aria-busy, inline status bar, and preserved focus during subsequent refetches', async () => {
+    let resolveRefetch: ((value: unknown) => void) | null = null;
+    let accessGetCount = 0;
+
+    const baseFetch = global.fetch as jest.Mock;
+    global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
+      if (
+        url.startsWith('/api/admin/sub-events/access') &&
+        (!options || !options.method || options.method === 'GET')
+      ) {
+        accessGetCount += 1;
+        if (accessGetCount === 2) {
+          return new Promise((resolve) => {
+            resolveRefetch = resolve;
+          });
+        }
+      }
+      return baseFetch(url, options);
+    }) as any;
+
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    const tableBefore = screen.getByRole('table', { name: 'Sub-events access matrix' });
+    const grantAllBtn = screen.getByRole('button', { name: 'Grant All for Rehearsal Dinner' });
+    grantAllBtn.focus();
+    expect(document.activeElement).toBe(grantAllBtn);
+
+    fireEvent.click(grantAllBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText('Updating sub-event access matrix...')).toBeInTheDocument();
+    });
+
+    // Table remains mounted (same DOM node) with aria-busy on its container and focus preserved
+    const tableDuring = screen.getByRole('table', { name: 'Sub-events access matrix' });
+    expect(tableDuring).toBe(tableBefore);
+    expect(tableDuring.closest('[aria-busy="true"]')).not.toBeNull();
+    expect(document.activeElement).toBe(grantAllBtn);
+    expect(screen.queryByText('Loading sub-event access matrix...')).not.toBeInTheDocument();
+
+    // Resolve refetch and verify busy state clears while table & focus remain intact
+    await act(async () => {
+      resolveRefetch?.({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            success: true,
+            data: {
+              subEvents: mockMatrixData.subEvents,
+              invitationCodes: mockMatrixData.invitationCodes,
+              pagination: { total: 2, page: 1, limit: 25, totalPages: 1 },
+              filterOptions: {
+                partyTags: ['Bridal Party', 'VIP', 'Friends'],
+                partyGroups: ['Bridal Party', 'Friends'],
+                householdNames: ['Smith Family', 'Jones Household'],
+              },
+            },
+          }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText('Updating sub-event access matrix...')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('table', { name: 'Sub-events access matrix' })).toBe(tableBefore);
+    expect(document.activeElement).toBe(grantAllBtn);
+  });
+
+  test('keeps table mounted with empty-row message when filter returns zero rows after initial load', async () => {
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    const tableBefore = screen.getByRole('table', { name: 'Sub-events access matrix' });
+    const searchInput = screen.getByPlaceholderText(/Search guest, code, household/i);
+    fireEvent.change(searchInput, { target: { value: 'NobodyMatchesThis' } });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('No invitation codes match your filter criteria.')
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('table', { name: 'Sub-events access matrix' })).toBe(tableBefore);
+  });
+
+  test('restores focus to triggering button when BulkRevokeConfirmDialog closes for column, row, and selected-row revokes', async () => {
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    // 1. Column Revoke All button
+    const colRevokeBtn = screen.getByRole('button', { name: 'Revoke All for Rehearsal Dinner' });
+    colRevokeBtn.focus();
+    fireEvent.click(colRevokeBtn);
+
+    const dialog1 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog1).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(colRevokeBtn);
+
+    // 2. Row Revoke All button
+    const rowRevokeBtn = screen.getByRole('button', {
+      name: 'Revoke All private events for Alice Smith',
+    });
+    rowRevokeBtn.focus();
+    fireEvent.click(rowRevokeBtn);
+
+    const dialog2 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(rowRevokeBtn);
+
+    // 3. Selected-rows Revoke Selected Events button
+    fireEvent.click(screen.getByLabelText('Select row for Alice Smith'));
+    const revokeSelectedBtn = screen.getByRole('button', { name: 'Revoke Selected Events' });
+    revokeSelectedBtn.focus();
+    fireEvent.click(revokeSelectedBtn);
+
+    const dialog3 = await screen.findByRole('alertdialog');
+    fireEvent.click(within(dialog3).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(revokeSelectedBtn);
+  });
+
+  test('hands off focus to #matrix-search on Clear Filters and to select-all checkbox on Clear Selection', async () => {
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    // Clear Filters -> focus moves to #matrix-search
+    fireEvent.change(screen.getByLabelText('Filter by Party Tag'), {
+      target: { value: 'Bridal Party' },
+    });
+    const clearFiltersBtn = screen.getByRole('button', { name: 'Clear Filters' });
+    clearFiltersBtn.focus();
+    expect(document.activeElement).toBe(clearFiltersBtn);
+
+    fireEvent.click(clearFiltersBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Clear Filters' })).not.toBeInTheDocument();
+      expect(screen.queryByText('Updating sub-event access matrix...')).not.toBeInTheDocument();
+    });
+    const searchInput = screen.getByPlaceholderText(/Search guest, code, household/i);
+    expect(document.activeElement).toBe(searchInput);
+
+    // Clear Selection -> focus moves to header select-all checkbox
+    fireEvent.click(screen.getByLabelText('Select row for Alice Smith'));
+    const clearSelectionBtn = screen.getByRole('button', { name: 'Clear Selection' });
+    clearSelectionBtn.focus();
+    expect(document.activeElement).toBe(clearSelectionBtn);
+
+    fireEvent.click(clearSelectionBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Clear Selection' })).not.toBeInTheDocument();
+    });
+    const selectAllCheckbox = screen.getByLabelText('Select all page guests');
+    expect(document.activeElement).toBe(selectAllCheckbox);
+  });
+
+  test('preserves selectedRowIds when changing Rows per page', async () => {
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText('Select row for Alice Smith'));
+    expect(screen.getByText('1 Guests Selected')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Rows per page'), {
+      target: { value: '50' },
+    });
+
+    await waitFor(() => {
+      const accessGets = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          typeof url === 'string' &&
+          url.startsWith('/api/admin/sub-events/access?') &&
+          (!opts || !opts.method || opts.method === 'GET')
+      );
+      expect(accessGets[accessGets.length - 1][0]).toContain('limit=50');
+      expect(screen.queryByText('Updating sub-event access matrix...')).not.toBeInTheDocument();
+    });
+
+    // Selection persists across page size change
+    expect(screen.getByText('1 Guests Selected')).toBeInTheDocument();
+    expect(screen.getByLabelText('Select row for Alice Smith')).toBeChecked();
+  });
 });

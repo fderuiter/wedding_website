@@ -26,6 +26,7 @@ import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { Table } from '@/components/ui/Table';
 import { useAdminSubEvents } from '@/hooks/admin/useAdminSubEvents';
+import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import {
   useBulkSubEventRevokeConfirm,
   formatEventListLabel,
@@ -226,10 +227,11 @@ async function executeAccessMatrixFetch(params: {
   query: AccessMatrixQuery;
   setters: AccessMatrixSetters;
   setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
+  setHasLoadedOnce: React.Dispatch<React.SetStateAction<boolean>>;
   addToast: ReturnType<typeof useToast>['addToast'];
   isCancelled?: () => boolean;
 }): Promise<void> {
-  const { query, setters, setIsLoading, addToast, isCancelled } = params;
+  const { query, setters, setIsLoading, setHasLoadedOnce, addToast, isCancelled } = params;
   try {
     const snapshot = await requestAccessMatrix(query);
     if (isCancelled?.()) return;
@@ -241,6 +243,7 @@ async function executeAccessMatrixFetch(params: {
   } finally {
     if (!isCancelled?.()) {
       setIsLoading(false);
+      setHasLoadedOnce(true);
     }
   }
 }
@@ -254,10 +257,15 @@ interface MatrixTableHeaderProps {
   rsvpSummaryByEvent: Record<string, SubEventRsvpSummaryItem>;
   totalRecords: number;
   isAllPaginatedSelected: boolean;
+  selectAllCheckboxRef: React.RefObject<HTMLInputElement | null>;
   onToggleSelectAll: (checked: boolean) => void;
   onEditSubEvent: (evt: SubEvent) => void;
   onDeleteSubEvent: (evt: SubEvent) => void;
-  onColumnToggle: (subEventId: string, action: 'grant' | 'revoke') => void;
+  onColumnToggle: (
+    subEventId: string,
+    action: 'grant' | 'revoke',
+    triggerEl?: HTMLElement | null
+  ) => void;
   setHeaderRef: (subEventId: string, el: HTMLTableCellElement | null) => void;
   onProfilerRender?: ProfilerOnRenderCallback;
 }
@@ -268,6 +276,7 @@ const MatrixTableHeader = memo(function MatrixTableHeader({
   rsvpSummaryByEvent,
   totalRecords,
   isAllPaginatedSelected,
+  selectAllCheckboxRef,
   onToggleSelectAll,
   onEditSubEvent,
   onDeleteSubEvent,
@@ -284,6 +293,7 @@ const MatrixTableHeader = memo(function MatrixTableHeader({
           className="md:sticky md:left-0 md:z-20 p-3 w-12 min-w-[3rem] max-w-[3rem] text-center bg-gray-100 dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700"
         >
           <input
+            ref={selectAllCheckboxRef}
             type="checkbox"
             aria-label="Select all page guests"
             checked={isAllPaginatedSelected}
@@ -398,7 +408,7 @@ const MatrixTableHeader = memo(function MatrixTableHeader({
                       type="button"
                       aria-label={`Grant All for ${evt.title}`}
                       className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-primary hover:underline font-semibold"
-                      onClick={() => onColumnToggle(evt.id, 'grant')}
+                      onClick={(e) => onColumnToggle(evt.id, 'grant', e.currentTarget)}
                       title={`Grant ${evt.title} access to all ${totalRecords} matching guests`}
                     >
                       Grant All
@@ -408,7 +418,7 @@ const MatrixTableHeader = memo(function MatrixTableHeader({
                       type="button"
                       aria-label={`Revoke All for ${evt.title}`}
                       className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-800 dark:text-red-200 hover:underline font-semibold"
-                      onClick={() => onColumnToggle(evt.id, 'revoke')}
+                      onClick={(e) => onColumnToggle(evt.id, 'revoke', e.currentTarget)}
                       title={`Revoke ${evt.title} access from all ${totalRecords} matching guests`}
                     >
                       Revoke All
@@ -547,7 +557,11 @@ interface MatrixGuestRowProps {
   allowedIds: string[];
   isSelectedRow: boolean;
   onToggleSelectRow: (invitationCodeId: string, checked: boolean) => void;
-  onRowToggle: (invitationCodeId: string, action: 'grant' | 'revoke') => void;
+  onRowToggle: (
+    invitationCodeId: string,
+    action: 'grant' | 'revoke',
+    triggerEl?: HTMLElement | null
+  ) => void;
   onToggleCell: (invitationCodeId: string, subEventId: string, willAllow: boolean) => void;
   onProfilerRender?: ProfilerOnRenderCallback;
 }
@@ -633,7 +647,7 @@ const MatrixGuestRow = memo(function MatrixGuestRow({
                 type="button"
                 aria-label={`Grant All private events for ${code.guestName}`}
                 className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-primary hover:underline font-semibold"
-                onClick={() => onRowToggle(code.id, 'grant')}
+                onClick={(e) => onRowToggle(code.id, 'grant', e.currentTarget)}
               >
                 Grant All
               </button>
@@ -642,7 +656,7 @@ const MatrixGuestRow = memo(function MatrixGuestRow({
                 type="button"
                 aria-label={`Revoke All private events for ${code.guestName}`}
                 className="inline-flex items-center justify-center min-h-[24px] min-w-[24px] px-1 text-red-600 dark:text-red-400 hover:underline font-semibold"
-                onClick={() => onRowToggle(code.id, 'revoke')}
+                onClick={(e) => onRowToggle(code.id, 'revoke', e.currentTarget)}
               >
                 Revoke All
               </button>
@@ -700,6 +714,17 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
     number
   > | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false);
+  const { requestFocusHandoff } = useFocusHandoff();
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const revokeTriggerRef = useRef<HTMLElement | null>(null);
+  const captureRevokeTrigger = useCallback((triggerEl?: HTMLElement | null) => {
+    if (triggerEl) {
+      revokeTriggerRef.current = triggerEl;
+    } else if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      revokeTriggerRef.current = document.activeElement;
+    }
+  }, []);
 
   const { data: rsvpSummaryData } = useQuery<RsvpSummaryResponse | null>({
     queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY,
@@ -837,6 +862,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         },
         setters: matrixSetters,
         setIsLoading,
+        setHasLoadedOnce,
         addToast,
         isCancelled: () => latestRequestIdRef.current !== requestId,
       });
@@ -867,6 +893,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
       },
       setters: matrixSetters,
       setIsLoading,
+      setHasLoadedOnce,
       addToast,
       isCancelled: () => latestRequestIdRef.current !== requestId,
     });
@@ -1104,11 +1131,13 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
   );
 
   const handleColumnToggle = useCallback(
-    async (subEventId: string, action: 'grant' | 'revoke') => {
+    async (subEventId: string, action: 'grant' | 'revoke', triggerEl?: HTMLElement | null) => {
       if (action === 'grant') {
         await executeColumnToggle(subEventId, action);
         return;
       }
+
+      captureRevokeTrigger(triggerEl);
 
       const evt = subEvents.find((s) => s.id === subEventId);
       const eventTitle = evt?.title || 'this sub-event';
@@ -1159,6 +1188,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
       invitationCodes,
       rsvpSummaryByEvent,
       submittedRsvpCountsByEvent,
+      captureRevokeTrigger,
     ]
   );
 
@@ -1202,7 +1232,11 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
   );
 
   const handleRowToggle = useCallback(
-    async (invitationCodeId: string, action: 'grant' | 'revoke') => {
+    async (
+      invitationCodeId: string,
+      action: 'grant' | 'revoke',
+      triggerEl?: HTMLElement | null
+    ) => {
       const privateIds = privateSubEvents.map((s) => s.id);
       if (privateIds.length === 0) return;
 
@@ -1210,6 +1244,8 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         await executeRowToggle(invitationCodeId, action);
         return;
       }
+
+      captureRevokeTrigger(triggerEl);
 
       const code = invitationCodes.find((c) => c.id === invitationCodeId);
       const guestLabel = code?.guestName || 'this guest';
@@ -1227,7 +1263,13 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         execute: () => executeRowToggle(invitationCodeId, 'revoke'),
       });
     },
-    [privateSubEvents, executeRowToggle, openRevokeConfirmation, invitationCodes]
+    [
+      privateSubEvents,
+      executeRowToggle,
+      openRevokeConfirmation,
+      invitationCodes,
+      captureRevokeTrigger,
+    ]
   );
 
   // Batch action for multi-selected rows
@@ -1272,7 +1314,11 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
     }
   };
 
-  const handleBatchSelectedRows = async (action: 'grant' | 'revoke', subEventIdsToApply?: string[]) => {
+  const handleBatchSelectedRows = async (
+    action: 'grant' | 'revoke',
+    subEventIdsToApply?: string[],
+    triggerEl?: HTMLElement | null
+  ) => {
     if (selectedRowIds.length === 0) return;
     const targetSubEventIds = subEventIdsToApply || privateSubEvents.map((s) => s.id);
     if (targetSubEventIds.length === 0) return;
@@ -1286,6 +1332,8 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
     }
 
     if (isPreviewingRevoke) return;
+
+    captureRevokeTrigger(triggerEl);
 
     const eventTitles = targetEventIdsSnapshot
       .map((id) => subEvents.find((s) => s.id === id)?.title)
@@ -1581,6 +1629,8 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
                   selectedHouseholdFilter !== 'all' ||
                   currentPage !== 1;
 
+                requestFocusHandoff('#matrix-search');
+
                 searchQueryRef.current = '';
                 setSearchQuery('');
                 setDebouncedSearchQuery('');
@@ -1618,7 +1668,6 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
               setPageSize(Number(e.target.value));
               setDebouncedSearchQuery(searchQuery);
               setCurrentPage(1);
-              setSelectedRowIds([]);
               setIsLoading(true);
             }}
             className="px-2 py-1 border rounded text-sm bg-gray-50 dark:bg-gray-900 border-gray-300 dark:border-gray-600"
@@ -1632,108 +1681,139 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
       </div>
 
       {/* Access Matrix Table Container */}
-      <div className="bg-white dark:bg-gray-800 rounded-xl shadow border border-gray-200 dark:border-gray-700 overflow-hidden">
-        {isLoading ? (
+      <div
+        aria-busy={isLoading}
+        className="bg-white dark:bg-gray-800 rounded-xl shadow border border-gray-200 dark:border-gray-700 overflow-hidden"
+      >
+        {isLoading && !hasLoadedOnce ? (
           <LiveStatusRegion
             visuallyHidden={false}
             className="p-12 text-center text-gray-500 dark:text-gray-400"
           >
             Loading sub-event access matrix...
           </LiveStatusRegion>
-        ) : subEvents.length === 0 ? (
-          <div className="p-12 text-center text-gray-500 dark:text-gray-400">
-            No sub-events created yet. Click &quot;+ Create New Sub-Event&quot; to get started.
-          </div>
         ) : (
           <>
-            {/* Mobile-only Quick-Jump Event Pill Strip */}
-            <div
-              role="navigation"
-              aria-label="Jump to sub-event column"
-              data-testid="mobile-event-jump-strip"
-              className="md:hidden px-3 py-2.5 border-b border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 flex items-center gap-2 overflow-x-auto"
+            <LiveStatusRegion
+              visuallyHidden={!isLoading}
+              className={
+                isLoading
+                  ? 'px-4 py-2 border-b border-gray-200 dark:border-gray-700 bg-rose-50/80 dark:bg-rose-950/40 text-xs font-medium text-primary dark:text-rose-200 flex items-center gap-2'
+                  : undefined
+              }
             >
-              <span className="text-xs font-medium text-gray-600 dark:text-gray-300 whitespace-nowrap">
-                Jump to event:
-              </span>
-              {subEvents.map((evt) => {
-                const isActive = activeJumpEventId === evt.id;
-                return (
-                  <button
-                    key={evt.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => {
-                      setActiveJumpEventId(evt.id);
-                      const headerEl = subEventHeaderRefs.current[evt.id];
-                      if (headerEl && typeof headerEl.scrollIntoView === 'function') {
-                        headerEl.scrollIntoView({
-                          behavior: 'smooth',
-                          block: 'nearest',
-                          inline: 'start',
-                        });
-                      }
-                    }}
-                    className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                      isActive
-                        ? 'font-semibold bg-red-50 dark:bg-red-950/50 border-primary text-primary dark:text-red-200'
-                        : 'font-medium bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600'
+              {isLoading ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="inline-block h-3.5 w-3.5 rounded-full border-2 border-current border-t-transparent animate-spin shrink-0"
+                  />
+                  <span>Updating sub-event access matrix...</span>
+                </>
+              ) : null}
+            </LiveStatusRegion>
+
+            {subEvents.length === 0 ? (
+              <div className="p-12 text-center text-gray-500 dark:text-gray-400">
+                No sub-events created yet. Click &quot;+ Create New Sub-Event&quot; to get started.
+              </div>
+            ) : (
+              <>
+                {/* Mobile-only Quick-Jump Event Pill Strip */}
+                <div
+                  role="navigation"
+                  aria-label="Jump to sub-event column"
+                  data-testid="mobile-event-jump-strip"
+                  className="md:hidden px-3 py-2.5 border-b border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-900/40 flex items-center gap-2 overflow-x-auto"
+                >
+                  <span className="text-xs font-medium text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                    Jump to event:
+                  </span>
+                  {subEvents.map((evt) => {
+                    const isActive = activeJumpEventId === evt.id;
+                    return (
+                      <button
+                        key={evt.id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => {
+                          setActiveJumpEventId(evt.id);
+                          const headerEl = subEventHeaderRefs.current[evt.id];
+                          if (headerEl && typeof headerEl.scrollIntoView === 'function') {
+                            headerEl.scrollIntoView({
+                              behavior: 'smooth',
+                              block: 'nearest',
+                              inline: 'start',
+                            });
+                          }
+                        }}
+                        className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                          isActive
+                            ? 'font-semibold bg-red-50 dark:bg-red-950/50 border-primary text-primary dark:text-red-200'
+                            : 'font-medium bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-700 dark:text-gray-200 hover:border-gray-300 dark:hover:border-gray-600'
+                        }`}
+                      >
+                        {evt.title}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <Table
+                  containerAriaLabel="Sub-events access matrix"
+                  containerClassName="focus-visible:ring-inset"
+                  scrollPaddingLeft="19.5rem"
+                  className="text-left border-collapse"
+                >
+                  <MatrixTableHeader
+                    subEvents={subEvents}
+                    scheduleLabelsByEventId={scheduleLabelsByEventId}
+                    rsvpSummaryByEvent={rsvpSummaryByEvent}
+                    totalRecords={totalRecords}
+                    isAllPaginatedSelected={isAllPaginatedSelected}
+                    selectAllCheckboxRef={selectAllCheckboxRef}
+                    onToggleSelectAll={handleToggleSelectAllPaginated}
+                    onEditSubEvent={handleEditSubEvent}
+                    onDeleteSubEvent={handleDeleteSubEvent}
+                    onColumnToggle={handleColumnToggle}
+                    setHeaderRef={setSubEventHeaderRef}
+                    onProfilerRender={onProfilerRender}
+                  />
+
+                  <tbody
+                    className={`divide-y divide-gray-200 dark:divide-gray-700 transition-opacity duration-200 ${
+                      isLoading ? 'opacity-60' : ''
                     }`}
                   >
-                    {evt.title}
-                  </button>
-                );
-              })}
-            </div>
-
-            <Table
-              containerAriaLabel="Sub-events access matrix"
-              containerClassName="focus-visible:ring-inset"
-              scrollPaddingLeft="19.5rem"
-              className="text-left border-collapse"
-            >
-              <MatrixTableHeader
-                subEvents={subEvents}
-                scheduleLabelsByEventId={scheduleLabelsByEventId}
-                rsvpSummaryByEvent={rsvpSummaryByEvent}
-                totalRecords={totalRecords}
-                isAllPaginatedSelected={isAllPaginatedSelected}
-                onToggleSelectAll={handleToggleSelectAllPaginated}
-                onEditSubEvent={handleEditSubEvent}
-                onDeleteSubEvent={handleDeleteSubEvent}
-                onColumnToggle={handleColumnToggle}
-                setHeaderRef={setSubEventHeaderRef}
-                onProfilerRender={onProfilerRender}
-              />
-
-              <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                {paginatedCodes.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={2 + subEvents.length}
-                      className="p-12 text-center text-gray-500 dark:text-gray-400"
-                    >
-                      No invitation codes match your filter criteria.
-                    </td>
-                  </tr>
-                ) : (
-                  paginatedCodes.map((code) => (
-                    <MatrixGuestRow
-                      key={code.id}
-                      code={code}
-                      subEvents={subEvents}
-                      hasPrivateSubEvents={privateSubEvents.length > 0}
-                      allowedIds={accessMatrix[code.id] ?? EMPTY_ALLOWED_IDS}
-                      isSelectedRow={selectedRowIdSet.has(code.id)}
-                      onToggleSelectRow={handleToggleSelectRow}
-                      onRowToggle={handleRowToggle}
-                      onToggleCell={handleToggleCell}
-                      onProfilerRender={onProfilerRender}
-                    />
-                  ))
-                )}
-              </tbody>
-            </Table>
+                    {paginatedCodes.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={2 + subEvents.length}
+                          className="p-12 text-center text-gray-500 dark:text-gray-400"
+                        >
+                          No invitation codes match your filter criteria.
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedCodes.map((code) => (
+                        <MatrixGuestRow
+                          key={code.id}
+                          code={code}
+                          subEvents={subEvents}
+                          hasPrivateSubEvents={privateSubEvents.length > 0}
+                          allowedIds={accessMatrix[code.id] ?? EMPTY_ALLOWED_IDS}
+                          isSelectedRow={selectedRowIdSet.has(code.id)}
+                          onToggleSelectRow={handleToggleSelectRow}
+                          onRowToggle={handleRowToggle}
+                          onToggleCell={handleToggleCell}
+                          onProfilerRender={onProfilerRender}
+                        />
+                      ))
+                    )}
+                  </tbody>
+                </Table>
+              </>
+            )}
           </>
         )}
 
@@ -1898,7 +1978,9 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
               variant="danger"
               busy={isPreviewingRevoke}
               disabled={selectedTargetSubEventIds.length === 0 || isPreviewingRevoke}
-              onClick={() => handleBatchSelectedRows('revoke', selectedTargetSubEventIds)}
+              onClick={(e) =>
+                handleBatchSelectedRows('revoke', selectedTargetSubEventIds, e.currentTarget)
+              }
             >
               Revoke Selected Events
             </Button>
@@ -1906,6 +1988,10 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
               size="sm"
               variant="secondary"
               onClick={() => {
+                requestFocusHandoff(() => selectAllCheckboxRef.current, {
+                  fallback: '#matrix-search',
+                  timeoutMs: 0,
+                });
                 setSelectedRowIds([]);
                 setIsTargetPickerOpen(false);
                 setCustomTargetSubEventIds(null);
@@ -1922,6 +2008,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         isConfirming={isConfirmingRevoke}
         onCancel={cancelRevoke}
         onConfirm={confirmRevoke}
+        returnFocusRef={revokeTriggerRef}
       />
 
       <SubEventEditorModal

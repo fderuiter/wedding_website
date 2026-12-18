@@ -1159,7 +1159,7 @@ describe('SubEventService', () => {
       });
 
       expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
-        where: { OR: [{ partyTags: { hasSome: ['Bridal Party'] } }] },
+        where: { AND: [{ partyTags: { hasSome: ['Bridal Party'] } }] },
         select: { id: true },
       });
       expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledWith({
@@ -1216,7 +1216,7 @@ describe('SubEventService', () => {
 
       expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
         where: {
-          OR: [
+          AND: [
             { partyGroup: { in: ['VIP'] } },
             { householdName: { in: ['Smith Family'] } },
           ],
@@ -1232,6 +1232,39 @@ describe('SubEventService', () => {
       expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledWith({
         data: [{ subEventId: 'se-brunch', invitationCodeId: 'inv-10' }],
         skipDuplicates: true,
+      });
+      expect(result.count).toBe(1);
+    });
+
+    it('intersects search with partyTags, partyGroups, and householdName using AND while preserving inner search OR', async () => {
+      mockPrisma.invitationCode.findMany.mockResolvedValue([{ id: 'inv-42' }]);
+      mockPrisma.subEventAccess.createMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.batchUpdateSubEventAccess({
+        search: 'Smith',
+        partyTags: ['Family'],
+        partyGroups: ['VIP'],
+        householdName: ['Smith Family'],
+        subEventIds: ['se-welcome'],
+        action: 'grant',
+      });
+
+      expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
+        where: {
+          AND: [
+            { partyTags: { hasSome: ['Family'] } },
+            { partyGroup: { in: ['VIP'] } },
+            { householdName: { in: ['Smith Family'] } },
+            {
+              OR: [
+                { guestName: { contains: 'Smith', mode: 'insensitive' } },
+                { code: { contains: 'Smith', mode: 'insensitive' } },
+                { householdName: { contains: 'Smith', mode: 'insensitive' } },
+              ],
+            },
+          ],
+        },
+        select: { id: true },
       });
       expect(result.count).toBe(1);
     });
