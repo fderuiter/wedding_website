@@ -7,9 +7,12 @@ import ActiveDemoProvider from '@/components/demo/ActiveDemoProvider';
 import { installStaticDemoFetchRouter } from '@/lib/staticDemo/runtime';
 import { SCENE_3D_TOKEN_KEYS } from '@/lib/theme/scene3d';
 
+const mockPush = jest.fn();
+let mockPathname = '/heart';
+
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
-  usePathname: () => '/heart',
+  useRouter: () => ({ push: mockPush, replace: jest.fn(), refresh: jest.fn() }),
+  usePathname: () => mockPathname,
 }));
 
 function ThemeInspector() {
@@ -18,9 +21,13 @@ function ThemeInspector() {
   return (
     <div>
       <span data-testid="theme-preset">{themePreset}</span>
+      <span data-testid="persona">{demo?.persona ?? 'none'}</span>
       <span data-testid="scene-asset">{scene3d.asset}</span>
       <span data-testid="scene-backdrop">{scene3d.backdrop}</span>
       <span data-testid="scene-metalness">{String(metalness)}</span>
+      <button type="button" onClick={() => demo?.setPersona('guest')}>
+        Switch to Guest
+      </button>
       <button type="button" onClick={() => demo?.resetDemo()}>
         Reset Demo
       </button>
@@ -30,6 +37,9 @@ function ThemeInspector() {
 
 describe('ActiveDemoProvider themeTokens persistence and reset', () => {
   beforeEach(() => {
+    mockPush.mockReset();
+    mockPathname = '/heart';
+    window.history.pushState({}, '', '/heart');
     window.__STATIC_DEMO_INSTALLED__?.uninstall();
     localStorage.clear();
   });
@@ -37,6 +47,7 @@ describe('ActiveDemoProvider themeTokens persistence and reset', () => {
   afterEach(() => {
     window.__STATIC_DEMO_INSTALLED__?.uninstall();
     localStorage.clear();
+    window.history.pushState({}, '', '/');
   });
 
   it('forwards persisted configOverrides.themeTokens into ThemeProvider across remount and clears on resetDemo', async () => {
@@ -166,5 +177,78 @@ describe('ActiveDemoProvider themeTokens persistence and reset', () => {
       expect(screen.getByTestId('scene-backdrop')).toHaveTextContent('starlight-noir');
       expect(screen.getByTestId('scene-metalness')).toHaveTextContent('1');
     });
+  });
+
+  it('promotes guest store to admin on entering /admin/dashboard, invalidates admin-registry queries, and allows switching back to guest without a promotion loop', async () => {
+    // Start with a guest store installed on a public route
+    const store = installStaticDemoFetchRouter();
+    expect(store?.getSnapshot().persona).toBe('guest');
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+
+    mockPathname = '/admin/dashboard';
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona')).toHaveTextContent('admin');
+      expect(store?.getSnapshot().isAdminAuthenticated).toBe(true);
+    });
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-registry'] });
+
+    // Switching back to Invited Guest navigates to '/' and stays guest (no admin promotion loop)
+    act(() => {
+      screen.getByRole('button', { name: 'Switch to Guest' }).click();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona')).toHaveTextContent('guest');
+      expect(store?.getSnapshot().isAdminAuthenticated).toBe(false);
+    });
+    expect(mockPush).toHaveBeenCalledWith('/');
+  });
+
+  it('resets persona back to guest when Reset Demo is clicked after cold-loading /admin/dashboard', async () => {
+    mockPathname = '/admin/dashboard';
+    window.history.pushState({}, '', '/admin/dashboard');
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona')).toHaveTextContent('admin');
+    });
+
+    act(() => {
+      screen.getByRole('button', { name: 'Reset Demo' }).click();
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona')).toHaveTextContent('guest');
+    });
+    expect(mockPush).toHaveBeenCalledWith('/');
   });
 });

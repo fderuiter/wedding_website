@@ -16,6 +16,45 @@ function getConfiguredBasePath(explicitBasePath?: string): string {
 }
 
 /**
+ * Strips any configured `NEXT_PUBLIC_BASE_PATH` (or hosted subpath prefix) and
+ * returns `true` when the pathname targets `/admin/dashboard` or any sub-route
+ * (e.g. `/admin/dashboard/seating-chart`).
+ */
+export function isStaticDemoAdminDashboardRoute(
+  rawPathname: string,
+  explicitBasePath?: string,
+): boolean {
+  if (!rawPathname) return false;
+
+  let cleaned = rawPathname.trim().split(/[?#]/)[0] ?? '';
+  if (!cleaned) return false;
+  if (!cleaned.startsWith('/')) {
+    cleaned = `/${cleaned}`;
+  }
+  if (cleaned.length > 1) {
+    cleaned = cleaned.replace(/\/+$/, '');
+  }
+
+  const basePath = getConfiguredBasePath(explicitBasePath);
+  if (basePath && (cleaned === basePath || cleaned.startsWith(`${basePath}/`))) {
+    cleaned = cleaned.slice(basePath.length) || '/';
+  }
+
+  if (cleaned === '/admin/dashboard' || cleaned.startsWith('/admin/dashboard/')) {
+    return true;
+  }
+
+  // Also support auto-detected hosted subpath prefixes (e.g. /demo/admin/dashboard or /wedding_website/demo/admin/dashboard)
+  const dashboardMarkerIndex = cleaned.indexOf('/admin/dashboard');
+  if (dashboardMarkerIndex > 0) {
+    const candidate = cleaned.slice(dashboardMarkerIndex);
+    return candidate === '/admin/dashboard' || candidate.startsWith('/admin/dashboard/');
+  }
+
+  return false;
+}
+
+/**
  * Strips any configured `NEXT_PUBLIC_BASE_PATH` (or leading repository subpath segment
  * preceding `/api/`) so both root (`/api/...`) and hosted subpath (`/wedding_website/demo/api/...`)
  * requests resolve to the canonical `/api/...` route pathname.
