@@ -102,6 +102,7 @@
     "check:setup-guides": "npx tsx scripts/verify-setup-guides.ts",
     "check:spec-contracts": "npx tsx scripts/verify-spec-contracts.ts",
     "check:version-parity": "npx tsx scripts/prepare-release.ts --check",
+    "check:runtime-eol": "npx tsx scripts/check-runtime-eol.ts",
     "check:static": "npx tsx scripts/check-quality.ts --static",
     "check:pre-push": "npx tsx scripts/check-quality.ts --pre-push",
     "check:quality": "npx tsx scripts/check-quality.ts",

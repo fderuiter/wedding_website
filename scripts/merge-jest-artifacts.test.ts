@@ -4,7 +4,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mergeJestA11yShards, mergeLcovShards } from './merge-jest-artifacts.mjs';
+import {
+  main,
+  mergeJestA11yShards,
+  mergeLcovShards,
+  parsePathThresholdSpec,
+} from './merge-jest-artifacts.mjs';
 
 describe('merge-jest-artifacts.mjs', () => {
   let tempDir: string;
@@ -152,5 +157,285 @@ describe('merge-jest-artifacts.mjs', () => {
     });
     expect(failRes.ok).toBe(false);
     expect(failRes.error).toContain('Expected at least 3');
+  });
+
+  it('totals FNF/FNH and enforces global minFunctions pass and fail cases', () => {
+    const covDir = path.join(tempDir, 'cov-fn');
+    fs.mkdirSync(path.join(covDir, 'shard-1'), { recursive: true });
+    fs.mkdirSync(path.join(covDir, 'shard-2'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(covDir, 'shard-1', 'lcov.info'),
+      [
+        'TN:',
+        'SF:src/core/auth/token.ts',
+        'FN:1,signToken',
+        'FN:10,verifyToken',
+        'FN:20,revokeToken',
+        'FN:30,unusedHelper',
+        'FNDA:2,signToken',
+        'FNDA:0,verifyToken',
+        'FNDA:0,revokeToken',
+        'FNDA:0,unusedHelper',
+        'FNF:4',
+        'FNH:1',
+        'DA:1,2',
+        'DA:10,1',
+        'LF:2',
+        'LH:2',
+        'end_of_record',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(covDir, 'shard-2', 'lcov.info'),
+      [
+        'TN:',
+        'SF:src/core/auth/token.ts',
+        'FN:1,signToken',
+        'FN:10,verifyToken',
+        'FN:20,revokeToken',
+        'FN:30,unusedHelper',
+        'FNDA:0,signToken',
+        'FNDA:3,verifyToken',
+        'FNDA:1,revokeToken',
+        'FNDA:0,unusedHelper',
+        'FNF:4',
+        'FNH:2',
+        'DA:1,1',
+        'DA:10,1',
+        'LF:2',
+        'LH:2',
+        'end_of_record',
+        '',
+      ].join('\n')
+    );
+
+    const outFile = path.join(tempDir, 'coverage', 'lcov.info');
+    const passRes = mergeLcovShards({
+      inputDir: covDir,
+      outputFile: outFile,
+      expectedShards: 2,
+      minFunctions: 75,
+    });
+    expect(passRes.ok).toBe(true);
+    expect(passRes.functionsFound).toBe(4);
+    expect(passRes.functionsHit).toBe(3);
+    expect(passRes.functionPct).toBe(75);
+
+    const failRes = mergeLcovShards({
+      inputDir: covDir,
+      outputFile: outFile,
+      expectedShards: 2,
+      minFunctions: 80,
+    });
+    expect(failRes.ok).toBe(false);
+    expect(failRes.error).toContain('Global function coverage 75.00% is below threshold 80%');
+  });
+
+  it('enforces per-path line, branch, and function thresholds for directories and files', () => {
+    const covDir = path.join(tempDir, 'cov-paths');
+    fs.mkdirSync(path.join(covDir, 'shard-1'), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(covDir, 'shard-1', 'lcov.info'),
+      [
+        'TN:',
+        'SF:src/core/auth/admin.ts',
+        'FN:1,verifyAdmin',
+        'FN:10,signAdmin',
+        'FNDA:1,verifyAdmin',
+        'FNDA:1,signAdmin',
+        'FNF:2',
+        'FNH:2',
+        'DA:1,1',
+        'DA:2,1',
+        'DA:3,1',
+        'DA:4,1',
+        'LF:4',
+        'LH:4',
+        'BRDA:2,0,0,1',
+        'BRDA:2,0,1,1',
+        'BRF:2',
+        'BRH:2',
+        'end_of_record',
+        'TN:',
+        'SF:src/core/auth/guest.ts',
+        'FN:1,verifyGuest',
+        'FN:10,untestedGuest',
+        'FNDA:1,verifyGuest',
+        'FNDA:0,untestedGuest',
+        'FNF:2',
+        'FNH:1',
+        'DA:1,1',
+        'DA:2,0',
+        'LF:2',
+        'LH:1',
+        'BRDA:2,0,0,1',
+        'BRDA:2,0,1,0',
+        'BRF:2',
+        'BRH:1',
+        'end_of_record',
+        'TN:',
+        'SF:src/middleware.ts',
+        'FN:1,middleware',
+        'FNDA:5,middleware',
+        'FNF:1',
+        'FNH:1',
+        'DA:1,5',
+        'DA:2,5',
+        'LF:2',
+        'LH:2',
+        'BRDA:1,0,0,5',
+        'BRDA:1,0,1,2',
+        'BRF:2',
+        'BRH:2',
+        'end_of_record',
+        'TN:',
+        'SF:src/utils/ssrf.ts',
+        'FN:1,assertSafeUrl',
+        'FN:20,isPrivateIp',
+        'FNDA:3,assertSafeUrl',
+        'FNDA:0,isPrivateIp',
+        'FNF:2',
+        'FNH:1',
+        'DA:1,3',
+        'DA:2,3',
+        'DA:3,0',
+        'DA:4,0',
+        'LF:4',
+        'LH:2',
+        'BRDA:1,0,0,1',
+        'BRDA:1,0,1,0',
+        'BRF:2',
+        'BRH:1',
+        'end_of_record',
+        '',
+      ].join('\n')
+    );
+
+    const outFile = path.join(tempDir, 'coverage', 'lcov.info');
+
+    // Pass when all per-path floors are met
+    const passRes = mergeLcovShards({
+      inputDir: covDir,
+      outputFile: outFile,
+      expectedShards: 1,
+      pathThresholds: [
+        { pathPrefix: 'src/core/auth/', minLines: 80, minBranches: 75, minFunctions: 75 },
+        { pathPrefix: 'src/middleware.ts', minLines: 95, minBranches: 95, minFunctions: 100 },
+        { pathPrefix: 'src/utils/ssrf.ts', minLines: 50, minBranches: 50, minFunctions: 50 },
+      ],
+    });
+    expect(passRes.ok).toBe(true);
+    expect(passRes.pathResults).toHaveLength(3);
+    expect(passRes.pathResults[0].matchedFiles).toBe(2);
+    expect(passRes.pathResults[0].functionPct).toBe(75);
+    expect(passRes.pathResults[1].matchedFiles).toBe(1);
+    expect(passRes.pathResults[1].functionPct).toBe(100);
+
+    // Fail when per-path floors are violated or a configured path is unmatched
+    const failRes = mergeLcovShards({
+      inputDir: covDir,
+      outputFile: outFile,
+      expectedShards: 1,
+      pathThresholds: [
+        { pathPrefix: 'src/core/auth/', minLines: 90, minBranches: 80, minFunctions: 90 },
+        { pathPrefix: 'src/utils/ssrf.ts', minLines: 86, minBranches: 82, minFunctions: 90 },
+        { pathPrefix: 'src/missing-security.ts', minLines: 80, minBranches: 80, minFunctions: 80 },
+      ],
+    });
+    expect(failRes.ok).toBe(false);
+    expect(failRes.error).toContain('Path "src/core/auth/" line coverage 83.33% is below threshold 90%');
+    expect(failRes.error).toContain('Path "src/core/auth/" branch coverage 75.00% is below threshold 80%');
+    expect(failRes.error).toContain('Path "src/core/auth/" function coverage 75.00% is below threshold 90%');
+    expect(failRes.error).toContain('Path "src/utils/ssrf.ts" function coverage 50.00% is below threshold 90%');
+    expect(failRes.error).toContain('No coverage records matched threshold path "src/missing-security.ts"');
+  });
+
+  it('parses --path-threshold specs and enforces --min-functions and --path-threshold via main()', () => {
+    expect(
+      parsePathThresholdSpec('src/core/auth/:lines=85,branches=78,functions=90')
+    ).toEqual({
+      pathPrefix: 'src/core/auth/',
+      minLines: 85,
+      minBranches: 78,
+      minFunctions: 90,
+    });
+    expect(() => parsePathThresholdSpec('invalid-no-colon')).toThrow('Invalid --path-threshold spec');
+    expect(() => parsePathThresholdSpec('src/middleware.ts:unknown=50')).toThrow('Unsupported metric');
+
+    const covDir = path.join(tempDir, 'cov-cli');
+    fs.mkdirSync(path.join(covDir, 'shard-1'), { recursive: true });
+    fs.writeFileSync(
+      path.join(covDir, 'shard-1', 'lcov.info'),
+      [
+        'TN:',
+        'SF:src/middleware.ts',
+        'FN:1,middleware',
+        'FN:20,untestedHelper',
+        'FNDA:1,middleware',
+        'FNDA:0,untestedHelper',
+        'FNF:2',
+        'FNH:1',
+        'DA:1,1',
+        'DA:2,1',
+        'LF:2',
+        'LH:2',
+        'BRDA:1,0,0,1',
+        'BRDA:1,0,1,1',
+        'BRF:2',
+        'BRH:2',
+        'end_of_record',
+        '',
+      ].join('\n')
+    );
+
+    const outFile = path.join(tempDir, 'coverage', 'cli-lcov.info');
+    const exitSpy = jest.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+    const errSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      main([
+        '--coverage-dir',
+        covDir,
+        '--coverage-out',
+        outFile,
+        '--expected-shards',
+        '1',
+        '--min-lines',
+        '80',
+        '--min-branches',
+        '68',
+        '--min-functions',
+        '50',
+        '--path-threshold',
+        'src/middleware.ts:lines=90,branches=90,functions=50',
+      ]);
+      expect(exitSpy).not.toHaveBeenCalled();
+
+      main([
+        '--coverage-dir',
+        covDir,
+        '--coverage-out',
+        outFile,
+        '--expected-shards',
+        '1',
+        '--min-functions',
+        '80',
+        '--path-threshold',
+        'src/middleware.ts:lines=90,branches=90,functions=95',
+      ]);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(errSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Path "src/middleware.ts" function coverage 50.00% is below threshold 95%')
+      );
+    } finally {
+      exitSpy.mockRestore();
+      logSpy.mockRestore();
+      errSpy.mockRestore();
+    }
   });
 });

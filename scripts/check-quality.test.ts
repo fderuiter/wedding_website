@@ -187,7 +187,11 @@ describe('check-quality', () => {
     expect(staticSteps.some((s) => s.script === 'check:version-parity' && s.command === 'npm run check:version-parity')).toBe(
       true
     );
+    expect(staticSteps.some((s) => s.script === 'check:runtime-eol' && s.command === 'npm run check:runtime-eol')).toBe(
+      true
+    );
     expect(pkg.scripts['check:version-parity']).toBe('npx tsx scripts/prepare-release.ts --check');
+    expect(pkg.scripts['check:runtime-eol']).toBe('npx tsx scripts/check-runtime-eol.ts');
     expect(pkg.scripts['check:prose']).toBe('python3 scripts/check-doc-prose.py');
     expect(pkg.scripts['check:scripts']).toBe('node scripts/check-scripts.mjs');
     const proseStep = staticSteps.find(

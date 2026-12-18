@@ -1590,7 +1590,7 @@ for (const file of process.argv.slice(2)) {
       expect(hookContent).not.toMatch(/\bgit\s+reset\b|['"]reset['"]/);
       expect(hookContent).not.toMatch(/\bgit\s+checkout\b|['"]checkout['"]/);
 
-      expect(staticSteps).toHaveLength(15);
+      expect(staticSteps).toHaveLength(16);
       for (const step of staticSteps) {
         expect(typeof step.script).toBe('string');
         expect(step.script.length).toBeGreaterThan(0);
@@ -1633,6 +1633,7 @@ for (const file of process.argv.slice(2)) {
         'npm:check:prisma',
         'npm:lint:migrations',
         'npm:check:version-parity',
+        'npm:check:runtime-eol',
         'npm:check:doc-sync',
       ];
       expect(executed).toHaveLength(expectedChecks.length);
@@ -2227,6 +2228,7 @@ for (const file of process.argv.slice(2)) {
               'check:prisma': 'node -e "process.exit(0)"',
               'lint:migrations': 'node -e "process.exit(0)"',
               'check:version-parity': 'node -e "process.exit(0)"',
+              'check:runtime-eol': 'node -e "process.exit(0)"',
               'check:doc-sync': 'node -e "process.exit(0)"',
               'check:audit': 'node -e "process.exit(0)"',
             },
