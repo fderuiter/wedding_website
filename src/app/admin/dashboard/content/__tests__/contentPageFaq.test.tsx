@@ -183,6 +183,10 @@ describe('Admin Content Management - FAQ Category & Keywords', () => {
     );
     expect(screen.getByLabelText(/faq category/i)).toHaveValue('Travel');
     fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Confirm$/i }));
+    await waitFor(() => {
+      expect(screen.queryByLabelText(/starter question template/i)).not.toBeInTheDocument();
+    });
 
     // 3. Inline Hide button toggles isVisible to false via update()
     fireEvent.click(screen.getByRole('button', { name: /Hide FAQ: When is the wedding\?/i }));
