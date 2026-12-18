@@ -14,6 +14,7 @@ import {
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
+import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { withBasePath } from '@/lib/basePath';
 import {
@@ -122,6 +123,30 @@ let cachedWebGL2Support: boolean | null = null;
 
 const subscribeToWebGLSupport = () => () => {};
 const getServerWebGLSnapshot = (): boolean | null => null;
+
+function subscribeToEmbeddedPreview(onStoreChange: () => void) {
+  if (typeof window === 'undefined') {
+    return () => {};
+  }
+  window.addEventListener('popstate', onStoreChange);
+  return () => {
+    window.removeEventListener('popstate', onStoreChange);
+  };
+}
+
+function getClientEmbeddedPreviewSnapshot(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    if (window !== window.parent) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  return new URLSearchParams(window.location.search).get('preview') === 'true';
+}
 
 export function isWebGLAvailable(): boolean {
   if (typeof window === 'undefined') return false;
@@ -368,15 +393,24 @@ export default function HeartClient({
   brideName,
   groomName,
   isAdmin: isAdminProp,
+  isPreview: isPreviewProp,
 }: {
   partner1Name?: string;
   partner2Name?: string;
   brideName?: string;
   groomName?: string;
   isAdmin?: boolean;
+  isPreview?: boolean;
 }) {
   const p1 = partner1Name || brideName || '';
   const p2 = partner2Name || groomName || '';
+  const toast = useOptionalToast();
+  const isClientEmbeddedPreview = useSyncExternalStore(
+    subscribeToEmbeddedPreview,
+    getClientEmbeddedPreviewSnapshot,
+    () => Boolean(isPreviewProp),
+  );
+  const isEmbeddedPreview = Boolean(isPreviewProp) || isClientEmbeddedPreview;
   const {
     themePrimary,
     themeSecondary,
@@ -417,10 +451,13 @@ export default function HeartClient({
   const [detectedAdmin, setDetectedAdmin] = useState(false);
   const [isSavingScene, setIsSavingScene] = useState(false);
   const [saveStatus, setSaveStatus] = useState<{
-    type: 'idle' | 'success' | 'error';
+    type: 'idle' | 'info' | 'success' | 'error';
     message: string;
   }>({ type: 'idle', message: '' });
   const customizeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const backHomeLinkRef = useRef<HTMLAnchorElement | null>(null);
+  const bypassDirtyGuardRef = useRef(false);
+  const isConfirmingExitRef = useRef(false);
   const heartSceneControlRef = useRef<HeartSceneHandle | null>(null);
   const [isBroken, setIsBroken] = useState(false);
   const [fallbackPosition, setFallbackPosition] = useState({ x: 0, y: 0 });
@@ -435,7 +472,10 @@ export default function HeartClient({
     resolveInitialPerformanceTier(),
   );
 
-  const isAdmin = isAdminProp ?? (Boolean(demo?.isDemoMode) || detectedAdmin);
+  const isAdmin = isEmbeddedPreview
+    ? false
+    : (isAdminProp ?? (Boolean(demo?.isDemoMode) || detectedAdmin));
+  const isCustomizerOpen = !isEmbeddedPreview && isDrawerOpen;
 
   const themePresetDefaults = useMemo<ThemeScene3D>(
     () => resolveScene3DConfig(getPresetTokens(themePreset), DEFAULT_SCENE_3D),
@@ -443,14 +483,27 @@ export default function HeartClient({
   );
 
   const activeScene3d = useMemo<ThemeScene3D>(
-    () => ({
-      asset: sceneOverrides.asset ?? themeScene3d.asset,
-      animation: sceneOverrides.animation ?? themeScene3d.animation,
-      lighting: sceneOverrides.lighting ?? themeScene3d.lighting,
-      backdrop: sceneOverrides.backdrop ?? themeScene3d.backdrop,
-    }),
-    [sceneOverrides, themeScene3d],
+    () =>
+      isEmbeddedPreview
+        ? themeScene3d
+        : {
+          asset: sceneOverrides.asset ?? themeScene3d.asset,
+          animation: sceneOverrides.animation ?? themeScene3d.animation,
+          lighting: sceneOverrides.lighting ?? themeScene3d.lighting,
+          backdrop: sceneOverrides.backdrop ?? themeScene3d.backdrop,
+        },
+    [isEmbeddedPreview, sceneOverrides, themeScene3d],
   );
+  const hasUnsavedChanges = useMemo(
+    () =>
+      !isEmbeddedPreview &&
+      (activeScene3d.asset !== themeScene3d.asset ||
+        activeScene3d.animation !== themeScene3d.animation ||
+        activeScene3d.lighting !== themeScene3d.lighting ||
+        activeScene3d.backdrop !== themeScene3d.backdrop),
+    [isEmbeddedPreview, activeScene3d, themeScene3d],
+  );
+  const hasUnsavedAdminChanges = !isEmbeddedPreview && isAdmin && hasUnsavedChanges;
   const activeBackdrop =
     BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
   const activeAsset = getAssetMetadata(activeScene3d.asset);
@@ -493,7 +546,13 @@ export default function HeartClient({
   }, [isStaticPreset, isPaused]);
 
   useEffect(() => {
-    if (isAdminProp !== undefined || demo?.isDemoMode || typeof fetch !== 'function') {
+    if (
+      isEmbeddedPreview ||
+      getClientEmbeddedPreviewSnapshot() ||
+      isAdminProp !== undefined ||
+      demo?.isDemoMode ||
+      typeof fetch !== 'function'
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -508,7 +567,70 @@ export default function HeartClient({
         // Ignore network/abort errors when probing optional admin session
       });
     return () => controller.abort();
-  }, [isAdminProp, demo?.isDemoMode]);
+  }, [isEmbeddedPreview, isAdminProp, demo?.isDemoMode]);
+
+  useEffect(() => {
+    if (!hasUnsavedAdminChanges) {
+      return;
+    }
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (bypassDirtyGuardRef.current) {
+        return;
+      }
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedAdminChanges]);
+
+  const handleBackHomeClick = useCallback(
+    async (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (
+        bypassDirtyGuardRef.current ||
+        !hasUnsavedAdminChanges ||
+        e.metaKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        e.altKey ||
+        e.button !== 0
+      ) {
+        return;
+      }
+
+      if (typeof toast?.confirm !== 'function') {
+        return;
+      }
+
+      e.preventDefault();
+      if (isConfirmingExitRef.current) {
+        return;
+      }
+      isConfirmingExitRef.current = true;
+      try {
+        const confirmed = await toast.confirm(
+          'Discard unsaved scene changes? Your 3D preset edits are not saved for guests yet.',
+        );
+        if (!confirmed) {
+          return;
+        }
+        bypassDirtyGuardRef.current = true;
+        setSceneOverrides({});
+        try {
+          if (backHomeLinkRef.current) {
+            backHomeLinkRef.current.click();
+          } else {
+            window.location.assign(withBasePath('/'));
+          }
+        } finally {
+          bypassDirtyGuardRef.current = false;
+        }
+      } finally {
+        isConfirmingExitRef.current = false;
+      }
+    },
+    [hasUnsavedAdminChanges, toast],
+  );
   const markSceneReady = useCallback(() => {
     setSceneReady(true);
   }, []);
@@ -584,7 +706,12 @@ export default function HeartClient({
   }, []);
   const handleResetSceneDefaults = useCallback(() => {
     setSceneOverrides(themePresetDefaults);
-    setSaveStatus({ type: 'success', message: 'Reset to theme defaults.' });
+    setSaveStatus({
+      type: 'info',
+      message: isAdmin
+        ? 'Previewing theme defaults. Click Save for Guests to apply.'
+        : 'Previewing theme defaults.',
+    });
 
     if (prefersReducedMotion) {
       return;
@@ -605,7 +732,7 @@ export default function HeartClient({
             : `${defaultAnimationMeta.label} selected. Animation resumed.`,
       );
     }
-  }, [themePresetDefaults, prefersReducedMotion, isStaticPreset, isPaused]);
+  }, [themePresetDefaults, isAdmin, prefersReducedMotion, isStaticPreset, isPaused]);
 
   const handleSaveForGuests = useCallback(async () => {
     if (!isAdmin || isSavingScene || typeof fetch !== 'function') return;
@@ -787,10 +914,19 @@ export default function HeartClient({
         {effectiveControlAnnouncement}
       </LiveStatusRegion>
       <div
-        className={`absolute top-0 z-[60] m-4 flex flex-wrap justify-end gap-2 transition-all duration-300 ${
-          isDrawerOpen ? 'right-0 sm:right-[376px]' : 'right-0'
+        className={`absolute top-0 z-[60] m-4 flex flex-wrap items-center justify-end gap-2 transition-all duration-300 ${
+          isCustomizerOpen ? 'right-0 sm:right-[376px]' : 'right-0'
         }`}
       >
+        {isEmbeddedPreview && (
+          <span
+            data-testid="heart-live-preview-badge"
+            className="pointer-events-none inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-stone-900/90 px-3 py-1.5 text-xs font-medium tracking-wide text-stone-100 shadow-lg backdrop-blur-md"
+          >
+            <span aria-hidden="true" className="h-2 w-2 rounded-full bg-emerald-400" />
+            <span>Live Preview</span>
+          </span>
+        )}
         <Button
           type="button"
           variant="inverse"
@@ -811,20 +947,24 @@ export default function HeartClient({
         >
           Reset
         </Button>
-        <Link
-          href="/"
-          className={getButtonClassName({ variant: 'inverse', size: 'sm' })}
-          style={BUTTON_DEFAULT_STYLE}
-        >
-          Back Home
-        </Link>
-        {!isDrawerOpen && (
+        {!isEmbeddedPreview && (
+          <Link
+            ref={backHomeLinkRef}
+            href="/"
+            onClick={handleBackHomeClick}
+            className={getButtonClassName({ variant: 'inverse', size: 'sm' })}
+            style={BUTTON_DEFAULT_STYLE}
+          >
+            Back Home
+          </Link>
+        )}
+        {!isEmbeddedPreview && !isCustomizerOpen && (
           <Button
             ref={customizeButtonRef}
             type="button"
             variant="inverse"
             size="sm"
-            aria-expanded={isDrawerOpen}
+            aria-expanded={isCustomizerOpen}
             aria-controls="scene-customizer-drawer"
             onClick={() => setIsDrawerOpen(true)}
           >
@@ -901,11 +1041,11 @@ export default function HeartClient({
         isBroken={isBroken}
         onToggleBreak={handleToggleBreak}
         controlsBottomClass={controlsBottomClass}
-        controlsRightClass={isDrawerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
+        controlsRightClass={isCustomizerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
       />
-      {isDrawerOpen && (
+      {isCustomizerOpen && (
         <SceneCustomizerDrawer
-          isOpen={isDrawerOpen}
+          isOpen={isCustomizerOpen}
           onClose={handleCloseDrawer}
           triggerRef={customizeButtonRef}
           activeScene={activeScene3d}
@@ -917,6 +1057,7 @@ export default function HeartClient({
           onSelectBackdrop={handleSelectBackdrop}
           onResetDefaults={handleResetSceneDefaults}
           isAdmin={isAdmin}
+          hasUnsavedChanges={hasUnsavedAdminChanges}
           prefersReducedMotion={prefersReducedMotion}
           isSaving={isSavingScene}
           saveStatus={saveStatus}

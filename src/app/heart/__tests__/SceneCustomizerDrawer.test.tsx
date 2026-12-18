@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import HeartClient from '../HeartClient';
 
@@ -7,6 +7,7 @@ expect.extend(toHaveNoViolations);
 import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { ToastProvider } from '@/components/ui/ToastProvider';
 import { SCENE_3D_TOKEN_KEYS } from '@/lib/theme/scene3d';
 
 let canvasMountCount = 0;
@@ -102,9 +103,14 @@ jest.mock('@react-three/rapier', () => ({
 }));
 
 jest.mock('next/link', () => {
-  const MockLink = ({ children, href }: { children: React.ReactNode; href: string }) => (
-    <a href={href}>{children}</a>
-  );
+  const MockLink = React.forwardRef<
+    HTMLAnchorElement,
+    React.AnchorHTMLAttributes<HTMLAnchorElement> & { children: React.ReactNode; href: string }
+  >(({ children, href, ...rest }, ref) => (
+    <a ref={ref} href={href} {...rest}>
+      {children}
+    </a>
+  ));
   MockLink.displayName = 'MockLink';
   return MockLink;
 });
@@ -434,11 +440,17 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       'blush-velvet',
     );
 
-    // Open drawer and click Reset Defaults -> immediately previews classic defaults
+    // Open drawer and click Reset Defaults -> immediately previews classic defaults with neutral info copy
     fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
     fireEvent.click(screen.getByRole('button', { name: 'Reset Defaults' }));
 
-    expect(screen.getByText('Reset to theme defaults.')).toBeInTheDocument();
+    expect(screen.getByTestId('scene-unsaved-badge')).toHaveTextContent('Unsaved changes');
+    const resetStatus = screen.getByTestId('scene-save-status');
+    expect(resetStatus).toHaveTextContent(
+      'Previewing theme defaults. Click Save for Guests to apply.',
+    );
+    expect(resetStatus).toHaveClass('text-[#d0c5af]');
+    expect(resetStatus).not.toHaveClass('text-[#f2ca50]');
     expect(screen.getByTestId('webgl-fallback-container')).toHaveAttribute(
       'data-backdrop-preset',
       'starlight-noir',
@@ -453,6 +465,8 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     await waitFor(() => {
       expect(screen.getByText('Scene presets saved for guests.')).toBeInTheDocument();
     });
+    expect(screen.queryByTestId('scene-unsaved-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('scene-save-status')).toHaveClass('text-[#f2ca50]');
 
     const putCall = mockFetch.mock.calls.find(
       (call) => call[1] && (call[1] as RequestInit).method === 'PUT',
@@ -618,6 +632,302 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       'Reduced motion is active in your browser. Scene motion stays paused to respect your preference.',
     );
 
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('tracks dirty admin edits, attaches beforeunload guard, and clears dirty state on Save for Guests', async () => {
+    const mockFetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (!init || init.method !== 'PUT') {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              id: 'global',
+              themePreset: 'classic',
+              themeTokens: {},
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ id: 'global' }),
+      });
+    });
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    render(
+      <ToastProvider>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <HeartClient partner1Name="Clara" partner2Name="Daniel" isAdmin={true} />
+        </ThemeProvider>
+      </ToastProvider>,
+    );
+
+    // Initially clean: beforeunload is not prevented
+    const cleanUnloadEvent = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    window.dispatchEvent(cleanUnloadEvent);
+    expect(cleanUnloadEvent.defaultPrevented).toBe(false);
+
+    // Open drawer and select a different asset preset
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    expect(screen.queryByTestId('scene-unsaved-badge')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Interlocked Rings' }));
+
+    // Unsaved changes pill and neutral info status appear
+    expect(screen.getByTestId('scene-unsaved-badge')).toHaveTextContent('Unsaved changes');
+    const status = screen.getByTestId('scene-save-status');
+    expect(status).toHaveTextContent('Unsaved changes. Click Save for Guests to apply.');
+    expect(status).toHaveClass('text-[#d0c5af]');
+    expect(status).not.toHaveClass('text-[#f2ca50]');
+
+    // beforeunload is now prevented
+    const dirtyUnloadEvent = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    window.dispatchEvent(dirtyUnloadEvent);
+    expect(dirtyUnloadEvent.defaultPrevented).toBe(true);
+
+    // Save for Guests clears dirty state, removes beforeunload listener, and displays gold confirmation
+    fireEvent.click(screen.getByRole('button', { name: 'Save for Guests' }));
+    await waitFor(() => {
+      expect(screen.getByText('Scene presets saved for guests.')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('scene-unsaved-badge')).not.toBeInTheDocument();
+    expect(screen.getByTestId('scene-save-status')).toHaveClass('text-[#f2ca50]');
+
+    const postSaveUnloadEvent = new Event('beforeunload', {
+      cancelable: true,
+    }) as BeforeUnloadEvent;
+    window.dispatchEvent(postSaveUnloadEvent);
+    expect(postSaveUnloadEvent.defaultPrevented).toBe(false);
+  });
+
+  it('confirms before discarding unsaved admin changes when clicking Back Home', async () => {
+    render(
+      <ToastProvider>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <HeartClient partner1Name="Clara" partner2Name="Daniel" isAdmin={true} />
+        </ThemeProvider>
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Champagne Flutes' }));
+    expect(screen.getByTestId('scene-unsaved-badge')).toBeInTheDocument();
+
+    const backHomeLink = screen.getByRole('link', { name: 'Back Home' });
+    const clickEvents: boolean[] = [];
+    const recordClick = (event: MouseEvent) => {
+      if (event.target === backHomeLink) {
+        clickEvents.push(event.defaultPrevented);
+        // Prevent JSDOM "Not implemented: navigation" error when un-prevented click proceeds
+        event.preventDefault();
+      }
+    };
+    window.addEventListener('click', recordClick);
+
+    try {
+      // Clicking Back Home with unsaved edits blocks navigation and opens confirm dialog
+      fireEvent.click(backHomeLink);
+      expect(clickEvents).toEqual([true]);
+
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog).toHaveTextContent(
+        'Discard unsaved scene changes? Your 3D preset edits are not saved for guests yet.',
+      );
+
+      // Canceling keeps the admin in Studio with edits intact
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole('button', { name: 'Champagne Flutes' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(screen.getByTestId('scene-unsaved-badge')).toBeInTheDocument();
+
+      // Confirming clears dirty state and re-dispatches an un-prevented navigation click
+      fireEvent.click(backHomeLink);
+      await screen.findByRole('alertdialog');
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(screen.queryByTestId('scene-unsaved-badge')).not.toBeInTheDocument();
+      // 1st click: prevented (Cancel), 2nd click: prevented (Confirm), 3rd click: un-prevented navigation
+      expect(clickEvents).toEqual([true, true, false]);
+    } finally {
+      window.removeEventListener('click', recordClick);
+    }
+  });
+
+  it('preserves local preset preview for non-admin guests without unsaved badges or exit guards', () => {
+    render(
+      <ToastProvider>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <HeartClient partner1Name="Clara" partner2Name="Daniel" isAdmin={false} />
+        </ThemeProvider>
+      </ToastProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Interlocked Rings' }));
+    expect(screen.queryByTestId('scene-unsaved-badge')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Defaults' }));
+    const status = screen.getByTestId('scene-save-status');
+    expect(status).toHaveTextContent('Previewing theme defaults.');
+    expect(status).not.toHaveTextContent('Save for Guests');
+
+    const unloadEvent = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(false);
+
+    const backHomeLink = screen.getByRole('link', { name: 'Back Home' });
+    let wasPrevented = false;
+    backHomeLink.addEventListener('click', (event) => {
+      wasPrevented = event.defaultPrevented;
+      event.preventDefault();
+    });
+    fireEvent.click(backHomeLink);
+    expect(wasPrevented).toBe(false);
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('locks embedded preview mode to read-only, skips /api/admin/me, shows Live Preview badge, and renders DRAFT_UPDATE directly', () => {
+    (window as { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    const mockFetch = jest.fn();
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    const { unmount } = render(
+      <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+        <HeartClient partner1Name="Clara" partner2Name="Daniel" isPreview={true} />
+      </ThemeProvider>,
+    );
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Customize Scene' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Back Home' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('scene-customizer-drawer')).not.toBeInTheDocument();
+
+    const badge = screen.getByTestId('heart-live-preview-badge');
+    expect(badge).toHaveTextContent('Live Preview');
+    expect(badge.tagName).toBe('SPAN');
+    expect(screen.getByRole('button', { name: 'Pause Animation' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Reset heart' })).toBeInTheDocument();
+
+    unmount();
+
+    // Also verify iframe detection (window !== window.parent) and live DRAFT_UPDATE rendering
+    const originalParentDescriptor = Object.getOwnPropertyDescriptor(window, 'parent');
+    Object.defineProperty(window, 'parent', {
+      configurable: true,
+      value: {},
+    });
+
+    try {
+      render(
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <HeartClient partner1Name="Clara" partner2Name="Daniel" />
+        </ThemeProvider>,
+      );
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(screen.getByTestId('heart-live-preview-badge')).toHaveTextContent('Live Preview');
+      expect(screen.queryByRole('button', { name: 'Customize Scene' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: 'Back Home' })).not.toBeInTheDocument();
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'DRAFT_UPDATE',
+              draftType: 'config',
+              draftData: {
+                scene3dConfig: {
+                  schemaVersion: 1,
+                  asset: 'champagne-flutes',
+                  backdrop: 'midnight-petals',
+                },
+              },
+            },
+          }),
+        );
+      });
+
+      expect(screen.getByTestId('webgl-fallback-heart').querySelector('svg')).toHaveAttribute(
+        'data-asset-preset',
+        'champagne-flutes',
+      );
+      expect(screen.getByTestId('webgl-fallback-container')).toHaveAttribute(
+        'data-backdrop-preset',
+        'midnight-petals',
+      );
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            data: {
+              type: 'DRAFT_UPDATE',
+              draftType: 'config',
+              draftData: {
+                scene3dConfig: {
+                  schemaVersion: 1,
+                  asset: 'floral-crest',
+                  backdrop: 'blush-velvet',
+                },
+              },
+            },
+          }),
+        );
+      });
+
+      expect(screen.getByTestId('webgl-fallback-heart').querySelector('svg')).toHaveAttribute(
+        'data-asset-preset',
+        'floral-crest',
+      );
+      expect(screen.getByTestId('webgl-fallback-container')).toHaveAttribute(
+        'data-backdrop-preset',
+        'blush-velvet',
+      );
+    } finally {
+      if (originalParentDescriptor) {
+        Object.defineProperty(window, 'parent', originalParentDescriptor);
+      }
+    }
+  });
+
+  it('passes axe with Unsaved changes badge and neutral info status in admin drawer', async () => {
+    const { container } = render(
+      <SceneCustomizerDrawer
+        isOpen={true}
+        onClose={jest.fn()}
+        activeScene={{
+          asset: 'interlocked-rings',
+          animation: 'classic-spin',
+          lighting: 'candlelight-studio',
+          backdrop: 'starlight-noir',
+        }}
+        primaryColor="#B91C1C"
+        secondaryColor="#F2CA50"
+        onSelectAsset={jest.fn()}
+        onSelectAnimation={jest.fn()}
+        onSelectLighting={jest.fn()}
+        onSelectBackdrop={jest.fn()}
+        onResetDefaults={jest.fn()}
+        isAdmin={true}
+        hasUnsavedChanges={true}
+        saveStatus={{
+          type: 'info',
+          message: 'Previewing theme defaults. Click Save for Guests to apply.',
+        }}
+        onSaveForGuests={jest.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('scene-unsaved-badge')).toHaveTextContent('Unsaved changes');
+    expect(screen.getByTestId('scene-save-status')).toHaveClass('text-[#d0c5af]');
     expect(await axe(container)).toHaveNoViolations();
   });
 });

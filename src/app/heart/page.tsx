@@ -42,11 +42,12 @@ export default async function HeartPage(props?: HeartPageProps) {
       : props.searchParams,
   ]);
 
+  const previewParam = resolvedSearchParams?.preview;
+  const isPreviewRequest = Array.isArray(previewParam)
+    ? previewParam.includes('true')
+    : previewParam === 'true';
+
   if (!isFeatureEnabled('interactive3D', config.modules)) {
-    const previewParam = resolvedSearchParams?.preview;
-    const isPreviewRequest = Array.isArray(previewParam)
-      ? previewParam.includes('true')
-      : previewParam === 'true';
     const isAuthorizedPreview =
       !isStaticExport && isPreviewRequest && (await isAdminRequest());
     if (!isAuthorizedPreview) {
@@ -58,6 +59,7 @@ export default async function HeartPage(props?: HeartPageProps) {
     <HeartClient 
       partner1Name={config.partner1Name || config.brideName || ''} 
       partner2Name={config.partner2Name || config.groomName || ''} 
+      isPreview={isPreviewRequest}
     />
   );
 }
