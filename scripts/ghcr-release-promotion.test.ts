@@ -326,6 +326,9 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
       expect(publishWorkflow).toContain('bash scripts/release-integrity.sh generate-sums');
       expect(publishWorkflow).toContain('bash scripts/release-integrity.sh verify-sums');
       expect(publishWorkflow).toContain('bash scripts/release-integrity.sh verify-spdx');
+      expect(publishWorkflow).toMatch(
+        /name: promoted-oci-metadata[\s\S]*?\/tmp\/oci-handoff\/sha256-promoted\.sums/
+      );
       expect(publishWorkflow).toContain(
         "- name: Download Verified OCI Archive Artifacts\n        if: needs.preflight.outputs.promote_existing != 'true'"
       );
