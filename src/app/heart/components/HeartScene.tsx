@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Environment, Html, Lightformer, Text } from '@react-three/drei';
 import { Bloom, EffectComposer } from '@react-three/postprocessing';
@@ -9,6 +9,7 @@ import { CuboidCollider, Physics, type RapierRigidBody, RigidBody } from '@react
 import { ActiveCollisionTypes, RigidBodyType } from '@dimforge/rapier3d-compat';
 
 import { type ThemeLighting, type ThemeScene3D, useTheme } from '@/components/ThemeProvider';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { SCENE3D_BOUNDS, clampScene3dNumber } from '@/lib/scene3dRuntime';
 import { useUnified3DInput } from '@/hooks/useUnified3DInput';
 import type { Scene3DAnimationId, Scene3DAssetId } from '@/lib/theme/scene3d';
@@ -25,6 +26,11 @@ import { ScreenBounds } from './ScreenBounds';
 import { Sparkles } from './Sparkles';
 
 export type PerformanceTier = 'high' | 'medium' | 'low';
+
+export interface HeartSceneHandle {
+  move: (dx: number, dy: number) => void;
+  toggleBreak: () => void;
+}
 
 const TIER_DPR: Record<PerformanceTier, [number, number]> = {
   high: [1, 2],
@@ -78,6 +84,9 @@ interface HeartSceneProps {
   partner2Name?: string;
   brideName?: string;
   groomName?: string;
+  controlRef?: React.RefObject<HeartSceneHandle | null>;
+  onBrokenChange?: (isBroken: boolean) => void;
+  onEasterEggChange?: (showEasterEgg: boolean) => void;
 }
 
 /**
@@ -101,6 +110,9 @@ function PhysicsHeart({
   partner2Name,
   brideName,
   groomName,
+  controlRef,
+  onBrokenChange,
+  onEasterEggChange,
 }: {
   scale: number;
   interacted: boolean;
@@ -116,6 +128,9 @@ function PhysicsHeart({
   partner2Name?: string;
   brideName?: string;
   groomName?: string;
+  controlRef?: React.RefObject<HeartSceneHandle | null>;
+  onBrokenChange?: (isBroken: boolean) => void;
+  onEasterEggChange?: (showEasterEgg: boolean) => void;
 }) {
   const asset = getAssetMetadata(assetPreset);
   const assetTitle = formatAssetTitle(asset);
@@ -190,29 +205,32 @@ function PhysicsHeart({
     };
   }, []);
 
-  const stepHeartByKeyboard = (dirX: number, dirY: number) => {
-    if (!heartRef.current) return;
-    if (!interacted) onInteract();
-    setIsKeyboardControlled(true);
+  const stepHeartByKeyboard = useCallback(
+    (dirX: number, dirY: number) => {
+      if (!heartRef.current) return;
+      if (!interacted) onInteract();
+      setIsKeyboardControlled(true);
 
-    const currentPos = keyboardPositionRef.current ?? heartRef.current.translation();
-    const step = physics.accessibilityImpulse * KEYBOARD_STEP_SCALE;
-    const colliderMargin = Math.min(1.5 * scale, 1);
-    const maxX = Math.max(0, viewport.width / 2 - colliderMargin);
-    const maxY = Math.max(0, viewport.height / 2 - colliderMargin);
-    const nextPosition = {
-      x: Math.max(-maxX, Math.min(maxX, currentPos.x + dirX * step)),
-      y: Math.max(-maxY, Math.min(maxY, currentPos.y + dirY * step)),
-      z: currentPos.z,
-    };
+      const currentPos = keyboardPositionRef.current ?? heartRef.current.translation();
+      const step = physics.accessibilityImpulse * KEYBOARD_STEP_SCALE;
+      const colliderMargin = Math.min(1.5 * scale, 1);
+      const maxX = Math.max(0, viewport.width / 2 - colliderMargin);
+      const maxY = Math.max(0, viewport.height / 2 - colliderMargin);
+      const nextPosition = {
+        x: Math.max(-maxX, Math.min(maxX, currentPos.x + dirX * step)),
+        y: Math.max(-maxY, Math.min(maxY, currentPos.y + dirY * step)),
+        z: currentPos.z,
+      };
 
-    keyboardPositionRef.current = nextPosition;
-    heartRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    heartRef.current.setAngvel({ x: 0, y: 0, z: 0 }, true);
-    heartRef.current.setBodyType(RigidBodyType.KinematicPositionBased, true);
-    heartRef.current.setTranslation?.(nextPosition, true);
-    heartRef.current.setNextKinematicTranslation(nextPosition);
-  };
+      keyboardPositionRef.current = nextPosition;
+      heartRef.current.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      heartRef.current.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      heartRef.current.setBodyType(RigidBodyType.KinematicPositionBased, true);
+      heartRef.current.setTranslation?.(nextPosition, true);
+      heartRef.current.setNextKinematicTranslation(nextPosition);
+    },
+    [interacted, onInteract, physics.accessibilityImpulse, scale, viewport.width, viewport.height],
+  );
 
   const {
     handlers: mainHandlers,
@@ -356,6 +374,49 @@ function PhysicsHeart({
   });
 
   useEffect(() => {
+    onBrokenChange?.(isBroken);
+  }, [isBroken, onBrokenChange]);
+
+  useEffect(() => {
+    onEasterEggChange?.(showEasterEgg);
+  }, [showEasterEgg, onEasterEggChange]);
+
+  useEffect(() => {
+    if (!isBreakable && isBroken) {
+      reconstructHeart();
+    }
+  }, [isBreakable, isBroken, reconstructHeart]);
+
+  useImperativeHandle(
+    controlRef,
+    () => ({
+      move: (dx: number, dy: number) => {
+        if (isBroken) return;
+        stepHeartByKeyboard(dx, dy);
+      },
+      toggleBreak: () => {
+        if (!isBreakable) return;
+        if (isBroken) {
+          reconstructHeart();
+          return;
+        }
+        if (!heartRef.current) return;
+        if (!interacted) onInteract();
+        breakHeart();
+      },
+    }),
+    [
+      isBroken,
+      isBreakable,
+      interacted,
+      onInteract,
+      breakHeart,
+      reconstructHeart,
+      stepHeartByKeyboard,
+    ],
+  );
+
+  useEffect(() => {
     let rafId: number | null = null;
     let cancelled = false;
 
@@ -411,13 +472,13 @@ function PhysicsHeart({
     <>
       <Html zIndexRange={[100, 0]} prepend center style={{ pointerEvents: 'none' }}>
         {MainAccessibleElements}
-        <div className="sr-only" role="status" aria-live="polite">
+        <LiveStatusRegion>
           {isBroken
             ? `${assetTitle} ${verbBe} broken.`
             : showEasterEgg
               ? 'I love you!'
               : `${assetTitle} ${verbBe} whole.`}
-        </div>
+        </LiveStatusRegion>
         {showEasterEgg && (
           <div className="sr-only">I love you!</div>
         )}
@@ -618,6 +679,9 @@ export default function HeartScene({
   partner2Name,
   brideName,
   groomName,
+  controlRef,
+  onBrokenChange,
+  onEasterEggChange,
 }: HeartSceneProps) {
   const { scene3d: themeScene3d } = useTheme();
   const activeScene = scene3d ?? themeScene3d;
@@ -739,6 +803,9 @@ export default function HeartScene({
                 partner2Name={partner2Name}
                 brideName={brideName}
                 groomName={groomName}
+                controlRef={controlRef}
+                onBrokenChange={onBrokenChange}
+                onEasterEggChange={onEasterEggChange}
               />
               <ScreenBounds />
             </Physics>

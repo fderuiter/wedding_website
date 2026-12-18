@@ -3,6 +3,7 @@ import { createRequire } from 'module';
 import path from 'path';
 import React from 'react';
 import { render, screen, act, fireEvent } from '@testing-library/react';
+import { axe } from 'jest-axe';
 import { renderToString } from 'react-dom/server';
 import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
@@ -715,7 +716,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     const { unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
 
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-      'Use arrow keys to move the heart, Space or Enter to break it',
+      'Use arrow keys, buttons, or drag to move the heart; Space, Enter, or center button to break it',
     );
 
     const pauseBtn = screen.getByRole('button', { name: 'Pause Animation' });
@@ -760,7 +761,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
 
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-      'Use arrow keys to move the heart',
+      'Use arrow keys, buttons, or drag to move the heart',
     );
     const fallbackSvg = screen.getByTestId('webgl-fallback-heart').querySelector('svg');
     expect(fallbackSvg).toHaveClass('animate-pulse');
@@ -1116,7 +1117,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(screen.getByTestId('webgl-fallback-container')).toBeInTheDocument();
     expect(screen.getByTestId('webgl-fallback-heart')).toBeInTheDocument();
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-      'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D',
+      'Switched to 2D heart after 3D graphics reset · Use arrow keys, buttons, or drag to move, or press Reset to retry 3D',
     );
     expect(screen.getByRole('status')).toHaveTextContent(
       'Switched to 2D heart after 3D graphics reset.',
@@ -1129,7 +1130,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     expect(screen.queryByTestId('webgl-fallback-heart')).not.toBeInTheDocument();
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-      'Use arrow keys to move the heart, Space or Enter to break it',
+      'Use arrow keys, buttons, or drag to move the heart; Space, Enter, or center button to break it',
     );
     expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
 
@@ -1164,7 +1165,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
       expect(screen.getByTestId('webgl-fallback-heart')).toBeInTheDocument();
       expect(screen.queryByTestId('heart-loading-overlay')).not.toBeInTheDocument();
       expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-        'Switched to 2D heart after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D',
+        'Switched to 2D heart after 3D graphics reset · Use arrow keys, buttons, or drag to move, or press Reset to retry 3D',
       );
       expect(screen.getByRole('status')).toHaveTextContent(
         'Switched to 2D heart after 3D graphics reset.',
@@ -1178,7 +1179,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
       expect(screen.getByTestId('canvas')).toBeInTheDocument();
       expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
       expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-        'Use arrow keys to move the heart, Space or Enter to break it',
+        'Use arrow keys, buttons, or drag to move the heart; Space, Enter, or center button to break it',
       );
     } finally {
       consoleSpy.mockRestore();
@@ -1530,7 +1531,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     expect(screen.getByRole('status')).toHaveTextContent('Floral Crest is whole.');
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-      'Use arrow keys to move the floral crest, or drag to explore',
+      'Use arrow keys, buttons, or drag to move the floral crest',
     );
 
     // Pressing Enter or clicking a non-breakable asset must not break it
@@ -1561,7 +1562,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
       expect(screen.getByRole('button', { name: 'Move floral crest left' })).toBeInTheDocument();
       expect(screen.getByRole('button', { name: 'Move floral crest right' })).toBeInTheDocument();
       expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
-        'Use arrow keys to move the floral crest',
+        'Use arrow keys, buttons, or drag to move the floral crest',
       );
     } finally {
       delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
@@ -1912,5 +1913,145 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
         value: originalMatchMedia,
       });
     }
+  });
+
+  it('moves the 3D centerpiece in all four directions via single-pointer control pad even when paused and reaches the Easter egg zone (WCAG 2.5.7 & 2.5.8)', () => {
+    let trackedPos = { x: 0, y: 0, z: 0 };
+    mockMainBodyApi.setTranslation.mockImplementation((next: { x: number; y: number; z: number }) => {
+      trackedPos = { ...next };
+    });
+    mockMainBodyApi.setNextKinematicTranslation.mockImplementation(
+      (next: { x: number; y: number; z: number }) => {
+        trackedPos = { ...next };
+      },
+    );
+    mockMainBodyApi.translation.mockImplementation(() => trackedPos);
+
+    try {
+      render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+      const controlsGroup = screen.getByRole('group', { name: 'Heart movement controls' });
+      expect(controlsGroup).toBeInTheDocument();
+
+      const upBtn = screen.getByRole('button', { name: 'Move heart up' });
+      const downBtn = screen.getByRole('button', { name: 'Move heart down' });
+      const leftBtn = screen.getByRole('button', { name: 'Move heart left' });
+      const rightBtn = screen.getByRole('button', { name: 'Move heart right' });
+      const breakBtn = screen.getByRole('button', { name: 'Break heart' });
+
+      for (const button of [upBtn, downBtn, leftBtn, rightBtn, breakBtn]) {
+        expect(button).toHaveAttribute('type', 'button');
+        expect(button).toHaveClass('h-11', 'w-11', 'touch-manipulation');
+      }
+
+      // Control status region emits no noise on initial load
+      const controlStatus = screen.getByTestId('heart-control-status');
+      expect(controlStatus).toHaveTextContent('');
+      expect(controlStatus).not.toHaveAttribute('role');
+
+      // Pause animation and verify all four directional buttons still step kinematically
+      fireEvent.click(screen.getByRole('button', { name: 'Pause Animation' }));
+
+      fireEvent.click(upBtn);
+      expect(trackedPos.y).toBeGreaterThan(0);
+      expect(controlStatus).toHaveAttribute('role', 'status');
+      expect(controlStatus).toHaveTextContent('Moved up');
+
+      fireEvent.click(downBtn);
+      expect(trackedPos.y).toBeCloseTo(0);
+      expect(controlStatus).toHaveTextContent('Moved down');
+
+      fireEvent.click(leftBtn);
+      expect(trackedPos.x).toBeLessThan(0);
+      expect(controlStatus).toHaveTextContent('Moved left');
+
+      fireEvent.click(rightBtn);
+      expect(trackedPos.x).toBeCloseTo(0);
+      expect(controlStatus).toHaveTextContent('Moved right');
+
+      // Repeated single-pointer clicks reach the top-right zone and reveal "I love you!"
+      for (let i = 0; i < 6; i++) {
+        fireEvent.click(rightBtn);
+        fireEvent.click(upBtn);
+      }
+
+      advancePhysicsFrame();
+
+      expect(
+        screen.getByRole('button', {
+          name: /Secret message revealed: I love you!/,
+        }),
+      ).toBeInTheDocument();
+      const statusRegions = screen.getAllByRole('status');
+      expect(statusRegions.some((el) => el.textContent?.includes('I love you!'))).toBe(true);
+    } finally {
+      mockMainBodyApi.setTranslation.mockReset();
+      mockMainBodyApi.setNextKinematicTranslation.mockReset();
+      mockMainBodyApi.translation.mockReset();
+    }
+  });
+
+  it('breaks and reconstructs a breakable 3D asset via the center control pad button and hides it for non-breakable assets or 2D fallback', () => {
+    const { unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    const breakBtn = screen.getByRole('button', { name: 'Break heart' });
+    fireEvent.click(breakBtn);
+
+    expect(screen.getByRole('button', { name: 'Reconstruct heart' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Break heart' })).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Heart is broken.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reconstruct heart' }));
+
+    expect(screen.getByRole('button', { name: 'Break heart' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reconstruct heart' })).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
+
+    unmount();
+
+    // Non-breakable 3D preset (floral-crest) hides the center break button
+    const { unmount: unmountCrest } = render(
+      <ThemeProvider config={{ themePreset: 'romantic' }}>
+        <HeartClient partner1Name="Abbi" partner2Name="Fred" />
+      </ThemeProvider>,
+    );
+    expect(screen.getByRole('group', { name: 'Floral Crest movement controls' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Break floral crest|Reconstruct floral crest/i }),
+    ).not.toBeInTheDocument();
+    unmountCrest();
+
+    // 2D fallback hides the center break button even for a breakable asset
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+    expect(screen.getByRole('group', { name: 'Heart movement controls' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Break heart|Reconstruct heart/i })).not.toBeInTheDocument();
+  });
+
+  it('shifts SceneControlPad left when Customize Scene drawer opens in WebGL2 mode and passes jest-axe checks in both WebGL2 and 2D fallback modes', async () => {
+    const { container, unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    const controlsGroup = screen.getByRole('group', { name: 'Heart movement controls' });
+    expect(controlsGroup).toHaveClass('right-4');
+    expect(controlsGroup).not.toHaveClass('sm:right-[376px]');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    expect(screen.getByTestId('scene-customizer-drawer')).toBeInTheDocument();
+    expect(controlsGroup).toHaveClass('sm:right-[376px]');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close customize scene drawer' }));
+    expect(controlsGroup).not.toHaveClass('sm:right-[376px]');
+
+    const webglAxeResults = await axe(container);
+    expect(webglAxeResults).toHaveNoViolations();
+
+    unmount();
+
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    const { container: fallbackContainer } = render(
+      <HeartClient partner1Name="Abbi" partner2Name="Fred" />,
+    );
+    const fallbackAxeResults = await axe(fallbackContainer);
+    expect(fallbackAxeResults).toHaveNoViolations();
   });
 });
