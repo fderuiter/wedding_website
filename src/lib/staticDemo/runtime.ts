@@ -15,7 +15,10 @@ import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
 import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { createDemoStore } from './store';
 import { createStaticDemoRouter } from './router';
-import { resolveCanonicalApiPathname } from './url';
+import {
+  isStaticDemoAdminDashboardRoute,
+  resolveCanonicalApiPathname,
+} from './url';
 import { extractVenueDateAndTime } from '@/utils/venueDateTime';
 import {
   getActiveAppConfig,
@@ -93,12 +96,27 @@ export function installStaticDemoFetchRouter(options?: {
     return window.__STATIC_DEMO_INSTALLED__.store;
   }
 
+  const isAdminDashboardRoute = isStaticDemoAdminDashboardRoute(
+    window.location?.pathname ?? '',
+    options?.basePath,
+  );
+
   const store =
     options?.store ??
     createDemoStore({
       syncAdminLocalStorage: true,
-      initialPersona: 'guest',
+      initialPersona: isAdminDashboardRoute ? 'admin' : 'guest',
     });
+
+  if (!options?.store && isAdminDashboardRoute) {
+    const currentSnapshot = store.getSnapshot();
+    if (
+      currentSnapshot.persona !== 'admin' ||
+      !currentSnapshot.isAdminAuthenticated
+    ) {
+      store.setPersona('admin');
+    }
+  }
   const routeRequest = createStaticDemoRouter({
     store,
     mode: 'browser',

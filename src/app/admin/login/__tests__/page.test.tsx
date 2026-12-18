@@ -3,6 +3,7 @@ import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import LoginPage from '../page';
 import { useRouter } from 'next/navigation';
+import { DemoContext, type DemoContextValue } from '@/components/demo/DemoContext';
 
 expect.extend(toHaveNoViolations);
 
@@ -16,6 +17,7 @@ const originalFetch = globalWithFetch.fetch;
 describe('Admin Login Page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -268,5 +270,57 @@ describe('Admin Login Page', () => {
       expect(passwordInput).toHaveFocus();
     });
     expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('renders only the standard password form with zero demo copy when demo context is null', () => {
+    render(<LoginPage />);
+
+    expect(screen.queryByTestId('demo-admin-login-callout')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /continue as couple admin/i }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/any password works/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+  });
+
+  it('renders the inline demo shortcut in demo mode and activates Couple Admin on click', async () => {
+    const push = jest.fn();
+    (useRouter as jest.Mock).mockReturnValue({ push });
+    const setPersona = jest.fn();
+    const storageSpy = jest.spyOn(window, 'dispatchEvent');
+
+    const demoValue = {
+      isDemoMode: true,
+      persona: 'guest',
+      setPersona,
+    } as unknown as DemoContextValue;
+
+    const { container } = render(
+      <DemoContext.Provider value={demoValue}>
+        <LoginPage />
+      </DemoContext.Provider>,
+    );
+
+    expect(screen.getByTestId('demo-admin-login-callout')).toBeInTheDocument();
+    expect(
+      screen.getByText(/interactive demo mode — no password required to explore the dashboard\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/any password works in demo mode\./i)).toBeInTheDocument();
+
+    const continueButton = screen.getByRole('button', {
+      name: /continue as couple admin/i,
+    });
+    expect(continueButton).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+
+    expect(await axe(container)).toHaveNoViolations();
+
+    fireEvent.click(continueButton);
+
+    expect(localStorage.getItem('isAdminLoggedIn')).toBe('true');
+    expect(storageSpy).toHaveBeenCalledWith(expect.any(Event));
+    expect(setPersona).toHaveBeenCalledWith('admin', {
+      navigateTo: '/admin/dashboard',
+    });
   });
 });
