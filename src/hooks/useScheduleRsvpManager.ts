@@ -494,8 +494,10 @@ function deriveSummaryFromMemberRsvps(
 function normalizeRsvpData(
   userRsvp?: Partial<SubEventRsvpData> | null,
   householdMembers?: ScheduleHouseholdMember[] | null,
-  sharedPlusOneNames?: string[]
+  sharedPlusOneNames?: string[],
+  options?: { preserveDeclinedSelections?: boolean }
 ): SubEventRsvpData {
+  const preserveDeclinedSelections = options?.preserveDeclinedSelections === true;
   const activeMembers = Array.isArray(householdMembers) ? householdMembers : [];
   if (activeMembers.length > 0) {
     const rawMemberRsvps = Array.isArray(userRsvp?.memberRsvps) ? userRsvp!.memberRsvps : null;
@@ -548,8 +550,14 @@ function normalizeRsvpData(
         return {
           householdMemberId: member.id,
           status: st,
-          mealOptionId: st === 'attending' ? (existing.mealOptionId ?? '').trim() : '',
-          dietaryNotes: st === 'attending' ? (existing.dietaryNotes ?? '').trim() : '',
+          mealOptionId:
+            preserveDeclinedSelections || st === 'attending'
+              ? (existing.mealOptionId ?? '').trim()
+              : '',
+          dietaryNotes:
+            preserveDeclinedSelections || st === 'attending'
+              ? (existing.dietaryNotes ?? '').trim()
+              : '',
           ...(resolvedFullName !== undefined ? { fullName: resolvedFullName } : {}),
         };
       });
@@ -613,26 +621,33 @@ function normalizeRsvpData(
       dietaryNotes: (userRsvp?.dietaryNotes ?? '').trim(),
       mealSelections: derived.mealSelections,
       customAnswers:
-        derived.status === 'declined' ? {} : normalizeCustomAnswers(userRsvp?.customAnswers),
+        !preserveDeclinedSelections && derived.status === 'declined'
+          ? {}
+          : normalizeCustomAnswers(userRsvp?.customAnswers),
       plusOneNames: derived.plusOneNames,
       memberRsvps: resolvedMemberRsvps,
     };
   }
 
   const status = userRsvp?.status || 'pending';
-  const plusOneCount = status === 'declined' ? 0 : Math.max(0, userRsvp?.plusOneCount ?? 0);
+  const plusOneCount =
+    !preserveDeclinedSelections && status === 'declined'
+      ? 0
+      : Math.max(0, userRsvp?.plusOneCount ?? 0);
   return {
     status,
     plusOneCount,
     dietaryNotes: (userRsvp?.dietaryNotes ?? '').trim(),
     mealSelections:
-      status === 'declined'
+      !preserveDeclinedSelections && status === 'declined'
         ? []
         : normalizeMealSelections(userRsvp?.mealSelections).slice(0, 1 + plusOneCount),
     customAnswers:
-      status === 'declined' ? {} : normalizeCustomAnswers(userRsvp?.customAnswers),
+      !preserveDeclinedSelections && status === 'declined'
+        ? {}
+        : normalizeCustomAnswers(userRsvp?.customAnswers),
     plusOneNames:
-      status === 'declined' || plusOneCount === 0
+      (!preserveDeclinedSelections && status === 'declined') || plusOneCount === 0
         ? []
         : normalizePlusOneNames(userRsvp?.plusOneNames).slice(0, plusOneCount),
   };
@@ -710,10 +725,20 @@ function areMemberRsvpsEqual(
     const itemB = listB[i];
     if (
       itemA.householdMemberId !== itemB.householdMemberId ||
-      itemA.status !== itemB.status ||
-      itemA.mealOptionId.trim() !== itemB.mealOptionId.trim() ||
-      itemA.dietaryNotes.trim() !== itemB.dietaryNotes.trim() ||
-      (itemA.fullName ?? '').trim() !== (itemB.fullName ?? '').trim()
+      itemA.status !== itemB.status
+    ) {
+      return false;
+    }
+    const effectiveMealA = itemA.status === 'attending' ? itemA.mealOptionId.trim() : '';
+    const effectiveMealB = itemB.status === 'attending' ? itemB.mealOptionId.trim() : '';
+    const effectiveDietaryA = itemA.status === 'attending' ? itemA.dietaryNotes.trim() : '';
+    const effectiveDietaryB = itemB.status === 'attending' ? itemB.dietaryNotes.trim() : '';
+    const effectiveFullNameA = itemA.status === 'declined' ? '' : (itemA.fullName ?? '').trim();
+    const effectiveFullNameB = itemB.status === 'declined' ? '' : (itemB.fullName ?? '').trim();
+    if (
+      effectiveMealA !== effectiveMealB ||
+      effectiveDietaryA !== effectiveDietaryB ||
+      effectiveFullNameA !== effectiveFullNameB
     ) {
       return false;
     }
@@ -723,19 +748,44 @@ function areMemberRsvpsEqual(
 
 function isRsvpDirty(current: SubEventRsvpData, baseline: SubEventRsvpData): boolean {
   if (Array.isArray(current.memberRsvps) || Array.isArray(baseline.memberRsvps)) {
+    const effectiveCurrentAnswers =
+      current.status === 'declined' ? {} : current.customAnswers;
+    const effectiveBaselineAnswers =
+      baseline.status === 'declined' ? {} : baseline.customAnswers;
     return (
       !areMemberRsvpsEqual(current.memberRsvps, baseline.memberRsvps) ||
       current.dietaryNotes.trim() !== baseline.dietaryNotes.trim() ||
-      !areAnswerRecordsEqual(current.customAnswers, baseline.customAnswers)
+      !areAnswerRecordsEqual(effectiveCurrentAnswers, effectiveBaselineAnswers)
     );
   }
+  const currentDeclined = current.status === 'declined';
+  const baselineDeclined = baseline.status === 'declined';
+  const effectiveCurrentPlusOnes = currentDeclined ? 0 : current.plusOneCount;
+  const effectiveBaselinePlusOnes = baselineDeclined ? 0 : baseline.plusOneCount;
+  const effectiveCurrentMeals = currentDeclined
+    ? []
+    : current.mealSelections.slice(0, 1 + effectiveCurrentPlusOnes);
+  const effectiveBaselineMeals = baselineDeclined
+    ? []
+    : baseline.mealSelections.slice(0, 1 + effectiveBaselinePlusOnes);
+  const effectiveCurrentAnswers = currentDeclined ? {} : current.customAnswers;
+  const effectiveBaselineAnswers = baselineDeclined ? {} : baseline.customAnswers;
+  const effectiveCurrentPlusOneNames =
+    currentDeclined || effectiveCurrentPlusOnes === 0
+      ? []
+      : current.plusOneNames.slice(0, effectiveCurrentPlusOnes);
+  const effectiveBaselinePlusOneNames =
+    baselineDeclined || effectiveBaselinePlusOnes === 0
+      ? []
+      : baseline.plusOneNames.slice(0, effectiveBaselinePlusOnes);
+
   return (
     current.status !== baseline.status ||
-    current.plusOneCount !== baseline.plusOneCount ||
+    effectiveCurrentPlusOnes !== effectiveBaselinePlusOnes ||
     current.dietaryNotes.trim() !== baseline.dietaryNotes.trim() ||
-    !areStringArraysEqual(current.mealSelections, baseline.mealSelections) ||
-    !areAnswerRecordsEqual(current.customAnswers, baseline.customAnswers) ||
-    !areStringArraysEqual(current.plusOneNames, baseline.plusOneNames)
+    !areStringArraysEqual(effectiveCurrentMeals, effectiveBaselineMeals) ||
+    !areAnswerRecordsEqual(effectiveCurrentAnswers, effectiveBaselineAnswers) ||
+    !areStringArraysEqual(effectiveCurrentPlusOneNames, effectiveBaselinePlusOneNames)
   );
 }
 
@@ -1188,11 +1238,9 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             Array.isArray(existing.current.memberRsvps)
           ) {
             const nextCustomAnswers =
-              existing.current.status === 'declined'
-                ? {}
-                : updates.customAnswers !== undefined
-                  ? { ...updates.customAnswers }
-                  : existing.current.customAnswers;
+              updates.customAnswers !== undefined
+                ? { ...updates.customAnswers }
+                : existing.current.customAnswers;
             const newCurrent: SubEventRsvpData = {
               ...existing.current,
               dietaryNotes:
@@ -1248,8 +1296,6 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
               resolvedMemberRsvps = baseMemberRsvps.map((mr) => ({
                 ...mr,
                 status: 'declined' as const,
-                mealOptionId: '',
-                dietaryNotes: '',
               }));
             } else {
               const memberRoleById = new Map(activeMembers.map((m) => [m.id, m.role]));
@@ -1265,11 +1311,9 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
 
           const derived = deriveSummaryFromMemberRsvps(resolvedMemberRsvps, activeMembers);
           const nextCustomAnswers =
-            derived.status === 'declined'
-              ? {}
-              : updates.customAnswers !== undefined
-                ? { ...updates.customAnswers }
-                : { ...existing.current.customAnswers };
+            updates.customAnswers !== undefined
+              ? { ...updates.customAnswers }
+              : { ...existing.current.customAnswers };
 
           const newCurrent: SubEventRsvpData = {
             status: derived.status,
@@ -1312,9 +1356,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         }
         const configuredMax = optionsRef.current?.maxPlusOnes;
         let nextPlusOnes = existing.current.plusOneCount;
-        if (nextStatus === 'declined') {
-          nextPlusOnes = 0;
-        } else if (updates.plusOneCount !== undefined) {
+        if (updates.plusOneCount !== undefined) {
           nextPlusOnes = configuredMax === 0 ? 0 : Math.max(0, updates.plusOneCount);
         } else if (configuredMax === 0) {
           nextPlusOnes = 0;
@@ -1325,9 +1367,18 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         let nextCustomAnswers: Record<string, string>;
 
         if (nextStatus === 'declined') {
-          nextMealSelections = [];
-          nextPlusOneNames = [];
-          nextCustomAnswers = {};
+          nextMealSelections =
+            updates.mealSelections !== undefined
+              ? [...updates.mealSelections]
+              : [...existing.current.mealSelections];
+          nextPlusOneNames =
+            updates.plusOneNames !== undefined
+              ? [...updates.plusOneNames]
+              : [...existing.current.plusOneNames];
+          nextCustomAnswers =
+            updates.customAnswers !== undefined
+              ? { ...updates.customAnswers }
+              : { ...existing.current.customAnswers };
         } else {
           const rawMeals =
             updates.mealSelections !== undefined
@@ -1578,17 +1629,9 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             householdMemberId: member.id,
             status: nextStatus,
             mealOptionId:
-              nextStatus === 'declined'
-                ? ''
-                : patch.mealOptionId !== undefined
-                  ? patch.mealOptionId
-                  : cur.mealOptionId,
+              patch.mealOptionId !== undefined ? patch.mealOptionId : cur.mealOptionId,
             dietaryNotes:
-              nextStatus === 'declined'
-                ? ''
-                : patch.dietaryNotes !== undefined
-                  ? patch.dietaryNotes
-                  : cur.dietaryNotes,
+              patch.dietaryNotes !== undefined ? patch.dietaryNotes : cur.dietaryNotes,
             ...(resolvedFullName !== undefined ? { fullName: resolvedFullName } : {}),
           };
         });
@@ -1600,8 +1643,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           plusOneCount: derived.plusOneCount,
           mealSelections: derived.mealSelections,
           plusOneNames: derived.plusOneNames,
-          customAnswers:
-            derived.status === 'declined' ? {} : { ...existing.current.customAnswers },
+          customAnswers: { ...existing.current.customAnswers },
           memberRsvps: nextMemberRsvps,
         };
 
@@ -1717,8 +1759,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           return {
             householdMemberId: member.id,
             status,
-            mealOptionId: status === 'declined' ? '' : (existingRow?.mealOptionId ?? ''),
-            dietaryNotes: status === 'declined' ? '' : (existingRow?.dietaryNotes ?? ''),
+            mealOptionId: existingRow?.mealOptionId ?? '',
+            dietaryNotes: existingRow?.dietaryNotes ?? '',
             ...(resolvedFullName !== undefined ? { fullName: resolvedFullName } : {}),
           };
         });
@@ -1730,8 +1772,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           plusOneCount: derived.plusOneCount,
           mealSelections: derived.mealSelections,
           plusOneNames: derived.plusOneNames,
-          customAnswers:
-            derived.status === 'declined' ? {} : { ...existing.current.customAnswers },
+          customAnswers: { ...existing.current.customAnswers },
           memberRsvps: nextMemberRsvps,
         };
 
@@ -1978,7 +2019,9 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
                 }))
                 : existing?.current.memberRsvps ?? base.memberRsvps,
             },
-            activeMembers
+            activeMembers,
+            undefined,
+            { preserveDeclinedSelections: true }
           );
           const dirty = isRsvpDirty(mergedCandidate, base);
           next[eventId] = {
@@ -2307,7 +2350,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             },
             activeMembers
           )
-          : cloneRsvpData(syncedItem.current);
+          : normalizeRsvpData(syncedItem.current, activeMembers);
 
         setEventsMap((prev) => ({
           ...prev,
@@ -2612,7 +2655,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
               },
               activeMembers
             )
-            : cloneRsvpData(item.current);
+            : normalizeRsvpData(item.current, activeMembers);
           savedBaselinesByEventId.set(item.id, newBaseline);
         }
 

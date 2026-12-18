@@ -3771,4 +3771,121 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       HTMLElement.prototype.scrollIntoView = origScrollIntoView;
     }
   });
+
+  it('requires explicit Space/Enter activation on attendance radios and preserves meals and custom answers across Declined -> Attending', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        success: true,
+        data: [
+          {
+            id: 'se-reception',
+            title: 'Reception Dinner',
+            description: 'Dinner and dancing.',
+            startTime: '2026-10-17T22:00:00.000Z',
+            endTime: '2026-10-18T03:00:00.000Z',
+            category: 'Reception',
+            locationName: 'Grand Ballroom',
+            location: '200 Harbor Ave',
+            attireRules: 'Cocktail Attire',
+            isPrivate: false,
+            isReadOnly: false,
+            mealOptions: [
+              { id: 'meal-salmon', label: 'Herb-Crusted Salmon', dietaryTags: [] },
+              { id: 'meal-risotto', label: 'Wild Mushroom Risotto', dietaryTags: [] },
+            ],
+            customQuestions: [
+              {
+                id: 'q-song',
+                prompt: 'Song Request',
+                type: 'text',
+                required: false,
+                options: [],
+              },
+            ],
+            userRsvp: {
+              status: 'attending',
+              plusOneCount: 0,
+              dietaryNotes: '',
+              mealSelections: ['meal-salmon'],
+              customAnswers: { 'q-song': 'September' },
+              memberRsvps: [
+                {
+                  householdMemberId: 'm-primary',
+                  status: 'attending',
+                  mealOptionId: 'meal-salmon',
+                  dietaryNotes: '',
+                },
+              ],
+            },
+          },
+        ],
+        householdMembers: [
+          {
+            id: 'm-primary',
+            fullName: 'Alex Rivera',
+            role: 'PRIMARY',
+            displayOrder: 0,
+            email: 'alex@example.com',
+            phone: null,
+            dietaryNotes: '',
+          },
+        ],
+        plusOneAllocations: 0,
+        savedPlusOneNames: [],
+        rsvpOpen: true,
+        rsvpDeadlineDate: '2026-10-01',
+        rsvpFormattedDeadline: 'October 1, 2026',
+        rsvpClosedMessage: '',
+        showAddToCalendar: true,
+        timezone: 'UTC',
+      }),
+    });
+
+    render(
+      <HouseholdRsvpWorkspace
+        mode="inline"
+        householdName="Alex Rivera Household"
+      />
+    );
+
+    const memberRow = await screen.findByTestId('rsvp-member-row-se-reception-m-primary');
+    const attendingRadio = within(memberRow).getByRole('radio', { name: 'Attending' });
+    const declinedRadio = within(memberRow).getByRole('radio', { name: 'Declined' });
+    const mealSelect = within(memberRow).getByLabelText(/Entrée selection for Alex Rivera/i);
+    const songInput = screen.getByLabelText(/Song Request/i);
+
+    expect(mealSelect).toHaveValue('meal-salmon');
+    expect(songInput).toHaveValue('September');
+
+    // ArrowRight moves focus to Declined without changing attendance or hiding selections
+    attendingRadio.focus();
+    fireEvent.keyDown(attendingRadio, { key: 'ArrowRight' });
+    expect(declinedRadio).toHaveFocus();
+    expect(declinedRadio).toHaveAttribute('tabIndex', '0');
+    expect(attendingRadio).toHaveAttribute('aria-checked', 'true');
+    expect(declinedRadio).toHaveAttribute('aria-checked', 'false');
+    expect(within(memberRow).getByLabelText(/Entrée selection for Alex Rivera/i)).toHaveValue(
+      'meal-salmon'
+    );
+
+    // Pressing Space commits Declined and hides meal & custom question inputs
+    fireEvent.keyDown(declinedRadio, { key: ' ' });
+    expect(declinedRadio).toHaveAttribute('aria-checked', 'true');
+    expect(within(memberRow).queryByLabelText(/Entrée selection for Alex Rivera/i)).toBeNull();
+    expect(screen.queryByLabelText(/Song Request/i)).toBeNull();
+
+    // Navigating back to Attending and pressing Enter restores meal and custom answer intact
+    fireEvent.keyDown(declinedRadio, { key: 'ArrowLeft' });
+    expect(attendingRadio).toHaveFocus();
+    expect(declinedRadio).toHaveAttribute('aria-checked', 'true');
+    fireEvent.keyDown(attendingRadio, { key: 'Enter' });
+
+    expect(attendingRadio).toHaveAttribute('aria-checked', 'true');
+    expect(within(memberRow).getByLabelText(/Entrée selection for Alex Rivera/i)).toHaveValue(
+      'meal-salmon'
+    );
+    expect(screen.getByLabelText(/Song Request/i)).toHaveValue('September');
+  });
 });
