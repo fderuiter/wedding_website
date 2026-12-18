@@ -1,27 +1,50 @@
-import { useState, useEffect } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 
-export function useReducedMotion() {
-  const [reduceMotion, setReduceMotion] = useState(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
-  });
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 
-  useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+function getServerReducedMotionSnapshot(): boolean {
+  return false;
+}
 
-    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-    if (!mediaQuery?.addEventListener) return;
+function readReducedMotionMatch(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return Boolean(window.matchMedia(REDUCED_MOTION_QUERY)?.matches);
+}
 
-    const handleChange = (e: MediaQueryListEvent) => {
-      setReduceMotion(e.matches);
+export function useReducedMotion(): boolean {
+  const overrideRef = useRef<boolean | null>(null);
+
+  const subscribe = useCallback((onStoreChange: () => void) => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return () => {};
+    }
+
+    const mediaQuery = window.matchMedia(REDUCED_MOTION_QUERY);
+    if (!mediaQuery?.addEventListener) {
+      return () => {};
+    }
+
+    const handleChange = (event: MediaQueryListEvent) => {
+      overrideRef.current = Boolean(event.matches);
+      onStoreChange();
     };
 
     mediaQuery.addEventListener('change', handleChange);
 
     return () => {
+      overrideRef.current = null;
       mediaQuery.removeEventListener?.('change', handleChange);
     };
   }, []);
 
-  return reduceMotion;
+  const getSnapshot = useCallback(() => {
+    if (overrideRef.current !== null) {
+      return overrideRef.current;
+    }
+    return readReducedMotionMatch();
+  }, []);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getServerReducedMotionSnapshot);
 }
