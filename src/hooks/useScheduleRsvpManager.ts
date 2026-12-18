@@ -44,6 +44,9 @@ export interface RsvpSubmissionReceipt {
   skippedEventCount: number;
   events: RsvpReceiptEventSummary[];
   emailReceipt: RsvpEmailReceipt | null;
+  submissionScope?: 'single' | 'all';
+  updatedEventId?: string;
+  updatedEventTitle?: string;
 }
 
 type EventRsvpFiniteState = 'idle' | 'dirty' | 'submitting' | 'success' | 'error';
@@ -440,6 +443,18 @@ function createEmptyRsvpData(
       }
       : {}),
   };
+}
+
+function isBaselineSaved(
+  baseline: SubEventRsvpData,
+  activeMembers: ScheduleHouseholdMember[]
+): boolean {
+  if (activeMembers.length > 0 && Array.isArray(baseline.memberRsvps)) {
+    return baseline.memberRsvps.some(
+      (mr) => mr.status === 'attending' || mr.status === 'declined'
+    );
+  }
+  return baseline.status === 'attending' || baseline.status === 'declined';
 }
 
 function deriveSummaryFromMemberRsvps(
@@ -2065,6 +2080,44 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     []
   );
 
+  const buildHouseholdReceiptSnapshot = useCallback(
+    (
+      savedBaselinesByEventId: ReadonlyMap<string, SubEventRsvpData>,
+      activeMembers: ScheduleHouseholdMember[],
+      emailReceipt: RsvpEmailReceipt | null,
+      scopeContext?: {
+        submissionScope: 'single' | 'all';
+        updatedEventId?: string;
+        updatedEventTitle?: string;
+      }
+    ): RsvpSubmissionReceipt => {
+      const latestEventsMap = eventsMapRef.current;
+      const savedEventSummaries: RsvpReceiptEventSummary[] = [];
+      let skippedEventCount = 0;
+
+      for (const [eventId, item] of Object.entries(latestEventsMap)) {
+        const effectiveBaseline = savedBaselinesByEventId.get(eventId) ?? item.baseline;
+        if (isBaselineSaved(effectiveBaseline, activeMembers)) {
+          savedEventSummaries.push(
+            buildReceiptEventSummary(eventId, effectiveBaseline, activeMembers)
+          );
+        } else {
+          skippedEventCount += 1;
+        }
+      }
+
+      return {
+        savedAt: new Date().toISOString(),
+        savedEventCount: savedEventSummaries.length,
+        skippedEventCount,
+        events: savedEventSummaries,
+        emailReceipt,
+        ...(scopeContext ?? {}),
+      };
+    },
+    [buildReceiptEventSummary]
+  );
+
   const parseEmailReceipt = useCallback((raw: unknown): RsvpEmailReceipt | null => {
     if (!raw || typeof raw !== 'object') return null;
     const rec = raw as Record<string, unknown>;
@@ -2272,15 +2325,23 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         }));
 
         const eventTitle = meta?.title?.trim() || 'this event';
+        const updatedEventTitle = meta?.title?.trim() || 'Wedding Event';
         const successText = `Saved RSVP for ${eventTitle}.`;
+        const savedBaselinesByEventId = new Map<string, SubEventRsvpData>([
+          [subEventId, newBaseline],
+        ]);
+        const receipt = buildHouseholdReceiptSnapshot(
+          savedBaselinesByEventId,
+          activeMembers,
+          parseEmailReceipt(json.emailReceipt),
+          {
+            submissionScope: 'single',
+            updatedEventId: subEventId,
+            updatedEventTitle,
+          }
+        );
         setBatchSuccessMessage(successText);
-        setLastReceipt({
-          savedAt: new Date().toISOString(),
-          savedEventCount: 1,
-          skippedEventCount: Math.max(0, Object.keys(eventsMap).length - 1),
-          events: [buildReceiptEventSummary(subEventId, newBaseline, activeMembers)],
-          emailReceipt: parseEmailReceipt(json.emailReceipt),
-        });
+        setLastReceipt(receipt);
         setLiveMessage(successText);
         return true;
       } catch (err: any) {
@@ -2310,7 +2371,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         inFlightSubmittingRef.current = false;
       }
     },
-    [buildReceiptEventSummary, eventsMap, isAnySubmitting, parseEmailReceipt]
+    [buildHouseholdReceiptSnapshot, eventsMap, isAnySubmitting, parseEmailReceipt]
   );
 
   const submitAll = useCallback(
@@ -2574,21 +2635,14 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
           return next;
         });
 
-        const count = targetItems.length;
-        const skippedCount = allItems.length - count;
-        const receipt: RsvpSubmissionReceipt = {
-          savedAt: new Date().toISOString(),
-          savedEventCount: count,
-          skippedEventCount: skippedCount,
-          events: targetItems.map((item) =>
-            buildReceiptEventSummary(
-              item.id,
-              savedBaselinesByEventId.get(item.id) ?? item.current,
-              activeMembers
-            )
-          ),
-          emailReceipt: parseEmailReceipt(json.emailReceipt),
-        };
+        const receipt = buildHouseholdReceiptSnapshot(
+          savedBaselinesByEventId,
+          activeMembers,
+          parseEmailReceipt(json.emailReceipt),
+          { submissionScope: 'all' }
+        );
+        const count = receipt.savedEventCount;
+        const skippedCount = receipt.skippedEventCount;
         const successText =
           skippedCount > 0
             ? `Saved RSVPs for ${count} event${count === 1 ? '' : 's'} (${skippedCount} undecided event${skippedCount === 1 ? '' : 's'} skipped).`
@@ -2628,7 +2682,7 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         setIsBatchSubmitting(false);
       }
     },
-    [buildReceiptEventSummary, eventsMap, isAnySubmitting, parseEmailReceipt]
+    [buildHouseholdReceiptSnapshot, eventsMap, isAnySubmitting, parseEmailReceipt]
   );
 
   return {

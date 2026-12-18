@@ -3653,4 +3653,122 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
       jest.useRealTimers();
     }
   });
+
+  it('expands receipt, hands off focus, lists all saved events, and keeps .ics visible when declining a single event via Save Event RSVP', async () => {
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    const scrollIntoViewMock = jest.fn();
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      mockFetch
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => BASE_RELATIONAL_SCHEDULE_RESPONSE,
+        })
+        // 1st save: Save Welcome Drinks as Attending via single-event save
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'rsvp-welcome',
+                subEventId: 'se-welcome',
+                status: 'attending',
+                plusOneCount: 0,
+                dietaryNotes: '',
+                memberRsvps: [
+                  { householdMemberId: 'm-primary', status: 'attending', mealOptionId: '', dietaryNotes: '' },
+                  { householdMemberId: 'm-plusone', status: 'declined', mealOptionId: '', dietaryNotes: '' },
+                ],
+              },
+            ],
+            emailReceipt: { status: 'sent', maskedEmail: 'a***x@example.com' },
+          }),
+        })
+        // 2nd save: Decline Reception Dinner via single-event save
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                id: 'rsvp-reception',
+                subEventId: 'se-reception',
+                status: 'declined',
+                plusOneCount: 0,
+                dietaryNotes: '',
+                memberRsvps: [
+                  { householdMemberId: 'm-primary', status: 'declined', mealOptionId: '', dietaryNotes: '' },
+                  { householdMemberId: 'm-plusone', status: 'declined', mealOptionId: '', dietaryNotes: '' },
+                ],
+              },
+            ],
+            emailReceipt: { status: 'sent', maskedEmail: 'a***x@example.com' },
+          }),
+        });
+
+      render(
+        <HouseholdRsvpWorkspace
+          mode="inline"
+          householdName="Alex Rivera Household"
+        />
+      );
+
+      const welcomeCard = await screen.findByTestId('rsvp-card-se-welcome');
+      const welcomeAlexRow = screen.getByTestId('rsvp-member-row-se-welcome-m-primary');
+      fireEvent.click(within(welcomeAlexRow).getByRole('radio', { name: 'Attending' }));
+      fireEvent.click(within(welcomeCard).getByRole('button', { name: 'Save Event RSVP' }));
+
+      await screen.findByTestId('rsvp-workspace-success-banner');
+      expect(screen.getByTestId('rsvp-receipt-email-status')).toHaveTextContent(
+        'Updated Welcome Drinks · Saved RSVPs for 1 event (1 undecided) · Confirmation email sent to a***x@example.com'
+      );
+
+      // Collapse the receipt before saving the second event
+      const toggleBtn = screen.getByTestId('rsvp-receipt-toggle-button');
+      fireEvent.click(toggleBtn);
+      expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+      expect(screen.queryByTestId('rsvp-receipt-details')).not.toBeInTheDocument();
+
+      scrollIntoViewMock.mockClear();
+
+      // Decline Reception Dinner via Save Event RSVP
+      fireEvent.click(screen.getByTestId('rsvp-all-declined-se-reception'));
+      const receptionCard = screen.getByTestId('rsvp-card-se-reception');
+      fireEvent.click(within(receptionCard).getByRole('button', { name: 'Save Event RSVP' }));
+
+      // Receipt uncollapses, moves focus to receipt heading, shows both saved events, and keeps .ics visible
+      await waitFor(() => {
+        expect(screen.getByTestId('rsvp-receipt-toggle-button')).toHaveAttribute(
+          'aria-expanded',
+          'true'
+        );
+        expect(screen.getByTestId('rsvp-receipt-details')).toBeInTheDocument();
+        expect(scrollIntoViewMock).toHaveBeenCalledWith({
+          behavior: 'smooth',
+          block: 'nearest',
+        });
+        expect(screen.getByTestId('rsvp-receipt-heading')).toHaveFocus();
+      });
+
+      expect(screen.getByTestId('rsvp-receipt-email-status')).toHaveTextContent(
+        'Updated Reception Dinner · Saved RSVPs for all 2 events · Confirmation email sent to a***x@example.com'
+      );
+      expect(screen.getByTestId('rsvp-receipt-row-se-welcome')).toBeInTheDocument();
+      expect(screen.getByTestId('rsvp-receipt-row-se-reception')).toHaveAttribute(
+        'data-just-updated',
+        'true'
+      );
+      expect(screen.getByTestId('rsvp-receipt-updated-badge-se-reception')).toHaveTextContent(
+        'Just updated'
+      );
+      expect(screen.getByTestId('rsvp-receipt-export-ics-button')).toBeInTheDocument();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });
