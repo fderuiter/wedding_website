@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
 # Idempotently applies or verifies GitHub repository metadata declared in
-# `.github/repo-metadata.json` and repository labels declared in
-# `.github/labels.json` via the GitHub REST/GraphQL APIs using `gh api`.
+# `.github/repo-metadata.json`, repository labels declared in
+# `.github/labels.json`, and curated starter issues declared in
+# `.github/starter-issues.json` via the GitHub REST/GraphQL APIs using `gh api`.
 #
 # Usage:
 #   ./scripts/sync-github-metadata.sh [OPTIONS]
 #
 # Options:
-#   --dry-run                  Show planned API changes without modifying GitHub
-#   --check                    Verify live GitHub settings and labels match manifests (exit 1 on drift)
-#   --repo <owner/repo>        Target repository (defaults to GITHUB_REPOSITORY or `gh repo view`)
-#   --manifest <path>          Path to metadata JSON manifest (defaults to .github/repo-metadata.json)
-#   --labels-manifest <path>   Path to labels JSON manifest (defaults to .github/labels.json)
-#   -h, --help                 Show usage information
+#   --dry-run                         Show planned API changes without modifying GitHub
+#   --check                           Verify live GitHub settings, labels, social preview, and starter issues (exit 1 on drift)
+#   --seed-starter-issues             Opt-in: idempotently create missing starter issues from the starter-issues manifest
+#   --repo <owner/repo>               Target repository (defaults to GITHUB_REPOSITORY or `gh repo view`)
+#   --manifest <path>                 Path to metadata JSON manifest (defaults to .github/repo-metadata.json)
+#   --labels-manifest <path>          Path to labels JSON manifest (defaults to .github/labels.json)
+#   --starter-issues-manifest <path>  Path to starter issues JSON manifest (defaults to .github/starter-issues.json)
+#   -h, --help                        Show usage information
 
 set -euo pipefail
 
@@ -20,8 +23,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 MODE="apply"
+SEED_STARTER_ISSUES=0
 MANIFEST_PATH="${REPO_ROOT}/.github/repo-metadata.json"
 LABELS_MANIFEST_PATH="${REPO_ROOT}/.github/labels.json"
+STARTER_ISSUES_MANIFEST_PATH="${REPO_ROOT}/.github/starter-issues.json"
 TARGET_REPO="${GITHUB_REPOSITORY:-}"
 
 usage() {
@@ -29,16 +34,19 @@ usage() {
 Usage: scripts/sync-github-metadata.sh [OPTIONS]
 
 Idempotently syncs or audits GitHub repository description, topics, feature
-flags declared in .github/repo-metadata.json, and repository labels declared in
-.github/labels.json via `gh api` (without deleting untracked labels).
+flags declared in .github/repo-metadata.json, repository labels declared in
+.github/labels.json (without deleting untracked labels), and curated starter
+issues declared in .github/starter-issues.json via `gh api`.
 
 Options:
-  --dry-run                  Print planned REST API changes without writing to GitHub
-  --check                    Exit 0 if live GitHub settings and labels match manifests, else exit 1
-  --repo <owner/repo>        Override target repository (owner/repo)
-  --manifest <path>          Path to metadata JSON manifest (default: .github/repo-metadata.json)
-  --labels-manifest <path>   Path to labels JSON manifest (default: .github/labels.json)
-  -h, --help                 Display this help message
+  --dry-run                         Print planned REST API changes without writing to GitHub
+  --check                           Exit 0 if live GitHub settings, labels, social preview, and starter issues match manifests, else exit 1
+  --seed-starter-issues             Opt-in: create missing starter issues from the starter-issues manifest after label sync
+  --repo <owner/repo>               Override target repository (owner/repo)
+  --manifest <path>                 Path to metadata JSON manifest (default: .github/repo-metadata.json)
+  --labels-manifest <path>          Path to labels JSON manifest (default: .github/labels.json)
+  --starter-issues-manifest <path>  Path to starter issues JSON manifest (default: .github/starter-issues.json)
+  -h, --help                        Display this help message
 EOF
 }
 
@@ -57,7 +65,19 @@ while [ "$#" -gt 0 ]; do
         echo "Error: --dry-run and --check cannot be combined." >&2
         exit 1
       fi
+      if [ "$SEED_STARTER_ISSUES" -eq 1 ]; then
+        echo "Error: --check and --seed-starter-issues cannot be combined." >&2
+        exit 1
+      fi
       MODE="check"
+      shift
+      ;;
+    --seed-starter-issues)
+      if [ "$MODE" = "check" ]; then
+        echo "Error: --check and --seed-starter-issues cannot be combined." >&2
+        exit 1
+      fi
+      SEED_STARTER_ISSUES=1
       shift
       ;;
     --repo)
@@ -82,6 +102,14 @@ while [ "$#" -gt 0 ]; do
         exit 1
       fi
       LABELS_MANIFEST_PATH="$2"
+      shift 2
+      ;;
+    --starter-issues-manifest)
+      if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+        echo "Error: --starter-issues-manifest requires a file path argument." >&2
+        exit 1
+      fi
+      STARTER_ISSUES_MANIFEST_PATH="$2"
       shift 2
       ;;
     -h|--help)
@@ -203,6 +231,49 @@ if [ -n "$LABELS_VALIDATION_ERROR" ]; then
   exit 1
 fi
 
+if [ ! -f "$STARTER_ISSUES_MANIFEST_PATH" ]; then
+  echo "Error: Starter issues manifest not found at '${STARTER_ISSUES_MANIFEST_PATH}'." >&2
+  exit 1
+fi
+
+if ! jq empty "$STARTER_ISSUES_MANIFEST_PATH" >/dev/null 2>&1; then
+  echo "Error: Starter issues manifest '${STARTER_ISSUES_MANIFEST_PATH}' is not valid JSON." >&2
+  exit 1
+fi
+
+STARTER_ISSUES_VALIDATION_ERROR="$(jq -r \
+  --slurpfile labels_wrapped "$LABELS_MANIFEST_PATH" \
+  '
+  ($labels_wrapped[0] | map(.name)) as $declared_labels |
+  if type != "array" or length == 0 then
+    "Starter issues manifest root must be a non-empty JSON array."
+  elif ([.[] | select(type != "object")] | length) > 0 then
+    "Starter issues manifest entries must be JSON objects."
+  elif ([.[] | select((.title | type) != "string" or (.title | gsub("^\\s+|\\s+$"; "") | length) == 0)] | length) > 0 then
+    "Each starter issue \"title\" must be a non-empty string."
+  elif (([.[] | .title] | unique | length) != length) then
+    "Starter issues manifest contains duplicate issue titles."
+  elif ([.[] | select((.body | type) != "string" or (.body | gsub("^\\s+|\\s+$"; "") | length) == 0)] | length) > 0 then
+    "Each starter issue \"body\" must be a non-empty string."
+  elif ([.[] | select((.labels | type) != "array" or (.labels | length) == 0)] | length) > 0 then
+    "Each starter issue \"labels\" must be a non-empty array of strings."
+  elif ([.[] | .labels[] | select(type != "string" or (length == 0))] | length) > 0 then
+    "Each starter issue label must be a non-empty string."
+  else
+    ([.[] | .labels[] | select(. as $lbl | ($declared_labels | index($lbl)) == null)] | unique) as $unknown_labels |
+    if ($unknown_labels | length) > 0 then
+      "Starter issues manifest references labels not declared in labels manifest: \($unknown_labels | join(", "))."
+    else
+      empty
+    end
+  end
+' "$STARTER_ISSUES_MANIFEST_PATH")"
+
+if [ -n "$STARTER_ISSUES_VALIDATION_ERROR" ]; then
+  echo "Error: ${STARTER_ISSUES_VALIDATION_ERROR}" >&2
+  exit 1
+fi
+
 if [ -z "$TARGET_REPO" ]; then
   TARGET_REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
 fi
@@ -232,6 +303,7 @@ REPO_SETTINGS_DRIFT=0
 TOPICS_DRIFT=0
 SOCIAL_PREVIEW_DRIFT=0
 LABELS_DRIFT=0
+STARTER_ISSUES_DRIFT=0
 
 if [ "$LIVE_DESCRIPTION" != "$DESIRED_DESCRIPTION" ]; then
   REPO_SETTINGS_DRIFT=1
@@ -348,17 +420,93 @@ if [ "$LABEL_ACTIONS_COUNT" -gt 0 ]; then
   '
 fi
 
-if [ "$REPO_SETTINGS_DRIFT" -eq 0 ] && [ "$TOPICS_DRIFT" -eq 0 ] && [ "$SOCIAL_PREVIEW_DRIFT" -eq 0 ] && [ "$LABELS_DRIFT" -eq 0 ]; then
-  echo "Repository metadata and labels for ${TARGET_REPO} are already in sync with ${MANIFEST_PATH} and ${LABELS_MANIFEST_PATH}."
+LIVE_OPEN_STARTER_ISSUES_RAW="$(gh api \
+  --paginate \
+  --slurp \
+  -H "Accept: application/vnd.github+json" \
+  -H "X-GitHub-Api-Version: 2022-11-28" \
+  "repos/${TARGET_REPO}/issues?state=open&labels=good%20first%20issue&per_page=100")"
+
+LIVE_OPEN_STARTER_ISSUES_JSON="$(printf '%s' "$LIVE_OPEN_STARTER_ISSUES_RAW" | jq -c 'if (type == "array" and length > 0 and (.[0] | type) == "array") then add else (. // []) end')"
+
+LIVE_OPEN_STARTER_ISSUES_COUNT="$(printf '%s' "$LIVE_OPEN_STARTER_ISSUES_JSON" | jq '
+  [
+    .[] |
+    select(.pull_request | not) |
+    select(
+      ((.labels // []) | map(.name | ascii_downcase)) as $lbls |
+      ($lbls | index("good first issue") != null) and ($lbls | index("help wanted") != null)
+    )
+  ] | length
+')"
+
+MIN_OPEN_STARTER_ISSUES=3
+if [ "$LIVE_OPEN_STARTER_ISSUES_COUNT" -lt "$MIN_OPEN_STARTER_ISSUES" ]; then
+  STARTER_ISSUES_DRIFT=1
+  echo "Drift [starter_issues]:"
+  echo "  live_open_starter_issues: ${LIVE_OPEN_STARTER_ISSUES_COUNT}"
+  echo "  minimum_required:         ${MIN_OPEN_STARTER_ISSUES}"
+  echo "  required_labels:          good first issue, help wanted"
+  echo "  manifest:                 ${STARTER_ISSUES_MANIFEST_PATH}"
+fi
+
+MISSING_STARTER_ISSUES_JSON="[]"
+MISSING_STARTER_ISSUES_COUNT=0
+if [ "$SEED_STARTER_ISSUES" -eq 1 ]; then
+  LIVE_ALL_ISSUES_RAW="$(gh api \
+    --paginate \
+    --slurp \
+    -H "Accept: application/vnd.github+json" \
+    -H "X-GitHub-Api-Version: 2022-11-28" \
+    "repos/${TARGET_REPO}/issues?state=all&per_page=100")"
+
+  LIVE_ALL_ISSUES_JSON="$(printf '%s' "$LIVE_ALL_ISSUES_RAW" | jq -c 'if (type == "array" and length > 0 and (.[0] | type) == "array") then add else (. // []) end')"
+
+  MISSING_STARTER_ISSUES_JSON="$(jq -nc \
+    --argjson live "$LIVE_ALL_ISSUES_JSON" \
+    --slurpfile desired_wrapped "$STARTER_ISSUES_MANIFEST_PATH" \
+    '
+    ($desired_wrapped[0]) as $desired |
+    ($live | map(select(.pull_request | not) | .title)) as $existing_titles |
+    [
+      $desired[] |
+      select(.title as $t | ($existing_titles | index($t)) == null) |
+      {title: .title, body: .body, labels: .labels}
+    ]
+    ')"
+
+  MISSING_STARTER_ISSUES_COUNT="$(printf '%s' "$MISSING_STARTER_ISSUES_JSON" | jq 'length')"
+fi
+
+print_social_preview_manual_steps() {
+  echo "Manual action required for [social_preview] (GitHub has no public API to upload repository social preview images):"
+  echo "  Asset: ${SOCIAL_PREVIEW_PATH}"
+  echo "  Upload at: https://github.com/${TARGET_REPO}/settings"
+}
+
+print_remediation_block() {
+  echo "Remediation steps for ${TARGET_REPO}:"
+  if [ "$STARTER_ISSUES_DRIFT" -eq 1 ]; then
+    echo "  1. Sync metadata, labels, and seed missing starter issues locally:"
+    echo "     ./scripts/sync-github-metadata.sh --seed-starter-issues --repo ${TARGET_REPO}"
+  elif [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ] || [ "$LABELS_DRIFT" -eq 1 ]; then
+    echo "  1. Sync repository metadata and labels locally:"
+    echo "     ./scripts/sync-github-metadata.sh --repo ${TARGET_REPO}"
+  fi
+  if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
+    print_social_preview_manual_steps
+  fi
+  echo "  Verify with: ./scripts/sync-github-metadata.sh --check --repo ${TARGET_REPO}"
+}
+
+if [ "$REPO_SETTINGS_DRIFT" -eq 0 ] && [ "$TOPICS_DRIFT" -eq 0 ] && [ "$SOCIAL_PREVIEW_DRIFT" -eq 0 ] && [ "$LABELS_DRIFT" -eq 0 ] && [ "$STARTER_ISSUES_DRIFT" -eq 0 ] && [ "$MISSING_STARTER_ISSUES_COUNT" -eq 0 ]; then
+  echo "Repository metadata, labels, and starter issues for ${TARGET_REPO} are already in sync with ${MANIFEST_PATH}, ${LABELS_MANIFEST_PATH}, and ${STARTER_ISSUES_MANIFEST_PATH}."
   exit 0
 fi
 
 if [ "$MODE" = "check" ]; then
-  if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
-    echo "Metadata drift detected for ${TARGET_REPO} (including social preview). Run scripts/sync-github-metadata.sh locally and upload ${SOCIAL_PREVIEW_PATH} at https://github.com/${TARGET_REPO}/settings." >&2
-  else
-    echo "Metadata drift detected for ${TARGET_REPO}. Run scripts/sync-github-metadata.sh locally to apply." >&2
-  fi
+  echo "Metadata drift detected for ${TARGET_REPO}." >&2
+  print_remediation_block >&2
   exit 1
 fi
 
@@ -368,14 +516,8 @@ PATCH_PAYLOAD="$(jq -nc \
   --argjson has_discussions "$DESIRED_HAS_DISCUSSIONS" \
   '{description: $description, has_issues: $has_issues, has_discussions: $has_discussions}')"
 
-print_social_preview_manual_steps() {
-  echo "Manual action required for [social_preview] (GitHub has no public API to upload repository social preview images):"
-  echo "  Asset: ${SOCIAL_PREVIEW_PATH}"
-  echo "  Upload at: https://github.com/${TARGET_REPO}/settings"
-}
-
 if [ "$MODE" = "dry-run" ]; then
-  if [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ] || [ "$LABELS_DRIFT" -eq 1 ]; then
+  if [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ] || [ "$LABELS_DRIFT" -eq 1 ] || [ "$MISSING_STARTER_ISSUES_COUNT" -gt 0 ]; then
     echo "[dry-run] Planned GitHub REST API calls for ${TARGET_REPO}:"
     if [ "$REPO_SETTINGS_DRIFT" -eq 1 ]; then
       echo "  PATCH repos/${TARGET_REPO}"
@@ -400,10 +542,25 @@ if [ "$MODE" = "dry-run" ]; then
         fi
       done < <(printf '%s' "$LABEL_ACTIONS_JSON" | jq -c '.[]')
     fi
+    if [ "$MISSING_STARTER_ISSUES_COUNT" -gt 0 ]; then
+      while IFS= read -r issue_payload; do
+        [ -z "$issue_payload" ] && continue
+        echo "  POST repos/${TARGET_REPO}/issues"
+        echo "  Payload: ${issue_payload}"
+      done < <(printf '%s' "$MISSING_STARTER_ISSUES_JSON" | jq -c '.[]')
+    fi
+  fi
+  if [ "$SEED_STARTER_ISSUES" -eq 1 ] && [ "$MISSING_STARTER_ISSUES_COUNT" -eq 0 ]; then
+    echo "[dry-run] All starter issues in ${STARTER_ISSUES_MANIFEST_PATH} already exist (open or closed); no issue creation calls will be sent."
   fi
   if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
     echo "[dry-run] No REST API call will be sent for social preview."
-    print_social_preview_manual_steps
+  fi
+  if [ "$STARTER_ISSUES_DRIFT" -eq 1 ] && [ "$SEED_STARTER_ISSUES" -eq 0 ]; then
+    echo "[dry-run] Starter issue seeding is opt-in; pass --seed-starter-issues to create missing starter issues."
+  fi
+  if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ] || { [ "$STARTER_ISSUES_DRIFT" -eq 1 ] && [ "$SEED_STARTER_ISSUES" -eq 0 ]; }; then
+    print_remediation_block
   fi
   exit 0
 fi
@@ -453,10 +610,31 @@ if [ "$LABELS_DRIFT" -eq 1 ]; then
   done < <(printf '%s' "$LABEL_ACTIONS_JSON" | jq -c '.[]')
 fi
 
-if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ]; then
-  print_social_preview_manual_steps
+if [ "$SEED_STARTER_ISSUES" -eq 1 ]; then
+  if [ "$MISSING_STARTER_ISSUES_COUNT" -gt 0 ]; then
+    echo "Seeding ${MISSING_STARTER_ISSUES_COUNT} missing starter issue(s) to ${TARGET_REPO}..."
+    while IFS= read -r issue_payload; do
+      [ -z "$issue_payload" ] && continue
+      issue_title="$(printf '%s' "$issue_payload" | jq -r '.title')"
+      echo "  Creating issue: ${issue_title}"
+      printf '%s' "$issue_payload" | gh api \
+        --method POST \
+        -H "Accept: application/vnd.github+json" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "repos/${TARGET_REPO}/issues" \
+        --input - >/dev/null
+    done < <(printf '%s' "$MISSING_STARTER_ISSUES_JSON" | jq -c '.[]')
+  else
+    echo "All starter issues in ${STARTER_ISSUES_MANIFEST_PATH} already exist (open or closed) in ${TARGET_REPO}; skipping issue creation."
+  fi
 fi
 
-if [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ] || [ "$LABELS_DRIFT" -eq 1 ]; then
+if [ "$SOCIAL_PREVIEW_DRIFT" -eq 1 ] || { [ "$STARTER_ISSUES_DRIFT" -eq 1 ] && [ "$SEED_STARTER_ISSUES" -eq 0 ]; }; then
+  print_remediation_block
+fi
+
+if [ "$MISSING_STARTER_ISSUES_COUNT" -gt 0 ]; then
+  echo "Successfully synced GitHub repository metadata, labels, and starter issues for ${TARGET_REPO}."
+elif [ "$REPO_SETTINGS_DRIFT" -eq 1 ] || [ "$TOPICS_DRIFT" -eq 1 ] || [ "$LABELS_DRIFT" -eq 1 ]; then
   echo "Successfully synced GitHub repository metadata and labels for ${TARGET_REPO}."
 fi
