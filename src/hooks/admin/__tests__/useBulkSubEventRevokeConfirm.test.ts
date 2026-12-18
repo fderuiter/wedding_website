@@ -235,4 +235,45 @@ describe('useBulkSubEventRevokeConfirm', () => {
     expect(result.current.isConfirmingRevoke).toBe(false);
     expect(result.current.pendingRevoke).toBeNull();
   });
+
+  it('forwards action set and custom confirm/confirming labels in requestDryRunRevokeConfirmation', async () => {
+    const fetchMock = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true, data: { submittedRsvpCount: 1 } }),
+    });
+    global.fetch = fetchMock as unknown as typeof fetch;
+
+    const { result } = renderHook(() => useBulkSubEventRevokeConfirm());
+
+    await act(async () => {
+      await result.current.requestDryRunRevokeConfirmation({
+        action: 'set',
+        title: 'Confirm Replace Sub-Event Access',
+        summary: 'Replace private sub-event access for 2 selected guests?',
+        guestCount: 2,
+        eventCount: 1,
+        invitationCodeIds: ['c1', 'c2'],
+        subEventIds: ['se-1'],
+        confirmLabel: 'Confirm Replace',
+        confirmingLabel: 'Replacing...',
+        execute: jest.fn().mockResolvedValue(undefined),
+      });
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/admin/sub-events/access/batch',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({
+          invitationCodeIds: ['c1', 'c2'],
+          subEventIds: ['se-1'],
+          action: 'set',
+          dryRun: true,
+        }),
+      })
+    );
+    expect(result.current.pendingRevoke?.confirmLabel).toBe('Confirm Replace');
+    expect(result.current.pendingRevoke?.confirmingLabel).toBe('Replacing...');
+    expect(result.current.pendingRevoke?.submittedRsvpCount).toBe(1);
+  });
 });

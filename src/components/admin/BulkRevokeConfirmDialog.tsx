@@ -89,7 +89,9 @@ export function BulkRevokeConfirmDialog({
               void onConfirm();
             }}
           >
-            {isConfirming ? 'Revoking...' : 'Confirm Revoke'}
+            {isConfirming
+              ? (pendingRevoke?.confirmingLabel ?? 'Revoking...')
+              : (pendingRevoke?.confirmLabel ?? 'Confirm Revoke')}
           </Button>
         </div>
       </div>
