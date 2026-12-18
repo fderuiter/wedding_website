@@ -13,7 +13,6 @@ import {
 } from '@/components/heart/ThemedHeartArtwork';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
-import { Icon } from '@/components/ui/Icon';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { withBasePath } from '@/lib/basePath';
@@ -35,8 +34,9 @@ import {
 } from '@/lib/theme/scene3d';
 import { SCENE_3D_ANIMATION_METADATA } from '@/lib/theme/scene3dPresets';
 import { getPresetTokens, type ThemePreset } from '@/lib/theme/presets';
-import type { PerformanceTier } from './components/HeartScene';
+import type { HeartSceneHandle, PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
+import { SceneControlPad } from './components/SceneControlPad';
 import { BACKDROP_REGISTRY, formatAssetTitle, getAssetMetadata } from './registry';
 
 const HEART_MOVE_STEP_PX = 20;
@@ -173,9 +173,9 @@ function WebGLFallback({
   roughness,
   glowFilter,
   isPaused = false,
-  statusNotice,
-  controlsBottomClass = 'bottom-16',
-  controlsRightClass = 'right-4',
+  position,
+  onPositionChange,
+  onMoveStep,
 }: {
   partner1Name?: string;
   partner2Name?: string;
@@ -193,9 +193,9 @@ function WebGLFallback({
   roughness?: number;
   glowFilter?: string;
   isPaused?: boolean;
-  statusNotice?: string;
-  controlsBottomClass?: string;
-  controlsRightClass?: string;
+  position: { x: number; y: number };
+  onPositionChange: (next: { x: number; y: number }) => void;
+  onMoveStep: (dx: number, dy: number, directionLabel: string) => void;
 }) {
   const theme = useTheme();
   const isMotionPaused = isPaused || animationPreset === 'still-monument';
@@ -219,11 +219,9 @@ function WebGLFallback({
     roughness: roughness ?? theme.roughness,
     glowFilter: glowFilter ?? theme.glowFilter,
   });
-  const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const dragStart = useRef({ x: 0, y: 0 });
   const positionStart = useRef({ x: 0, y: 0 });
-  const [announcement, setAnnouncement] = useState(statusNotice || '');
 
   const getEventCoordinates = (e: React.PointerEvent) => {
     if (typeof e.clientX === 'number' && !isNaN(e.clientX)) {
@@ -253,7 +251,7 @@ function WebGLFallback({
     const coords = getEventCoordinates(e);
     const dx = coords.x - dragStart.current.x;
     const dy = coords.y - dragStart.current.y;
-    setPosition({
+    onPositionChange({
       x: positionStart.current.x + dx,
       y: positionStart.current.y + dy,
     });
@@ -266,29 +264,21 @@ function WebGLFallback({
     }
   };
 
-  const moveHeart = (dx: number, dy: number, directionLabel: string) => {
-    setPosition((prev) => ({ x: prev.x + dx, y: prev.y + dy }));
-    setAnnouncement(directionLabel);
-  };
-
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowUp') {
       e.preventDefault();
-      moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up');
+      onMoveStep(0, 1, 'Moved up');
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down');
+      onMoveStep(0, -1, 'Moved down');
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left');
+      onMoveStep(-1, 0, 'Moved left');
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right');
+      onMoveStep(1, 0, 'Moved right');
     }
   };
-
-  const padButtonClassName =
-    'pointer-events-auto flex h-11 w-11 items-center justify-center rounded-lg border border-white/40 bg-stone-900/95 text-white shadow-lg transition-colors hover:bg-stone-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black';
 
   return (
     <div
@@ -307,9 +297,6 @@ function WebGLFallback({
       }}
     >
       <ThemedHeartBackdrop sceneStyle={sceneStyle} isPaused={isMotionPaused} variant="fullscreen" />
-      <div className="sr-only" role="status" aria-live="polite">
-        {announcement}
-      </div>
       <div
         data-testid="webgl-fallback-heart"
         tabIndex={0}
@@ -359,49 +346,6 @@ function WebGLFallback({
             )}
           </div>
         )}
-      </div>
-      <div
-        role="group"
-        aria-label={`${assetTitle} movement controls`}
-        className={`pointer-events-none absolute ${controlsRightClass} ${controlsBottomClass} z-30 grid grid-cols-3 gap-1 transition-all duration-300 motion-reduce:transition-none`}
-      >
-        <div aria-hidden="true" />
-        <button
-          type="button"
-          aria-label={`Move ${asset.noun} up`}
-          className={padButtonClassName}
-          onClick={() => moveHeart(0, -HEART_MOVE_STEP_PX, 'Moved up')}
-        >
-          <Icon name="ArrowUp" size={18} />
-        </button>
-        <div aria-hidden="true" />
-        <button
-          type="button"
-          aria-label={`Move ${asset.noun} left`}
-          className={padButtonClassName}
-          onClick={() => moveHeart(-HEART_MOVE_STEP_PX, 0, 'Moved left')}
-        >
-          <Icon name="ArrowLeft" size={18} />
-        </button>
-        <div aria-hidden="true" />
-        <button
-          type="button"
-          aria-label={`Move ${asset.noun} right`}
-          className={padButtonClassName}
-          onClick={() => moveHeart(HEART_MOVE_STEP_PX, 0, 'Moved right')}
-        >
-          <Icon name="ArrowRight" size={18} />
-        </button>
-        <div aria-hidden="true" />
-        <button
-          type="button"
-          aria-label={`Move ${asset.noun} down`}
-          className={padButtonClassName}
-          onClick={() => moveHeart(0, HEART_MOVE_STEP_PX, 'Moved down')}
-        >
-          <Icon name="ArrowDown" size={18} />
-        </button>
-        <div aria-hidden="true" />
       </div>
     </div>
   );
@@ -477,6 +421,11 @@ export default function HeartClient({
     message: string;
   }>({ type: 'idle', message: '' });
   const customizeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const heartSceneControlRef = useRef<HeartSceneHandle | null>(null);
+  const [isBroken, setIsBroken] = useState(false);
+  const [fallbackPosition, setFallbackPosition] = useState({ x: 0, y: 0 });
+  const [controlAnnouncement, setControlAnnouncement] = useState('');
+  const prevEasterEggRef = useRef(false);
   const webglSupported = useSyncExternalStore(
     subscribeToWebGLSupport,
     isWebGLAvailable,
@@ -580,6 +529,10 @@ export default function HeartClient({
   const handleContextRestored = useCallback(() => {
     setIsContextLost(false);
     setInteracted(false);
+    setIsBroken(false);
+    setFallbackPosition({ x: 0, y: 0 });
+    setControlAnnouncement('');
+    prevEasterEggRef.current = false;
     setResetKey((prevKey) => prevKey + 1);
   }, []);
   const handleSceneError = useCallback(() => {
@@ -730,6 +683,10 @@ export default function HeartClient({
   const handleReset = () => {
     const recoveringFromFailure = isContextLost || hasSceneError;
     setInteracted(false);
+    setIsBroken(false);
+    setFallbackPosition({ x: 0, y: 0 });
+    setControlAnnouncement('');
+    prevEasterEggRef.current = false;
     setPerformanceTier(resolveInitialPerformanceTier());
     setResetKey((prevKey) => prevKey + 1);
     if (recoveringFromFailure) {
@@ -738,6 +695,48 @@ export default function HeartClient({
       setCanvasInstanceKey((prevKey) => prevKey + 1);
     }
   };
+
+  const isRuntimeFallback = isContextLost || hasSceneError;
+  const isFallbackActive = webglSupported === false || isRuntimeFallback;
+  const showBreakAction = Boolean(webglSupported && !isRuntimeFallback && activeAsset.breakable);
+  const runtimeFallbackNotice = isRuntimeFallback
+    ? `Switched to 2D ${activeAsset.noun} after 3D graphics reset.`
+    : '';
+  const effectiveControlAnnouncement = controlAnnouncement || runtimeFallbackNotice;
+
+  const handleBrokenChange = useCallback((broken: boolean) => {
+    setIsBroken(broken);
+  }, []);
+
+  const handleEasterEggChange = useCallback((revealed: boolean) => {
+    if (revealed && !prevEasterEggRef.current) {
+      setControlAnnouncement('');
+    }
+    prevEasterEggRef.current = revealed;
+  }, []);
+
+  const handleMoveStep = useCallback(
+    (dx: number, dy: number, directionLabel: string) => {
+      if (isFallbackActive) {
+        setFallbackPosition((prev) => ({
+          x: prev.x + dx * HEART_MOVE_STEP_PX,
+          y: prev.y - dy * HEART_MOVE_STEP_PX,
+        }));
+        setControlAnnouncement(directionLabel);
+        return;
+      }
+      if (isBroken) return;
+      heartSceneControlRef.current?.move(dx, dy);
+      setControlAnnouncement(directionLabel);
+    },
+    [isFallbackActive, isBroken],
+  );
+
+  const handleToggleBreak = useCallback(() => {
+    if (isFallbackActive || !activeAsset.breakable) return;
+    setControlAnnouncement('');
+    heartSceneControlRef.current?.toggleBreak();
+  }, [isFallbackActive, activeAsset.breakable]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -754,8 +753,6 @@ export default function HeartClient({
     p1 && p2
       ? `Interactive 3D ${activeAssetTitle} — ${p1} & ${p2}`
       : `Interactive 3D ${activeAssetTitle}`;
-  const isRuntimeFallback = isContextLost || hasSceneError;
-  const isFallbackActive = webglSupported === false || isRuntimeFallback;
   const motionButtonLabel = prefersReducedMotion
     ? 'Reduced Motion Active'
     : isStaticPreset
@@ -782,6 +779,12 @@ export default function HeartClient({
         role={motionAnnouncement ? 'status' : undefined}
       >
         {motionAnnouncement}
+      </LiveStatusRegion>
+      <LiveStatusRegion
+        data-testid="heart-control-status"
+        role={effectiveControlAnnouncement || isFallbackActive ? 'status' : undefined}
+      >
+        {effectiveControlAnnouncement}
       </LiveStatusRegion>
       <div
         className={`absolute top-0 z-[60] m-4 flex flex-wrap justify-end gap-2 transition-all duration-300 ${
@@ -854,13 +857,9 @@ export default function HeartClient({
           roughness={roughness}
           glowFilter={glowFilter}
           isPaused={effectivePaused}
-          controlsBottomClass={controlsBottomClass}
-          controlsRightClass={isDrawerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
-          statusNotice={
-            isRuntimeFallback
-              ? `Switched to 2D ${activeAsset.noun} after 3D graphics reset.`
-              : undefined
-          }
+          position={fallbackPosition}
+          onPositionChange={setFallbackPosition}
+          onMoveStep={handleMoveStep}
         />
       )}
       {webglSupported && !hasSceneError && (
@@ -888,9 +887,22 @@ export default function HeartClient({
             scene3d={activeScene3d}
             partner1Name={p1}
             partner2Name={p2}
+            controlRef={heartSceneControlRef}
+            onBrokenChange={handleBrokenChange}
+            onEasterEggChange={handleEasterEggChange}
           />
         </ErrorBoundary>
       )}
+      <SceneControlPad
+        assetNoun={activeAsset.noun}
+        assetTitle={activeAssetTitle}
+        onMove={handleMoveStep}
+        showBreakAction={showBreakAction}
+        isBroken={isBroken}
+        onToggleBreak={handleToggleBreak}
+        controlsBottomClass={controlsBottomClass}
+        controlsRightClass={isDrawerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
+      />
       {isDrawerOpen && (
         <SceneCustomizerDrawer
           isOpen={isDrawerOpen}
@@ -919,12 +931,12 @@ export default function HeartClient({
         className={`pointer-events-none absolute ${hintBottomClass} left-1/2 z-20 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-full border border-white/15 bg-stone-900/90 px-4 py-1.5 text-center text-xs tracking-wide text-stone-100 shadow-lg backdrop-blur-md`}
       >
         {isRuntimeFallback
-          ? `Switched to 2D ${activeAsset.noun} after 3D graphics reset · Drag or use arrow keys to move, or press Reset to retry 3D`
+          ? `Switched to 2D ${activeAsset.noun} after 3D graphics reset · Use arrow keys, buttons, or drag to move, or press Reset to retry 3D`
           : webglSupported === false
-            ? `Use arrow keys to move the ${activeAsset.noun}`
+            ? `Use arrow keys, buttons, or drag to move the ${activeAsset.noun}`
             : activeAsset.breakable
-              ? `Use arrow keys to move the ${activeAsset.noun}, Space or Enter to break ${activeAsset.isPlural ? 'them' : 'it'}`
-              : `Use arrow keys to move the ${activeAsset.noun}, or drag to explore`}
+              ? `Use arrow keys, buttons, or drag to move the ${activeAsset.noun}; Space, Enter, or center button to break ${activeAsset.isPlural ? 'them' : 'it'}`
+              : `Use arrow keys, buttons, or drag to move the ${activeAsset.noun}`}
       </div>
     </div>
   );
