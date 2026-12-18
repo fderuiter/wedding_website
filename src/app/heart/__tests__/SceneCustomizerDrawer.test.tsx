@@ -575,6 +575,48 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
     // Switching tabs updates aria-labelledby while keeping the shared panel mounted
     fireEvent.click(screen.getByRole('tab', { name: 'Motion' }));
     expect(panel).toHaveAttribute('aria-labelledby', 'scene-tab-motion');
+    expect(screen.queryByTestId('scene-customizer-reduced-motion-notice')).not.toBeInTheDocument();
+
+    expect(await axe(container)).toHaveNoViolations();
+  });
+
+  it('renders a visible role="status" notice in the Motion tab when prefersReducedMotion is active and passes axe', async () => {
+    const { container } = render(
+      <SceneCustomizerDrawer
+        isOpen={true}
+        onClose={jest.fn()}
+        activeScene={{
+          asset: 'extruded-heart',
+          animation: 'classic-spin',
+          lighting: 'candlelight-studio',
+          backdrop: 'starlight-noir',
+        }}
+        primaryColor="#B91C1C"
+        secondaryColor="#F2CA50"
+        onSelectAsset={jest.fn()}
+        onSelectAnimation={jest.fn()}
+        onSelectLighting={jest.fn()}
+        onSelectBackdrop={jest.fn()}
+        onResetDefaults={jest.fn()}
+        isAdmin={false}
+        prefersReducedMotion={true}
+      />,
+    );
+
+    // Notice is scoped to the Motion tab
+    expect(screen.queryByTestId('scene-customizer-reduced-motion-notice')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Motion' }));
+
+    const notice = screen.getByTestId('scene-customizer-reduced-motion-notice');
+    expect(notice).toBeInTheDocument();
+    expect(notice).toHaveAttribute('role', 'status');
+    expect(notice).toHaveAttribute('aria-live', 'polite');
+    expect(notice).toHaveAttribute('aria-atomic', 'true');
+    expect(notice).not.toHaveClass('sr-only');
+    expect(notice).toHaveTextContent(
+      'Reduced motion is active in your browser. Scene motion stays paused to respect your preference.',
+    );
 
     expect(await axe(container)).toHaveNoViolations();
   });

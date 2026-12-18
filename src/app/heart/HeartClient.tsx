@@ -14,6 +14,8 @@ import {
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { withBasePath } from '@/lib/basePath';
 import {
   extractScene3dConfigFromTokens,
@@ -31,6 +33,7 @@ import {
   type Scene3DLightingId,
   type ThemeScene3D,
 } from '@/lib/theme/scene3d';
+import { SCENE_3D_ANIMATION_METADATA } from '@/lib/theme/scene3dPresets';
 import { getPresetTokens, type ThemePreset } from '@/lib/theme/presets';
 import type { PerformanceTier } from './components/HeartScene';
 import { AssetFallbackSvg } from './components/AssetFallbackSvg';
@@ -457,7 +460,9 @@ export default function HeartClient({
       : 'bottom-16';
   const [interacted, setInteracted] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [hasToggledPause, setHasToggledPause] = useState(false);
+  const prefersReducedMotion = useReducedMotion();
+  const [prevReducedMotion, setPrevReducedMotion] = useState(prefersReducedMotion);
+  const [motionAnnouncement, setMotionAnnouncement] = useState('');
   const [scale, setScale] = useState(0.6);
   const [resetKey, setResetKey] = useState(0);
   const [canvasInstanceKey, setCanvasInstanceKey] = useState(0);
@@ -502,6 +507,26 @@ export default function HeartClient({
     BACKDROP_REGISTRY[activeScene3d.backdrop] ?? BACKDROP_REGISTRY['starlight-noir'];
   const activeAsset = getAssetMetadata(activeScene3d.asset);
   const activeAssetTitle = formatAssetTitle(activeAsset);
+  const activeAnimationMeta =
+    SCENE_3D_ANIMATION_METADATA[activeScene3d.animation] ??
+    SCENE_3D_ANIMATION_METADATA['classic-spin'];
+  const isStaticPreset =
+    !activeAnimationMeta.supportsIdleSpin && !activeAnimationMeta.supportsPulseSpeed;
+  const effectivePaused = prefersReducedMotion || isStaticPreset || isPaused;
+  const canToggleMotion = !prefersReducedMotion && !isStaticPreset;
+
+  if (prevReducedMotion !== prefersReducedMotion) {
+    setPrevReducedMotion(prefersReducedMotion);
+    setMotionAnnouncement(
+      prefersReducedMotion
+        ? 'Reduced motion enabled. Animation paused.'
+        : isStaticPreset
+          ? 'Reduced motion disabled. Animation stays paused for Still Monument.'
+          : isPaused
+            ? 'Reduced motion disabled. Animation remains paused.'
+            : 'Reduced motion disabled. Animation resumed.',
+    );
+  }
 
   useEffect(() => {
     if (isAdminProp !== undefined || demo?.isDemoMode || typeof fetch !== 'function') {
@@ -527,9 +552,13 @@ export default function HeartClient({
     setInteracted(true);
   }, []);
   const handleTogglePause = useCallback(() => {
-    setIsPaused((prev) => !prev);
-    setHasToggledPause(true);
-  }, []);
+    if (!canToggleMotion) {
+      return;
+    }
+    const nextPaused = !isPaused;
+    setIsPaused(nextPaused);
+    setMotionAnnouncement(nextPaused ? 'Animation paused.' : 'Animation resumed.');
+  }, [canToggleMotion, isPaused]);
   const handleContextLost = useCallback(() => {
     setIsContextLost(true);
   }, []);
@@ -551,10 +580,32 @@ export default function HeartClient({
     setSceneOverrides((prev) => ({ ...prev, asset }));
     setSaveStatus({ type: 'idle', message: '' });
   }, []);
-  const handleSelectAnimation = useCallback((animation: Scene3DAnimationId) => {
-    setSceneOverrides((prev) => ({ ...prev, animation }));
-    setSaveStatus({ type: 'idle', message: '' });
-  }, []);
+  const handleSelectAnimation = useCallback(
+    (animation: Scene3DAnimationId) => {
+      setSceneOverrides((prev) => ({ ...prev, animation }));
+      setSaveStatus({ type: 'idle', message: '' });
+
+      if (prefersReducedMotion) {
+        return;
+      }
+
+      const nextAnimationMeta =
+        SCENE_3D_ANIMATION_METADATA[animation] ?? SCENE_3D_ANIMATION_METADATA['classic-spin'];
+      const nextIsStaticPreset =
+        !nextAnimationMeta.supportsIdleSpin && !nextAnimationMeta.supportsPulseSpeed;
+
+      if (nextIsStaticPreset) {
+        setMotionAnnouncement(`${nextAnimationMeta.label} selected. Animation stays paused.`);
+      } else if (isStaticPreset) {
+        setMotionAnnouncement(
+          isPaused
+            ? `${nextAnimationMeta.label} selected. Animation remains paused.`
+            : `${nextAnimationMeta.label} selected. Animation resumed.`,
+        );
+      }
+    },
+    [prefersReducedMotion, isStaticPreset, isPaused],
+  );
   const handleSelectLighting = useCallback((lightingId: Scene3DLightingId) => {
     setSceneOverrides((prev) => ({ ...prev, lighting: lightingId }));
     setSaveStatus({ type: 'idle', message: '' });
@@ -566,7 +617,27 @@ export default function HeartClient({
   const handleResetSceneDefaults = useCallback(() => {
     setSceneOverrides(themePresetDefaults);
     setSaveStatus({ type: 'success', message: 'Reset to theme defaults.' });
-  }, [themePresetDefaults]);
+
+    if (prefersReducedMotion) {
+      return;
+    }
+
+    const defaultAnimationMeta =
+      SCENE_3D_ANIMATION_METADATA[themePresetDefaults.animation] ??
+      SCENE_3D_ANIMATION_METADATA['classic-spin'];
+    const defaultIsStaticPreset =
+      !defaultAnimationMeta.supportsIdleSpin && !defaultAnimationMeta.supportsPulseSpeed;
+
+    if (defaultIsStaticPreset !== isStaticPreset) {
+      setMotionAnnouncement(
+        defaultIsStaticPreset
+          ? `${defaultAnimationMeta.label} selected. Animation stays paused.`
+          : isPaused
+            ? `${defaultAnimationMeta.label} selected. Animation remains paused.`
+            : `${defaultAnimationMeta.label} selected. Animation resumed.`,
+      );
+    }
+  }, [themePresetDefaults, prefersReducedMotion, isStaticPreset, isPaused]);
 
   const handleSaveForGuests = useCallback(async () => {
     if (!isAdmin || isSavingScene || typeof fetch !== 'function') return;
@@ -670,11 +741,18 @@ export default function HeartClient({
       : `Interactive 3D ${activeAssetTitle}`;
   const isRuntimeFallback = isContextLost || hasSceneError;
   const isFallbackActive = webglSupported === false || isRuntimeFallback;
-  const pauseAnnouncement = hasToggledPause
-    ? isPaused
-      ? 'Animation paused.'
-      : 'Animation resumed.'
-    : '';
+  const motionButtonLabel = prefersReducedMotion
+    ? 'Reduced Motion Active'
+    : isStaticPreset
+      ? 'Still Preset Active'
+      : effectivePaused
+        ? 'Resume Animation'
+        : 'Pause Animation';
+  const motionButtonSrContext = prefersReducedMotion
+    ? 'Motion is paused because reduced motion is active in your browser settings.'
+    : isStaticPreset
+      ? 'Motion is paused while the Still Monument preset is selected.'
+      : undefined;
 
   return (
     <div
@@ -684,15 +762,12 @@ export default function HeartClient({
       data-testid={isFallbackActive ? 'webgl-fallback-container' : undefined}
     >
       <h1 className="sr-only">{pageHeading}</h1>
-      <div
-        className="sr-only"
-        role={pauseAnnouncement ? 'status' : undefined}
-        aria-live="polite"
-        aria-atomic="true"
+      <LiveStatusRegion
         data-testid="heart-animation-status"
+        role={motionAnnouncement ? 'status' : undefined}
       >
-        {pauseAnnouncement}
-      </div>
+        {motionAnnouncement}
+      </LiveStatusRegion>
       <div
         className={`absolute top-0 z-[60] m-4 flex flex-wrap justify-end gap-2 transition-all duration-300 ${
           isDrawerOpen ? 'right-0 sm:right-[376px]' : 'right-0'
@@ -702,9 +777,12 @@ export default function HeartClient({
           type="button"
           variant="inverse"
           size="sm"
+          pressed={effectivePaused}
+          aria-disabled={!canToggleMotion}
+          srContext={motionButtonSrContext}
           onClick={handleTogglePause}
         >
-          {isPaused ? 'Resume Animation' : 'Pause Animation'}
+          {motionButtonLabel}
         </Button>
         <Button
           type="button"
@@ -760,7 +838,7 @@ export default function HeartClient({
           metalness={metalness}
           roughness={roughness}
           glowFilter={glowFilter}
-          isPaused={isPaused}
+          isPaused={effectivePaused}
           controlsBottomClass={controlsBottomClass}
           controlsRightClass={isDrawerOpen ? 'right-4 sm:right-[376px]' : 'right-4'}
           statusNotice={
@@ -783,7 +861,7 @@ export default function HeartClient({
             scale={scale}
             interacted={interacted}
             onInteract={handleInteract}
-            isPaused={isPaused}
+            isPaused={effectivePaused}
             performanceTier={performanceTier}
             onTierChange={setPerformanceTier}
             resetKey={resetKey}
@@ -812,6 +890,7 @@ export default function HeartClient({
           onSelectBackdrop={handleSelectBackdrop}
           onResetDefaults={handleResetSceneDefaults}
           isAdmin={isAdmin}
+          prefersReducedMotion={prefersReducedMotion}
           isSaving={isSavingScene}
           saveStatus={saveStatus}
           onSaveForGuests={handleSaveForGuests}

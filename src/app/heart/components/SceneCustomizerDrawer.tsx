@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
+import { Icon } from '@/components/ui/Icon';
+import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { Overlay } from '@/components/ui/Overlay';
 import { SegmentedTabs, SegmentedTabPanel } from '@/components/ui/SegmentedTabs';
 import type {
@@ -59,6 +61,7 @@ export interface SceneCustomizerDrawerProps {
   onSelectBackdrop: (backdrop: Scene3DBackdropId) => void;
   onResetDefaults: () => void;
   isAdmin: boolean;
+  prefersReducedMotion?: boolean;
   isSaving?: boolean;
   saveStatus?: { type: 'idle' | 'success' | 'error'; message: string };
   onSaveForGuests?: () => void;
@@ -179,6 +182,7 @@ export function SceneCustomizerDrawer({
   onSelectBackdrop,
   onResetDefaults,
   isAdmin,
+  prefersReducedMotion = false,
   isSaving = false,
   saveStatus = { type: 'idle', message: '' },
   onSaveForGuests,
@@ -352,6 +356,24 @@ export function SceneCustomizerDrawer({
 
         {activeTab === 'motion' && (
           <div className="flex flex-col gap-4">
+            {prefersReducedMotion && (
+              <LiveStatusRegion
+                visuallyHidden={false}
+                data-testid="scene-customizer-reduced-motion-notice"
+                className="flex items-start gap-2.5 rounded-xl border border-[#d4af37]/35 bg-[#2b292d]/80 p-3 text-xs leading-relaxed text-[#e6e1e5]"
+              >
+                <Icon
+                  name="Info"
+                  size={16}
+                  className="mt-0.5 shrink-0 text-[#f2ca50]"
+                  aria-hidden="true"
+                />
+                <span>
+                  Reduced motion is active in your browser. Scene motion stays paused to respect
+                  your preference.
+                </span>
+              </LiveStatusRegion>
+            )}
             <div className="grid grid-cols-2 gap-3">
               {SCENE_3D_ANIMATION_METADATA_LIST.map((preset) => {
                 const isSelected = activeScene.animation === preset.id;

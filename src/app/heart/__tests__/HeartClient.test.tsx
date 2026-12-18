@@ -710,7 +710,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Heart is whole.');
   });
 
-  it('toggles Pause Animation / Resume Animation without aria-pressed, announces state via polite status, halts WebGL and fallback motion, and renders keyboard hint (WCAG 2.2.2)', () => {
+  it('toggles Pause Animation / Resume Animation with aria-pressed, announces state via polite LiveStatusRegion, halts WebGL and fallback motion, and renders keyboard hint (WCAG 2.2.2 & 4.1.2)', () => {
     const { unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
 
     expect(screen.getByTestId('heart-keyboard-hint')).toHaveTextContent(
@@ -718,7 +718,8 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     );
 
     const pauseBtn = screen.getByRole('button', { name: 'Pause Animation' });
-    expect(pauseBtn).not.toHaveAttribute('aria-pressed');
+    expect(pauseBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(pauseBtn).not.toHaveAttribute('aria-disabled');
 
     // Unpaused frame rotates Sparkles and idle heart
     advancePhysicsFrame();
@@ -728,7 +729,7 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     // Pause animation
     fireEvent.click(pauseBtn);
     const resumeBtn = screen.getByRole('button', { name: 'Resume Animation' });
-    expect(resumeBtn).not.toHaveAttribute('aria-pressed');
+    expect(resumeBtn).toHaveAttribute('aria-pressed', 'true');
     const animationStatus = screen.getByTestId('heart-animation-status');
     expect(animationStatus).toHaveAttribute('role', 'status');
     expect(animationStatus).toHaveAttribute('aria-live', 'polite');
@@ -742,8 +743,9 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     // Resume animation
     fireEvent.click(resumeBtn);
-    expect(screen.getByRole('button', { name: 'Pause Animation' })).not.toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Pause Animation' })).toHaveAttribute(
       'aria-pressed',
+      'false',
     );
     expect(screen.getByTestId('heart-animation-status')).toHaveTextContent('Animation resumed.');
     advancePhysicsFrame();
@@ -763,8 +765,9 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     expect(fallbackSvg).toHaveClass('animate-pulse');
 
     fireEvent.click(screen.getByRole('button', { name: 'Pause Animation' }));
-    expect(screen.getByRole('button', { name: 'Resume Animation' })).not.toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Resume Animation' })).toHaveAttribute(
       'aria-pressed',
+      'true',
     );
     expect(screen.getByTestId('heart-animation-status')).toHaveTextContent('Animation paused.');
     expect(fallbackSvg).toHaveClass('animate-none');
@@ -1212,8 +1215,9 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
 
     // Pause idle animation and verify directional buttons still work
     fireEvent.click(screen.getByRole('button', { name: 'Pause Animation' }));
-    expect(screen.getByRole('button', { name: 'Resume Animation' })).not.toHaveAttribute(
+    expect(screen.getByRole('button', { name: 'Resume Animation' })).toHaveAttribute(
       'aria-pressed',
+      'true',
     );
 
     fireEvent.click(downButton);
@@ -1641,5 +1645,215 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     } finally {
       delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
     }
+  });
+
+  it('locks the toolbar control under prefers-reduced-motion: reduce, keeps 3D/2D paused, and shows a visible Motion tab notice (WCAG 4.1.2 & 4.1.3)', () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: jest.fn((query: string) => ({
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })),
+    });
+
+    try {
+      const { unmount } = render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+      const reducedBtn = screen.getByRole('button', { name: /Reduced Motion Active/ });
+      expect(reducedBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(reducedBtn).toHaveAttribute('aria-disabled', 'true');
+      expect(reducedBtn).not.toBeDisabled();
+      expect(reducedBtn).toHaveTextContent(
+        'Motion is paused because reduced motion is active in your browser settings.',
+      );
+
+      // No initial announcement on page load
+      const statusRegion = screen.getByTestId('heart-animation-status');
+      expect(statusRegion).toHaveTextContent('');
+      expect(statusRegion).not.toHaveAttribute('role');
+
+      // Clicking or pressing Enter/Space must not toggle or announce resumed motion
+      fireEvent.click(reducedBtn);
+      fireEvent.keyDown(reducedBtn, { key: 'Enter' });
+      fireEvent.keyDown(reducedBtn, { key: ' ' });
+      expect(statusRegion).toHaveTextContent('');
+      expect(statusRegion).not.toHaveTextContent('Animation resumed.');
+      expect(reducedBtn).toHaveAttribute('aria-pressed', 'true');
+
+      // 3D physics and Sparkles stay paused
+      advancePhysicsFrame();
+      expect(mockSparklesPoints.rotation.y).toBe(0);
+      expect(mockMainBodyApi.setRotation).not.toHaveBeenCalled();
+
+      // Opening the Motion tab displays the visible role="status" notice
+      fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+      fireEvent.click(screen.getByRole('tab', { name: 'Motion' }));
+      const drawerNotice = screen.getByTestId('scene-customizer-reduced-motion-notice');
+      expect(drawerNotice).toHaveAttribute('role', 'status');
+      expect(drawerNotice).not.toHaveClass('sr-only');
+      expect(drawerNotice).toHaveTextContent(
+        'Reduced motion is active in your browser. Scene motion stays paused to respect your preference.',
+      );
+
+      unmount();
+
+      // 2D fallback also receives effectivePaused = true under reduced motion
+      (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+      render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+      const fallbackSvg = screen.getByTestId('webgl-fallback-heart').querySelector('svg');
+      expect(fallbackSvg).toHaveClass('animate-none');
+      expect(fallbackSvg).not.toHaveClass('animate-pulse');
+      for (const sparkle of screen.getAllByTestId('heart-ambient-sparkle')) {
+        expect(sparkle).toHaveClass('animate-none');
+      }
+    } finally {
+      delete (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport;
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('announces live prefers-reduced-motion media-query changes without announcing initial page load', () => {
+    const originalMatchMedia = window.matchMedia;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    let reducedMatches = false;
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: jest.fn((query: string) => ({
+        get matches() {
+          return query === '(prefers-reduced-motion: reduce)' ? reducedMatches : false;
+        },
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn((event: string, handler: (e: MediaQueryListEvent) => void) => {
+          if (query === '(prefers-reduced-motion: reduce)' && event === 'change') {
+            listeners.add(handler);
+          }
+        }),
+        removeEventListener: jest.fn((event: string, handler: (e: MediaQueryListEvent) => void) => {
+          if (query === '(prefers-reduced-motion: reduce)' && event === 'change') {
+            listeners.delete(handler);
+          }
+        }),
+        dispatchEvent: jest.fn(),
+      })),
+    });
+
+    try {
+      render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+      const statusRegion = screen.getByTestId('heart-animation-status');
+      expect(statusRegion).toHaveTextContent('');
+      expect(screen.getByRole('button', { name: 'Pause Animation' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      );
+
+      // Simulate OS enabling reduced motion live
+      act(() => {
+        reducedMatches = true;
+        listeners.forEach((handler) => handler({ matches: true } as MediaQueryListEvent));
+      });
+
+      const lockedBtn = screen.getByRole('button', { name: /Reduced Motion Active/ });
+      expect(lockedBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(lockedBtn).toHaveAttribute('aria-disabled', 'true');
+      expect(statusRegion).toHaveAttribute('role', 'status');
+      expect(statusRegion).toHaveTextContent('Reduced motion enabled. Animation paused.');
+
+      // Simulate OS disabling reduced motion live
+      act(() => {
+        reducedMatches = false;
+        listeners.forEach((handler) => handler({ matches: false } as MediaQueryListEvent));
+      });
+
+      const activeBtn = screen.getByRole('button', { name: 'Pause Animation' });
+      expect(activeBtn).toHaveAttribute('aria-pressed', 'false');
+      expect(activeBtn).not.toHaveAttribute('aria-disabled');
+      expect(statusRegion).toHaveTextContent('Reduced motion disabled. Animation resumed.');
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
+
+  it('locks the toolbar toggle for Still Monument and restores accurate pause state when switching back to Classic Spin', () => {
+    render(<HeartClient partner1Name="Abbi" partner2Name="Fred" />);
+
+    const statusRegion = screen.getByTestId('heart-animation-status');
+    fireEvent.click(screen.getByRole('button', { name: 'Customize Scene' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Motion' }));
+
+    // Select Still Monument -> toolbar locks to Still Preset Active
+    fireEvent.click(screen.getByRole('button', { name: 'Still Monument' }));
+    const stillBtn = screen.getByRole('button', { name: /Still Preset Active/ });
+    expect(stillBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(stillBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(stillBtn).toHaveTextContent(
+      'Motion is paused while the Still Monument preset is selected.',
+    );
+    expect(statusRegion).toHaveAttribute('role', 'status');
+    expect(statusRegion).toHaveTextContent('Still Monument selected. Animation stays paused.');
+
+    // Clicking locked button must not announce Animation resumed.
+    fireEvent.click(stillBtn);
+    expect(statusRegion).toHaveTextContent('Still Monument selected. Animation stays paused.');
+
+    // 3D motion stays paused for Still Monument
+    mockMainBodyApi.setRotation.mockClear();
+    const pausedSparklesY = mockSparklesPoints.rotation.y;
+    advancePhysicsFrame();
+    expect(mockSparklesPoints.rotation.y).toBe(pausedSparklesY);
+    expect(mockMainBodyApi.setRotation).not.toHaveBeenCalled();
+
+    // Switch back to Classic Spin -> re-enables toggle and resumes unpaused motion
+    fireEvent.click(screen.getByRole('button', { name: 'Classic Spin' }));
+    const pauseBtn = screen.getByRole('button', { name: 'Pause Animation' });
+    expect(pauseBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(pauseBtn).not.toHaveAttribute('aria-disabled');
+    expect(statusRegion).toHaveTextContent('Classic Spin selected. Animation resumed.');
+
+    advancePhysicsFrame();
+    expect(mockSparklesPoints.rotation.y).toBeGreaterThan(pausedSparklesY);
+    expect(mockMainBodyApi.setRotation).toHaveBeenCalled();
+
+    // Manually pause, switch to Still Monument, then back to Classic Spin -> remains paused
+    fireEvent.click(pauseBtn);
+    expect(screen.getByRole('button', { name: 'Resume Animation' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(statusRegion).toHaveTextContent('Animation paused.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Still Monument' }));
+    expect(screen.getByRole('button', { name: /Still Preset Active/ })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Classic Spin' }));
+    const resumeBtn = screen.getByRole('button', { name: 'Resume Animation' });
+    expect(resumeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(resumeBtn).not.toHaveAttribute('aria-disabled');
+    expect(statusRegion).toHaveTextContent('Classic Spin selected. Animation remains paused.');
   });
 });
