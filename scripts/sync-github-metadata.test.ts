@@ -8,12 +8,27 @@ const REPO_ROOT = process.cwd();
 const SCRIPT_PATH = path.join(REPO_ROOT, 'scripts/sync-github-metadata.sh');
 const MANIFEST_PATH = path.join(REPO_ROOT, '.github/repo-metadata.json');
 const LABELS_MANIFEST_PATH = path.join(REPO_ROOT, '.github/labels.json');
+const STARTER_ISSUES_MANIFEST_PATH = path.join(REPO_ROOT, '.github/starter-issues.json');
 const WORKFLOW_PATH = path.join(REPO_ROOT, '.github/workflows/readme-maintenance.yml');
 
 interface LabelEntry {
   name: string;
   color: string;
   description: string | null;
+}
+
+interface StarterIssueManifestEntry {
+  title: string;
+  labels: string[];
+  body: string;
+}
+
+interface IssueEntry {
+  title: string;
+  body: string;
+  state: 'open' | 'closed';
+  labels: Array<{ name: string }>;
+  pull_request?: { url: string };
 }
 
 interface StubGhState {
@@ -25,15 +40,33 @@ interface StubGhState {
   openGraphImageUrl?: string;
   failGraphql?: boolean;
   labels?: LabelEntry[];
+  issues?: IssueEntry[];
 }
 
 const DEFAULT_CUSTOM_OG_IMAGE_URL =
   'https://repository-images.githubusercontent.com/123456789/custom-social-preview';
 const DEFAULT_GITHUB_OG_IMAGE_URL =
   'https://opengraph.githubassets.com/fb834c226b64af547dd9df747946856e1053a83567aac06d94c840bf1af2487e/fderuiter/wedding_website';
+const OPEN_STARTER_ISSUES_ENDPOINT =
+  'repos/fderuiter/wedding_website/issues?state=open&labels=good%20first%20issue&per_page=100';
 
 function readDefaultLabels(): LabelEntry[] {
   return JSON.parse(fs.readFileSync(LABELS_MANIFEST_PATH, 'utf8')) as LabelEntry[];
+}
+
+function readDefaultStarterIssueManifest(): StarterIssueManifestEntry[] {
+  return JSON.parse(
+    fs.readFileSync(STARTER_ISSUES_MANIFEST_PATH, 'utf8')
+  ) as StarterIssueManifestEntry[];
+}
+
+function readDefaultOpenStarterIssues(): IssueEntry[] {
+  return readDefaultStarterIssueManifest().map((entry) => ({
+    title: entry.title,
+    body: entry.body,
+    state: 'open',
+    labels: entry.labels.map((name) => ({ name })),
+  }));
 }
 
 function createFakeGhEnvironment(initialState: StubGhState) {
@@ -48,6 +81,7 @@ function createFakeGhEnvironment(initialState: StubGhState) {
     openGraphImageUrl: DEFAULT_CUSTOM_OG_IMAGE_URL,
     failGraphql: false,
     labels: readDefaultLabels(),
+    issues: readDefaultOpenStarterIssues(),
     ...initialState,
   };
   fs.writeFileSync(statePath, JSON.stringify(hydratedState, null, 2));
@@ -134,6 +168,38 @@ if [ "$METHOD" = "GET" ] && [[ "$ENDPOINT" == repos/fderuiter/wedding_website/la
   exit 0
 fi
 
+if [ "$METHOD" = "GET" ] && [[ "$ENDPOINT" == repos/fderuiter/wedding_website/issues* ]]; then
+  node -e '
+    const fs = require("fs");
+    const state = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const endpoint = process.argv[2];
+    const slurp = process.argv[3] === "1";
+    const queryIndex = endpoint.indexOf("?");
+    const params = new URLSearchParams(queryIndex >= 0 ? endpoint.slice(queryIndex + 1) : "");
+    const stateFilter = params.get("state") || "open";
+    const labelsParam = params.get("labels");
+    const requiredLabels = labelsParam
+      ? labelsParam.split(",").map((l) => l.trim().toLowerCase()).filter(Boolean)
+      : [];
+    const filtered = (state.issues || []).filter((issue) => {
+      if (stateFilter !== "all" && issue.state !== stateFilter) {
+        return false;
+      }
+      if (requiredLabels.length > 0) {
+        const issueLabels = (issue.labels || []).map((l) => String(l.name || "").toLowerCase());
+        for (const req of requiredLabels) {
+          if (!issueLabels.includes(req)) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+    process.stdout.write(JSON.stringify(slurp ? [filtered] : filtered));
+  ' "$STATE_FILE" "$ENDPOINT" "$SLURP"
+  exit 0
+fi
+
 BODY=""
 if [ "$HAS_INPUT" -eq 1 ]; then
   BODY="$(cat)"
@@ -175,6 +241,20 @@ if [ "$METHOD" = "PATCH" ] && [[ "$ENDPOINT" == repos/fderuiter/wedding_website/
         .
       end
     ))
+  ' "$STATE_FILE")"
+  printf '%s\n' "$UPDATED" > "$STATE_FILE"
+  printf '%s\n' "$BODY"
+  exit 0
+fi
+
+if [ "$METHOD" = "POST" ] && [ "$ENDPOINT" = "repos/fderuiter/wedding_website/issues" ]; then
+  UPDATED="$(jq --argjson payload "$BODY" '
+    .issues = ((.issues // []) + [{
+      title: $payload.title,
+      body: $payload.body,
+      state: "open",
+      labels: (($payload.labels // []) | map({name: .}))
+    }])
   ' "$STATE_FILE")"
   printf '%s\n' "$UPDATED" > "$STATE_FILE"
   printf '%s\n' "$BODY"
@@ -266,6 +346,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
       ]);
 
       const dryRunResult = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
@@ -277,9 +358,11 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
       ]);
     } finally {
       env.cleanup();
@@ -304,6 +387,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
         'PATCH repos/fderuiter/wedding_website',
         'PUT repos/fderuiter/wedding_website/topics',
       ]);
@@ -327,14 +411,17 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
         'PATCH repos/fderuiter/wedding_website',
         'PUT repos/fderuiter/wedding_website/topics',
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
       ]);
     } finally {
       env.cleanup();
@@ -481,6 +568,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
       ]);
 
       const dryRunResult = env.run(['--dry-run', '--repo', 'fderuiter/wedding_website']);
@@ -500,12 +588,15 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
         'GET repos/fderuiter/wedding_website',
         'POST graphql',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
       ]);
     } finally {
       env.cleanup();
@@ -566,6 +657,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect(env.readCalls()).toEqual([
         'GET repos/fderuiter/wedding_website',
         'GET repos/fderuiter/wedding_website/labels?per_page=100',
+        `GET ${OPEN_STARTER_ISSUES_ENDPOINT}`,
       ]);
     } finally {
       env.cleanup();
@@ -693,7 +785,288 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
     }
   });
 
-  it('triggers check-repo-metadata on push to main for metadata manifests, issue templates, and sync script with contents: read', () => {
+  it('declares valid curated starter issues in .github/starter-issues.json with labels declared in .github/labels.json', () => {
+    const starterIssues = readDefaultStarterIssueManifest();
+    const declaredLabelNames = new Set(readDefaultLabels().map((label) => label.name));
+
+    expect(starterIssues).toHaveLength(4);
+    expect(new Set(starterIssues.map((issue) => issue.title)).size).toBe(starterIssues.length);
+    for (const issue of starterIssues) {
+      expect(issue.title.trim().length).toBeGreaterThan(0);
+      expect(issue.body.trim().length).toBeGreaterThan(0);
+      expect(issue.labels).toContain('good first issue');
+      expect(issue.labels).toContain('help wanted');
+      for (const label of issue.labels) {
+        expect(declaredLabelNames.has(label)).toBe(true);
+      }
+    }
+  });
+
+  it('rejects invalid starter-issues manifests and --check --seed-starter-issues before calling gh api', () => {
+    const env = createFakeGhEnvironment({
+      description: 'Valid',
+      has_issues: true,
+      has_discussions: true,
+      topics: ['wedding-website'],
+    });
+
+    try {
+      const combinedFlagsResult = env.run([
+        '--check',
+        '--seed-starter-issues',
+        '--repo',
+        'fderuiter/wedding_website',
+      ]);
+      expect(combinedFlagsResult.status).toBe(1);
+      expect(combinedFlagsResult.stderr).toContain('--check and --seed-starter-issues cannot be combined');
+
+      const emptyTitlePath = path.join(env.tempDir, 'empty-title-starter.json');
+      fs.writeFileSync(
+        emptyTitlePath,
+        JSON.stringify([{ title: '   ', labels: ['good first issue', 'help wanted'], body: 'Valid body' }])
+      );
+      const emptyTitleResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--starter-issues-manifest',
+        emptyTitlePath,
+      ]);
+      expect(emptyTitleResult.status).toBe(1);
+      expect(emptyTitleResult.stderr).toContain('"title" must be a non-empty string');
+
+      const emptyBodyPath = path.join(env.tempDir, 'empty-body-starter.json');
+      fs.writeFileSync(
+        emptyBodyPath,
+        JSON.stringify([{ title: 'Valid title', labels: ['good first issue', 'help wanted'], body: '' }])
+      );
+      const emptyBodyResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--starter-issues-manifest',
+        emptyBodyPath,
+      ]);
+      expect(emptyBodyResult.status).toBe(1);
+      expect(emptyBodyResult.stderr).toContain('"body" must be a non-empty string');
+
+      const unknownLabelPath = path.join(env.tempDir, 'unknown-label-starter.json');
+      fs.writeFileSync(
+        unknownLabelPath,
+        JSON.stringify([
+          {
+            title: 'Valid title',
+            labels: ['good first issue', 'undeclared-label'],
+            body: 'Valid body',
+          },
+        ])
+      );
+      const unknownLabelResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--starter-issues-manifest',
+        unknownLabelPath,
+      ]);
+      expect(unknownLabelResult.status).toBe(1);
+      expect(unknownLabelResult.stderr).toContain('undeclared-label');
+
+      const dupTitlePath = path.join(env.tempDir, 'dup-title-starter.json');
+      fs.writeFileSync(
+        dupTitlePath,
+        JSON.stringify([
+          { title: 'Same title', labels: ['good first issue', 'help wanted'], body: 'Body 1' },
+          { title: 'Same title', labels: ['good first issue', 'help wanted'], body: 'Body 2' },
+        ])
+      );
+      const dupTitleResult = env.run([
+        '--check',
+        '--repo',
+        'fderuiter/wedding_website',
+        '--starter-issues-manifest',
+        dupTitlePath,
+      ]);
+      expect(dupTitleResult.status).toBe(1);
+      expect(dupTitleResult.stderr).toContain('duplicate issue titles');
+
+      expect(env.readCalls()).toEqual([]);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('detects Drift [starter_issues] while filtering out pull requests and prints one combined remediation block', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      usesCustomOpenGraphImage: false,
+      openGraphImageUrl: DEFAULT_GITHUB_OG_IMAGE_URL,
+      issues: [
+        {
+          title: 'Starter Issue 1',
+          body: 'Body 1',
+          state: 'open',
+          labels: [{ name: 'good first issue' }, { name: 'help wanted' }],
+        },
+        {
+          title: 'Starter Issue 2',
+          body: 'Body 2',
+          state: 'open',
+          labels: [{ name: 'good first issue' }, { name: 'help wanted' }],
+        },
+        {
+          title: 'Starter PR should be ignored',
+          body: 'PR body',
+          state: 'open',
+          labels: [{ name: 'good first issue' }, { name: 'help wanted' }],
+          pull_request: { url: 'https://api.github.com/repos/fderuiter/wedding_website/pulls/99' },
+        },
+        {
+          title: 'Issue missing help wanted',
+          body: 'Body 4',
+          state: 'open',
+          labels: [{ name: 'good first issue' }],
+        },
+      ],
+    });
+
+    try {
+      const checkResult = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(checkResult.status).toBe(1);
+      expect(checkResult.stdout).toContain('Drift [social_preview]:');
+      expect(checkResult.stdout).toContain('Drift [starter_issues]:');
+      expect(checkResult.stdout).toContain('live_open_starter_issues: 2');
+      expect(checkResult.stdout).toContain('minimum_required:         3');
+      expect(checkResult.stderr).toContain('Remediation steps for fderuiter/wedding_website:');
+      expect(checkResult.stderr).toContain(
+        './scripts/sync-github-metadata.sh --seed-starter-issues --repo fderuiter/wedding_website'
+      );
+      expect(checkResult.stderr).toContain('https://github.com/fderuiter/wedding_website/settings');
+      expect(checkResult.stderr).toContain(
+        './scripts/sync-github-metadata.sh --check --repo fderuiter/wedding_website'
+      );
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('previews missing starter issues in --dry-run --seed-starter-issues without mutating GitHub', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const starterManifest = readDefaultStarterIssueManifest();
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      issues: [
+        {
+          title: starterManifest[0].title,
+          body: starterManifest[0].body,
+          state: 'open',
+          labels: starterManifest[0].labels.map((name) => ({ name })),
+        },
+      ],
+    });
+
+    try {
+      const dryRunResult = env.run([
+        '--dry-run',
+        '--seed-starter-issues',
+        '--repo',
+        'fderuiter/wedding_website',
+      ]);
+      expect(dryRunResult.status).toBe(0);
+      expect(dryRunResult.stdout).toContain('Drift [starter_issues]:');
+      expect(dryRunResult.stdout).toContain('[dry-run] Planned GitHub REST API calls');
+      expect(dryRunResult.stdout).toContain('POST repos/fderuiter/wedding_website/issues');
+      expect(dryRunResult.stdout).not.toContain(starterManifest[0].title);
+      expect(dryRunResult.stdout).toContain(starterManifest[1].title);
+      expect(dryRunResult.stdout).toContain(starterManifest[2].title);
+      expect(dryRunResult.stdout).toContain(starterManifest[3].title);
+
+      expect(env.readState().issues).toHaveLength(1);
+      expect(env.readCalls().some((call) => call.startsWith('POST repos/'))).toBe(false);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('seeds only missing starter issues idempotently after label sync against open and closed titles', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as RepoMetadataManifest;
+    const starterManifest = readDefaultStarterIssueManifest();
+    const env = createFakeGhEnvironment({
+      description: manifest.description,
+      has_issues: manifest.has_issues,
+      has_discussions: manifest.has_discussions,
+      topics: manifest.topics,
+      labels: readDefaultLabels().filter((label) => label.name !== 'accessibility'),
+      issues: [
+        {
+          title: starterManifest[0].title,
+          body: starterManifest[0].body,
+          state: 'open',
+          labels: starterManifest[0].labels.map((name) => ({ name })),
+        },
+        {
+          title: starterManifest[1].title,
+          body: starterManifest[1].body,
+          state: 'closed',
+          labels: starterManifest[1].labels.map((name) => ({ name })),
+        },
+        {
+          title: starterManifest[2].title,
+          body: 'PR with same title should not block seeding the issue',
+          state: 'open',
+          labels: [{ name: 'documentation' }],
+          pull_request: { url: 'https://api.github.com/repos/fderuiter/wedding_website/pulls/101' },
+        },
+      ],
+    });
+
+    try {
+      const seedResult = env.run(['--seed-starter-issues', '--repo', 'fderuiter/wedding_website']);
+      expect(seedResult.status).toBe(0);
+      expect(seedResult.stdout).toContain('Seeding 2 missing starter issue(s)');
+      expect(seedResult.stdout).toContain(starterManifest[2].title);
+      expect(seedResult.stdout).toContain(starterManifest[3].title);
+      expect(seedResult.stdout).not.toContain(`Creating issue: ${starterManifest[0].title}`);
+      expect(seedResult.stdout).not.toContain(`Creating issue: ${starterManifest[1].title}`);
+
+      const callsAfterFirstSeed = env.readCalls();
+      const labelPostIdx = callsAfterFirstSeed.indexOf('POST repos/fderuiter/wedding_website/labels');
+      const firstIssuePostIdx = callsAfterFirstSeed.indexOf(
+        'POST repos/fderuiter/wedding_website/issues'
+      );
+      expect(labelPostIdx).toBeGreaterThan(-1);
+      expect(firstIssuePostIdx).toBeGreaterThan(labelPostIdx);
+      expect(
+        callsAfterFirstSeed.filter((call) => call === 'POST repos/fderuiter/wedding_website/issues')
+      ).toHaveLength(2);
+
+      const stateIssues = (env.readState().issues ?? []).filter((issue) => !issue.pull_request);
+      expect(stateIssues).toHaveLength(4);
+      expect(stateIssues.filter((issue) => issue.state === 'open')).toHaveLength(3);
+      expect(stateIssues.filter((issue) => issue.state === 'closed')).toHaveLength(1);
+
+      const checkAfterSeed = env.run(['--check', '--repo', 'fderuiter/wedding_website']);
+      expect(checkAfterSeed.status).toBe(0);
+      expect(checkAfterSeed.stdout).toContain('already in sync');
+
+      const secondSeed = env.run(['--seed-starter-issues', '--repo', 'fderuiter/wedding_website']);
+      expect(secondSeed.status).toBe(0);
+      expect(secondSeed.stdout).toContain('already in sync');
+      expect(
+        env.readCalls().filter((call) => call === 'POST repos/fderuiter/wedding_website/issues')
+      ).toHaveLength(2);
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('triggers check-repo-metadata on push to main for metadata manifests, starter issues, issue templates, and sync script with contents: read and step summary reporting', () => {
     interface ReadmeMaintenanceWorkflow {
       on?: {
         push?: {
@@ -705,6 +1078,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
         'check-repo-metadata'?: {
           if?: string;
           permissions?: Record<string, string>;
+          steps?: Array<{ name?: string; run?: string }>;
         };
       };
     }
@@ -719,6 +1093,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       expect.arrayContaining([
         '.github/repo-metadata.json',
         '.github/labels.json',
+        '.github/starter-issues.json',
         '.github/ISSUE_TEMPLATE/**',
         'scripts/sync-github-metadata.sh',
       ])
@@ -733,5 +1108,13 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
     expect(jobCondition).toContain("github.event_name == 'workflow_dispatch'");
     expect(jobCondition).toContain("github.event_name == 'schedule'");
     expect(jobCondition).not.toContain('pull_request');
+
+    const auditStep = checkJob?.steps?.find((step) =>
+      step.run?.includes('./scripts/sync-github-metadata.sh --check')
+    );
+    expect(auditStep).toBeDefined();
+    expect(auditStep?.run).toContain('GITHUB_STEP_SUMMARY');
+    expect(auditStep?.run).toContain('--seed-starter-issues');
+    expect(auditStep?.run).toContain('docs/assets/social-preview.png');
   });
 });
