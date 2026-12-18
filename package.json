@@ -162,7 +162,7 @@
     "@electric-sql/pglite": "0.6.3",
     "@electric-sql/pglite-socket": "0.3.3",
     "@eslint/eslintrc": "^3.3.7",
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "@storybook/addon-docs": "^11.0.5",
     "@storybook/react": "^11.0.5",
     "@storybook/react-webpack5": "^11.0.5",
