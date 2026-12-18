@@ -437,6 +437,9 @@ describe('HeartPage', () => {
     expect(notFound).not.toHaveBeenCalled();
     expect(screen.getAllByText('Clara').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Daniel').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('heart-live-preview-badge')).toHaveTextContent('Live Preview');
+    expect(screen.queryByRole('link', { name: 'Back Home' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Customize Scene' })).not.toBeInTheDocument();
   });
 
   it('calls notFound for unauthenticated guests on /heart?preview=true when interactive3D is disabled', async () => {

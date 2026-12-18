@@ -61,9 +61,10 @@ export interface SceneCustomizerDrawerProps {
   onSelectBackdrop: (backdrop: Scene3DBackdropId) => void;
   onResetDefaults: () => void;
   isAdmin: boolean;
+  hasUnsavedChanges?: boolean;
   prefersReducedMotion?: boolean;
   isSaving?: boolean;
-  saveStatus?: { type: 'idle' | 'success' | 'error'; message: string };
+  saveStatus?: { type: 'idle' | 'info' | 'success' | 'error'; message: string };
   onSaveForGuests?: () => void;
   bottomPaddingClass?: string;
 }
@@ -182,6 +183,7 @@ export function SceneCustomizerDrawer({
   onSelectBackdrop,
   onResetDefaults,
   isAdmin,
+  hasUnsavedChanges = false,
   prefersReducedMotion = false,
   isSaving = false,
   saveStatus = { type: 'idle', message: '' },
@@ -233,7 +235,7 @@ export function SceneCustomizerDrawer({
       {/* Top Header & Tabs */}
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <h2
               id="scene-customizer-title"
               className="font-serif text-xl font-medium tracking-tight text-[#e6e1e5]"
@@ -250,28 +252,38 @@ export function SceneCustomizerDrawer({
               </p>
             )}
           </div>
-          <button
-            ref={closeButtonRef}
-            type="button"
-            onClick={onClose}
-            aria-label="Close customize scene drawer"
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#d0c5af] transition-colors hover:bg-white/10 hover:text-[#e6e1e5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f2ca50] focus-visible:ring-offset-2 focus-visible:ring-offset-[#201f22]"
-          >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          <div className="flex shrink-0 items-center gap-2">
+            {isAdmin && hasUnsavedChanges && (
+              <span
+                data-testid="scene-unsaved-badge"
+                className="whitespace-nowrap rounded-full border border-white/15 bg-[#2b292d]/90 px-2.5 py-1 text-[11px] font-medium tracking-wide text-[#e6e1e5]"
+              >
+                Unsaved changes
+              </span>
+            )}
+            <button
+              ref={closeButtonRef}
+              type="button"
+              onClick={onClose}
+              aria-label="Close customize scene drawer"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#d0c5af] transition-colors hover:bg-white/10 hover:text-[#e6e1e5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f2ca50] focus-visible:ring-offset-2 focus-visible:ring-offset-[#201f22]"
             >
-              <path d="M18 6 6 18" />
-              <path d="m6 6 12 12" />
-            </svg>
-          </button>
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M18 6 6 18" />
+                <path d="m6 6 12 12" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         <SegmentedTabs<CustomizerTab>
@@ -501,19 +513,32 @@ export function SceneCustomizerDrawer({
 
       {/* Sticky Footer */}
       <div className="flex flex-col gap-2 border-t border-white/10 pt-4">
-        <div
-          role="status"
-          aria-live="polite"
-          className={`min-h-[1rem] text-xs ${
-            saveStatus.type === 'error'
-              ? 'text-[#ffb4ab]'
-              : saveStatus.type === 'success'
-                ? 'text-[#f2ca50]'
-                : 'sr-only'
-          }`}
-        >
-          {saveStatus.message}
-        </div>
+        {(() => {
+          const resolvedStatusType =
+            saveStatus.type === 'idle' && isAdmin && hasUnsavedChanges ? 'info' : saveStatus.type;
+          const resolvedStatusMessage =
+            saveStatus.type === 'idle' && isAdmin && hasUnsavedChanges
+              ? 'Unsaved changes. Click Save for Guests to apply.'
+              : saveStatus.message;
+          return (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="scene-save-status"
+              className={`min-h-[1rem] text-xs ${
+                resolvedStatusType === 'error'
+                  ? 'text-[#ffb4ab]'
+                  : resolvedStatusType === 'success'
+                    ? 'text-[#f2ca50]'
+                    : resolvedStatusType === 'info'
+                      ? 'text-[#d0c5af]'
+                      : 'sr-only'
+              }`}
+            >
+              {resolvedStatusMessage}
+            </div>
+          );
+        })()}
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
