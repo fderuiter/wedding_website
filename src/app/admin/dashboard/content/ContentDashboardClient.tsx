@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 
@@ -10,6 +10,7 @@ import {
   type ContentNodeDTO,
 } from '@/features/content';
 import { useAdminContent } from '@/hooks/admin/useAdminContent';
+import { useStudioDraftLifecycle } from '@/hooks/admin/useStudioDraftLifecycle';
 // eslint-disable-next-line no-restricted-imports
 import { apiClient } from '@/features/admin/apiClient';
 
@@ -157,6 +158,42 @@ const EMPTY_FORM_STATE: ContentFormState = {
   isVisible: true,
   photoStatus: 'APPROVED',
 };
+
+interface ContentEditorDraft {
+  currentNode: Partial<ContentNodeDTO>;
+  formState: ContentFormState;
+  extraData: Record<string, unknown>;
+  tagsInput: string;
+}
+
+const EMPTY_CONTENT_DRAFT: ContentEditorDraft = {
+  currentNode: {},
+  formState: EMPTY_FORM_STATE,
+  extraData: {},
+  tagsInput: 'Homepage',
+};
+
+function getContentDraftEntityId(draft: ContentEditorDraft): string | undefined {
+  return draft.currentNode.id || undefined;
+}
+
+function normalizeContentDraft(draft: ContentEditorDraft, timeZone?: string) {
+  const selectedType = draft.currentNode.type || 'FAQ';
+  const draftTags = parseCommaList(draft.tagsInput);
+  return {
+    id: draft.currentNode.id || 'draft',
+    type: selectedType,
+    tags: draftTags.length > 0 ? draftTags : parseCommaList(defaultTagsForType(selectedType)),
+    tagsInput: draft.tagsInput.trim(),
+    data: buildTypedNodeData(
+      selectedType,
+      draft.formState,
+      draft.extraData,
+      !draft.currentNode.id,
+      timeZone
+    ),
+  };
+}
 
 const KNOWN_DATA_KEYS: Record<StandardContentType, string[]> = {
   FAQ: ['question', 'answer', 'category', 'categoryTags', 'keywords', 'isVisible'],
@@ -812,13 +849,54 @@ function ContentDashboardContent({
   const [visibilityOverrides, setVisibilityOverrides] = useState<Record<string, boolean>>({});
   const filterTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
-  const [isEditing, setIsEditing] = useState(false);
-  const [currentNode, setCurrentNode] = useState<Partial<ContentNodeDTO>>({});
-  const [formState, setFormState] = useState<ContentFormState>(EMPTY_FORM_STATE);
-  const [extraData, setExtraData] = useState<Record<string, unknown>>({});
-  const [tagsInput, setTagsInput] = useState('Homepage');
+  const normalizeDraft = useCallback(
+    (editorDraft: ContentEditorDraft) => normalizeContentDraft(editorDraft, effectiveTimezone),
+    [effectiveTimezone]
+  );
+
+  const {
+    isEditing,
+    draft,
+    isDirty,
+    entityId: editingEntityId,
+    startEditing,
+    setDraft,
+    resetDraft,
+    mergePreview,
+    confirmDiscardAndRun,
+  } = useStudioDraftLifecycle<ContentEditorDraft, ReturnType<typeof normalizeContentDraft>>({
+    initialDraft: EMPTY_CONTENT_DRAFT,
+    normalizeDraft,
+    getEntityId: getContentDraftEntityId,
+    protectBeforeUnload: true,
+  });
+
+  const { currentNode, formState, extraData, tagsInput } = draft;
   const [formError, setFormError] = useState('');
   const [scrapingUrl, setScrapingUrl] = useState(false);
+
+  const confirmDiscardAndRunRef = useRef(confirmDiscardAndRun);
+  const editingEntityIdRef = useRef(editingEntityId);
+  useEffect(() => {
+    confirmDiscardAndRunRef.current = confirmDiscardAndRun;
+    editingEntityIdRef.current = editingEntityId;
+  }, [confirmDiscardAndRun, editingEntityId]);
+
+  const closeEditor = useCallback(() => {
+    resetDraft();
+    setFormError('');
+    setSelectedStarterId('');
+  }, [resetDraft]);
+
+  const updateFormState = useCallback(
+    (updater: (prev: ContentFormState) => ContentFormState) => {
+      setDraft((prev) => ({
+        ...prev,
+        formState: updater(prev.formState),
+      }));
+    },
+    [setDraft]
+  );
 
   const selectedType = currentNode.type || 'FAQ';
   const isCustomType = !isStandardContentType(selectedType);
@@ -928,40 +1006,46 @@ function ContentDashboardContent({
   );
 
   const handleOpenCreate = () => {
-    const initialType: StandardContentType =
-      resolvedActiveFilter !== 'ALL' && resolvedActiveFilter !== 'CUSTOM'
-        ? resolvedActiveFilter
-        : 'FAQ';
-    const initialTags =
-      initialType === 'FAQ' ? 'Homepage' : defaultTagsForType(initialType);
-    setCurrentNode({ type: initialType, tags: parseCommaList(initialTags) });
-    setFormState({ ...EMPTY_FORM_STATE, isVisible: true, photoStatus: 'APPROVED' });
-    setExtraData({});
-    setSelectedStarterId('');
-    setTagsInput(initialTags);
-    setFormError('');
-    setIsEditing(true);
+    void confirmDiscardAndRun(() => {
+      const initialType: StandardContentType =
+        resolvedActiveFilter !== 'ALL' && resolvedActiveFilter !== 'CUSTOM'
+          ? resolvedActiveFilter
+          : 'FAQ';
+      const initialTags =
+        initialType === 'FAQ' ? 'Homepage' : defaultTagsForType(initialType);
+      startEditing({
+        currentNode: { type: initialType, tags: parseCommaList(initialTags) },
+        formState: { ...EMPTY_FORM_STATE, isVisible: true, photoStatus: 'APPROVED' },
+        extraData: {},
+        tagsInput: initialTags,
+      });
+      setSelectedStarterId('');
+      setFormError('');
+    });
   };
 
   const handleOpenEdit = useCallback(
     (node: ContentNodeDTO) => {
-      const { form, extraData: preserved } = buildFormStateFromNode(node, effectiveTimezone);
-      setCurrentNode(node);
-      setFormState(form);
-      setExtraData(preserved);
-      setSelectedStarterId('');
-      setTagsInput(Array.isArray(node.tags) ? node.tags.join(', ') : '');
-      setFormError('');
-      setIsEditing(true);
+      void confirmDiscardAndRunRef.current(() => {
+        const { form, extraData: preserved } = buildFormStateFromNode(node, effectiveTimezone);
+        startEditing({
+          currentNode: node,
+          formState: form,
+          extraData: preserved,
+          tagsInput: Array.isArray(node.tags) ? node.tags.join(', ') : '',
+        });
+        setSelectedStarterId('');
+        setFormError('');
+      });
     },
-    [effectiveTimezone]
+    [effectiveTimezone, startEditing]
   );
 
   const handleApplyStarterTemplate = (templateId: string) => {
     setSelectedStarterId(templateId);
     const template = STARTER_FAQ_TEMPLATES.find((item) => item.id === templateId);
     if (!template) return;
-    setFormState((prev) => ({
+    updateFormState((prev) => ({
       ...prev,
       question: template.question,
       answer: template.answer,
@@ -974,19 +1058,41 @@ function ContentDashboardContent({
   const handleTypeSelectChange = (nextVal: string) => {
     setFormError('');
     if (nextVal === '__custom__') {
-      setCurrentNode((prev) => ({ ...prev, type: isCustomType ? prev.type : 'Custom' }));
+      setDraft((prev) => ({
+        ...prev,
+        currentNode: {
+          ...prev.currentNode,
+          type: isStandardContentType(prev.currentNode.type || 'FAQ')
+            ? 'Custom'
+            : prev.currentNode.type,
+        },
+      }));
       return;
     }
-    setCurrentNode((prev) => {
+    setDraft((prev) => {
+      const prevType = prev.currentNode.type || 'FAQ';
       const shouldUpdateDefaultTags =
-        !prev.id &&
-        (tagsInput === defaultTagsForType(prev.type || 'FAQ') || !tagsInput.trim());
+        !prev.currentNode.id &&
+        (prev.tagsInput === defaultTagsForType(prevType) || !prev.tagsInput.trim());
       if (shouldUpdateDefaultTags) {
         const nextDefault = defaultTagsForType(nextVal);
-        setTagsInput(nextDefault);
-        return { ...prev, type: nextVal, tags: [nextDefault] };
+        return {
+          ...prev,
+          tagsInput: nextDefault,
+          currentNode: {
+            ...prev.currentNode,
+            type: nextVal,
+            tags: parseCommaList(nextDefault),
+          },
+        };
       }
-      return { ...prev, type: nextVal };
+      return {
+        ...prev,
+        currentNode: {
+          ...prev.currentNode,
+          type: nextVal,
+        },
+      };
     });
   };
 
@@ -1062,7 +1168,7 @@ function ContentDashboardContent({
       } else {
         await create(payload);
       }
-      setIsEditing(false);
+      closeEditor();
     } catch {
       // Error handled by global MutationCache
     }
@@ -1175,6 +1281,9 @@ function ContentDashboardContent({
       } else {
         await Promise.all(idsToDelete.map((id) => remove(id)));
       }
+      if (editingEntityId && idsToDelete.includes(editingEntityId)) {
+        closeEditor();
+      }
     } catch {
       // Error handled by global MutationCache
     }
@@ -1208,12 +1317,36 @@ function ContentDashboardContent({
       }
       try {
         await remove(id);
+        if (editingEntityIdRef.current === id) {
+          closeEditor();
+        }
       } catch {
         // Error handled by global MutationCache
       }
     },
-    [confirm, captureFocusTarget, remove]
+    [confirm, captureFocusTarget, remove, closeEditor]
   );
+
+  const handleCancel = () => {
+    void confirmDiscardAndRun(() => {
+      closeEditor();
+    });
+  };
+
+  const handleBackToDashboard = () => {
+    void confirmDiscardAndRun(() => {
+      router.push('/admin/dashboard');
+    });
+  };
+
+  const handleLogisticsStudioLinkClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isDirty) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    void confirmDiscardAndRun(() => {
+      router.push('/admin/dashboard/attractions?tab=travel');
+    });
+  };
 
   const handleScrapePhoto = async () => {
     const sourceUrl = formState.photoUrl.trim();
@@ -1231,7 +1364,7 @@ function ContentDashboardContent({
         imageAlt?: string;
       }>('/api/registry/scrape', { url: sourceUrl });
 
-      setFormState((prev) => ({
+      updateFormState((prev) => ({
         ...prev,
         photoUrl: scraped.imageUrl?.trim() || prev.photoUrl,
         photoTitle: scraped.name?.trim() || prev.photoTitle,
@@ -1246,49 +1379,49 @@ function ContentDashboardContent({
     }
   };
 
-  const draftNode = useMemo(() => {
-    const draftTags = parseCommaList(tagsInput);
-    return {
-      id: currentNode.id || 'draft',
-      type: selectedType,
-      tags: draftTags.length > 0 ? draftTags : parseCommaList(defaultTagsForType(selectedType)),
-      data: buildTypedNodeData(
-        selectedType,
-        formState,
-        extraData,
-        !currentNode.id,
-        effectiveTimezone
-      ),
-      createdAt: currentNode.createdAt || new Date(),
-      updatedAt: currentNode.updatedAt || new Date(),
-    } as ContentNodeDTO;
-  }, [
-    currentNode.id,
-    currentNode.createdAt,
-    currentNode.updatedAt,
-    selectedType,
-    tagsInput,
-    formState,
-    extraData,
-    effectiveTimezone,
-  ]);
+  const buildPreviewNode = useCallback(
+    (editorDraft: ContentEditorDraft): ContentNodeDTO => {
+      const nodeType = editorDraft.currentNode.type || 'FAQ';
+      const draftTags = parseCommaList(editorDraft.tagsInput);
+      return {
+        id: editorDraft.currentNode.id || 'draft',
+        type: nodeType,
+        tags: draftTags.length > 0 ? draftTags : parseCommaList(defaultTagsForType(nodeType)),
+        data: buildTypedNodeData(
+          nodeType,
+          editorDraft.formState,
+          editorDraft.extraData,
+          !editorDraft.currentNode.id,
+          effectiveTimezone
+        ),
+        createdAt: editorDraft.currentNode.createdAt || new Date(),
+        updatedAt: editorDraft.currentNode.updatedAt || new Date(),
+      } as ContentNodeDTO;
+    },
+    [effectiveTimezone]
+  );
 
-  const currentNodesWithDraft = useMemo(() => {
-    const next = effectiveNodes.map((n) => (n.id === currentNode.id ? draftNode : n));
-    if (!currentNode.id && isEditing) {
-      next.push(draftNode);
-    }
-    return next;
-  }, [effectiveNodes, currentNode.id, draftNode, isEditing]);
+  const currentNodesWithDraft = useMemo(
+    () => mergePreview(effectiveNodes, buildPreviewNode),
+    [mergePreview, effectiveNodes, buildPreviewNode]
+  );
+
+  const previewUrl = !isEditing
+    ? '/'
+    : selectedType === 'Photo'
+      ? '/photos'
+      : selectedType === 'Schedule'
+        ? '/#schedule'
+        : '/';
 
   return (
     <AdminPreviewLayout
-      previewUrl={selectedType === 'Photo' ? '/photos' : selectedType === 'Schedule' ? '/#schedule' : '/'}
+      previewUrl={previewUrl}
       draftType="content"
       draftData={currentNodesWithDraft}
-      entityId={currentNode.id}
+      entityId={editingEntityId}
       onRestore={() => {
-        setIsEditing(false);
+        closeEditor();
         fetchAll();
       }}
     >
@@ -1296,7 +1429,7 @@ function ContentDashboardContent({
         <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
           <h1 className="text-3xl font-extrabold text-primary">Content Hub</h1>
           <div className="flex gap-4">
-            <Button variant="ghost" onClick={() => router.push('/admin/dashboard')}>
+            <Button variant="ghost" onClick={handleBackToDashboard}>
               Back to Dashboard
             </Button>
             <Button onClick={handleOpenCreate}>Add New Content</Button>
@@ -1335,10 +1468,13 @@ function ContentDashboardContent({
                     value={tagsInput}
                     onChange={(e) => {
                       const raw = e.target.value;
-                      setTagsInput(raw);
-                      setCurrentNode((prev) => ({
+                      setDraft((prev) => ({
                         ...prev,
-                        tags: parseCommaList(raw),
+                        tagsInput: raw,
+                        currentNode: {
+                          ...prev.currentNode,
+                          tags: parseCommaList(raw),
+                        },
                       }));
                     }}
                   />
@@ -1353,7 +1489,13 @@ function ContentDashboardContent({
                       id="custom-type-input"
                       type="text"
                       value={currentNode.type || ''}
-                      onChange={(e) => setCurrentNode({ ...currentNode, type: e.target.value })}
+                      onChange={(e) => {
+                        const nextType = e.target.value;
+                        setDraft((prev) => ({
+                          ...prev,
+                          currentNode: { ...prev.currentNode, type: nextType },
+                        }));
+                      }}
                     />
                   </FormGroup>
                   <FormGroup>
@@ -1362,7 +1504,7 @@ function ContentDashboardContent({
                       id="custom-title-input"
                       type="text"
                       value={formState.title}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, title: e.target.value }))}
                     />
                   </FormGroup>
                   <FormGroup className="sm:col-span-2">
@@ -1371,7 +1513,7 @@ function ContentDashboardContent({
                       id="custom-description-input"
                       rows={3}
                       value={formState.description}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, description: e.target.value }))}
                     />
                   </FormGroup>
                 </div>
@@ -1403,7 +1545,7 @@ function ContentDashboardContent({
                       type="text"
                       placeholder="e.g. Is there shuttle transportation to the venue?"
                       value={formState.question}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, question: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, question: e.target.value }))}
                     />
                   </FormGroup>
                   <FormGroup>
@@ -1413,7 +1555,7 @@ function ContentDashboardContent({
                       rows={4}
                       placeholder="Provide a clear, helpful answer for guests..."
                       value={formState.answer}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, answer: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, answer: e.target.value }))}
                     />
                     <FormMessage>
                       Links are supported automatically: paste web URLs (https://...), emails, phone numbers, internal paths (/guest, /registry, /things-to-do), or [Label](https://...) markdown links.
@@ -1427,7 +1569,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Travel, Venue, Dress Code"
                         value={formState.faqCategory}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, faqCategory: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, faqCategory: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1437,7 +1579,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. shuttle, parking, attire"
                         value={formState.faqKeywords}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, faqKeywords: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, faqKeywords: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1446,7 +1588,7 @@ function ContentDashboardContent({
                       id="faq-visible-checkbox"
                       type="checkbox"
                       checked={formState.isVisible}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, isVisible: e.target.checked }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, isVisible: e.target.checked }))}
                       className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
                     />
                     <label
@@ -1465,6 +1607,7 @@ function ContentDashboardContent({
                     <span>Travel logistics cards also appear on the Things to Do page.</span>
                     <Link
                       href="/admin/dashboard/attractions?tab=travel"
+                      onClick={handleLogisticsStudioLinkClick}
                       className="font-semibold text-primary hover:underline"
                     >
                       Open unified Travel Advice &amp; Logistics in Attractions Studio →
@@ -1478,7 +1621,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Hotel Room Block or Getting There"
                         value={formState.title}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, title: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1488,7 +1631,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. The Grand Hotel"
                         value={formState.locationName}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, locationName: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, locationName: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1500,7 +1643,7 @@ function ContentDashboardContent({
                       rows={3}
                       placeholder="Share travel tips, booking instructions, or arrival guidance..."
                       value={formState.description}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, description: e.target.value }))}
                     />
                   </FormGroup>
 
@@ -1512,7 +1655,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Lodging, Parking"
                         value={formState.category}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, category: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, category: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1522,7 +1665,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Hotel, Shuttle"
                         value={formState.categoryTags}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, categoryTags: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, categoryTags: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1532,7 +1675,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Cocktail Attire"
                         value={formState.attireRules}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, attireRules: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, attireRules: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1544,7 +1687,7 @@ function ContentDashboardContent({
                         id="logistics-start-input"
                         type="datetime-local"
                         value={formState.startTime}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, startTime: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, startTime: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1553,7 +1696,7 @@ function ContentDashboardContent({
                         id="logistics-end-input"
                         type="datetime-local"
                         value={formState.endTime}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, endTime: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, endTime: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1570,7 +1713,7 @@ function ContentDashboardContent({
                           type="text"
                           placeholder="e.g. Garden Ceremony"
                           value={formState.ceremonyTitle}
-                          onChange={(e) => setFormState((prev) => ({ ...prev, ceremonyTitle: e.target.value }))}
+                          onChange={(e) => updateFormState((prev) => ({ ...prev, ceremonyTitle: e.target.value }))}
                         />
                       </FormGroup>
                       <FormGroup>
@@ -1580,7 +1723,7 @@ function ContentDashboardContent({
                           type="text"
                           placeholder="e.g. 4:00 PM"
                           value={formState.ceremonyTime}
-                          onChange={(e) => setFormState((prev) => ({ ...prev, ceremonyTime: e.target.value }))}
+                          onChange={(e) => updateFormState((prev) => ({ ...prev, ceremonyTime: e.target.value }))}
                         />
                       </FormGroup>
                       <FormGroup>
@@ -1590,7 +1733,7 @@ function ContentDashboardContent({
                           type="text"
                           placeholder="e.g. Dinner & Dancing"
                           value={formState.receptionTitle}
-                          onChange={(e) => setFormState((prev) => ({ ...prev, receptionTitle: e.target.value }))}
+                          onChange={(e) => updateFormState((prev) => ({ ...prev, receptionTitle: e.target.value }))}
                         />
                       </FormGroup>
                       <FormGroup>
@@ -1600,7 +1743,7 @@ function ContentDashboardContent({
                           type="text"
                           placeholder="e.g. 5:30 PM – 11:00 PM"
                           value={formState.receptionTime}
-                          onChange={(e) => setFormState((prev) => ({ ...prev, receptionTime: e.target.value }))}
+                          onChange={(e) => updateFormState((prev) => ({ ...prev, receptionTime: e.target.value }))}
                         />
                       </FormGroup>
                       <FormGroup>
@@ -1610,7 +1753,7 @@ function ContentDashboardContent({
                           type="text"
                           placeholder="e.g. Semi-Formal"
                           value={formState.receptionAttire}
-                          onChange={(e) => setFormState((prev) => ({ ...prev, receptionAttire: e.target.value }))}
+                          onChange={(e) => updateFormState((prev) => ({ ...prev, receptionAttire: e.target.value }))}
                         />
                       </FormGroup>
                       <FormGroup>
@@ -1620,7 +1763,7 @@ function ContentDashboardContent({
                           type="text"
                           placeholder="e.g. Cocktail hour on the terrace followed by dinner"
                           value={formState.receptionDetails}
-                          onChange={(e) => setFormState((prev) => ({ ...prev, receptionDetails: e.target.value }))}
+                          onChange={(e) => updateFormState((prev) => ({ ...prev, receptionDetails: e.target.value }))}
                         />
                       </FormGroup>
                     </div>
@@ -1638,7 +1781,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Welcome Drinks"
                         value={formState.title}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, title: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, title: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1648,7 +1791,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Harbor Rooftop Lounge"
                         value={formState.locationName}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, locationName: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, locationName: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1660,7 +1803,7 @@ function ContentDashboardContent({
                         id="schedule-start-input"
                         type="datetime-local"
                         value={formState.startTime}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, startTime: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, startTime: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1669,7 +1812,7 @@ function ContentDashboardContent({
                         id="schedule-end-input"
                         type="datetime-local"
                         value={formState.endTime}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, endTime: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, endTime: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1682,7 +1825,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Ceremony, Celebration"
                         value={formState.category}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, category: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, category: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1692,7 +1835,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Friday, All Guests"
                         value={formState.categoryTags}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, categoryTags: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, categoryTags: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1702,7 +1845,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Smart Casual"
                         value={formState.attireRules}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, attireRules: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, attireRules: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1714,7 +1857,7 @@ function ContentDashboardContent({
                       rows={3}
                       placeholder="Describe what guests can expect during this event..."
                       value={formState.description}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, description: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, description: e.target.value }))}
                     />
                   </FormGroup>
                 </div>
@@ -1730,7 +1873,7 @@ function ContentDashboardContent({
                         type="url"
                         placeholder="https://example.com/photo.jpg or page URL to import"
                         value={formState.photoUrl}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, photoUrl: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, photoUrl: e.target.value }))}
                       />
                       <Button
                         type="button"
@@ -1755,7 +1898,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Sunset Engagement Portrait"
                         value={formState.photoTitle}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, photoTitle: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, photoTitle: e.target.value }))}
                       />
                     </FormGroup>
                     <FormGroup>
@@ -1765,7 +1908,7 @@ function ContentDashboardContent({
                         type="text"
                         placeholder="e.g. Couple smiling by the lake at sunset"
                         value={formState.altText}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, altText: e.target.value }))}
+                        onChange={(e) => updateFormState((prev) => ({ ...prev, altText: e.target.value }))}
                       />
                     </FormGroup>
                   </div>
@@ -1779,7 +1922,7 @@ function ContentDashboardContent({
                         placeholder="e.g. Sparkler exit!"
                         value={formState.photoCaption}
                         onChange={(e) =>
-                          setFormState((prev) => ({ ...prev, photoCaption: e.target.value }))
+                          updateFormState((prev) => ({ ...prev, photoCaption: e.target.value }))
                         }
                       />
                     </FormGroup>
@@ -1791,7 +1934,7 @@ function ContentDashboardContent({
                         placeholder="e.g. Aunt Clara"
                         value={formState.photoUploaderName}
                         onChange={(e) =>
-                          setFormState((prev) => ({ ...prev, photoUploaderName: e.target.value }))
+                          updateFormState((prev) => ({ ...prev, photoUploaderName: e.target.value }))
                         }
                       />
                     </FormGroup>
@@ -1804,7 +1947,7 @@ function ContentDashboardContent({
                       rows={3}
                       placeholder="Optional caption or story behind this photo..."
                       value={formState.photoDescription}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, photoDescription: e.target.value }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, photoDescription: e.target.value }))}
                     />
                   </FormGroup>
 
@@ -1813,7 +1956,7 @@ function ContentDashboardContent({
                       id="photo-visible-checkbox"
                       type="checkbox"
                       checked={formState.isVisible}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, isVisible: e.target.checked }))}
+                      onChange={(e) => updateFormState((prev) => ({ ...prev, isVisible: e.target.checked }))}
                       className="h-4 w-4 rounded border-gray-300 text-primary focus:ring-primary"
                     />
                     <label
@@ -1837,13 +1980,7 @@ function ContentDashboardContent({
               <Button onClick={handleSave} variant="primary">
                 Save
               </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  setIsEditing(false);
-                  setFormError('');
-                }}
-              >
+              <Button variant="ghost" onClick={handleCancel}>
                 Cancel
               </Button>
             </div>
@@ -1892,6 +2029,7 @@ function ContentDashboardContent({
               </span>
               <Link
                 href="/admin/dashboard/attractions?tab=travel"
+                onClick={handleLogisticsStudioLinkClick}
                 className="font-semibold text-primary hover:underline"
               >
                 Manage in Attractions Studio →
