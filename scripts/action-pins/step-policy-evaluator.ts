@@ -1,5 +1,9 @@
 import { isMap, isPair, isScalar, isSeq, LineCounter } from 'yaml';
 import {
+  conditionExcludesTrigger,
+  UntrustedTriggerInfo,
+} from './condition-parser';
+import {
   findMapPair,
   getConditionString,
   getNodeLineNumber,
@@ -387,4 +391,265 @@ export function evaluateStepPolicies(
     runScript,
     stepEnvNode,
   };
+}
+
+export interface CallerStepContext {
+  triggerInfos: UntrustedTriggerInfo[];
+  hasWritePermissions: boolean;
+  effectiveJobConcurrency: unknown;
+  callerWorkflowFileName: string;
+  callerWorkflowRelPath: string;
+  callerJobId: string;
+  callerConditions: Array<string | null>;
+  compositeChain: string[];
+}
+
+interface EvaluateCallerStepPoliciesParams extends AstViolationContext {
+  stepNode: unknown;
+  stepPrefix: string;
+  usesRaw: string;
+  usesNode: unknown;
+  withNode: unknown;
+  runNode: unknown;
+  runScript: string | null;
+  stepEnvNode: unknown;
+  stepIf: string | null;
+  callerContext: CallerStepContext;
+  seenViolationKeys?: Set<string>;
+}
+
+function hasGithubPagesConcurrency(concurrencyNode: unknown): boolean {
+  if (!isMap(concurrencyNode)) {
+    return false;
+  }
+  const groupVal = getScalarString(concurrencyNode.get('group', true))?.trim();
+  const cancelNode: unknown = concurrencyNode.get('cancel-in-progress', true);
+  return (
+    groupVal === 'github-pages' &&
+    isScalar(cancelNode) &&
+    cancelNode.value === false &&
+    !concurrencyNode.has('queue')
+  );
+}
+
+function pushDeduplicatedCallerViolation(
+  params: EvaluateCallerStepPoliciesParams,
+  node: unknown,
+  actionRef: string,
+  reason: string
+): void {
+  const lineNumber = getNodeLineNumber(node, params.lineCounter);
+  const key = `${params.relPath}\0${lineNumber}\0${actionRef}\0${reason}`;
+  if (params.seenViolationKeys) {
+    if (params.seenViolationKeys.has(key)) {
+      return;
+    }
+    params.seenViolationKeys.add(key);
+  }
+  params.violations.push({
+    filePath: params.relPath,
+    lineNumber,
+    lineContent: (params.lines[lineNumber - 1] ?? '').trim(),
+    actionRef,
+    reason,
+  });
+}
+
+export function evaluateCallerStepPolicies(
+  params: EvaluateCallerStepPoliciesParams
+): void {
+  const {
+    stepNode,
+    stepPrefix,
+    usesRaw,
+    usesNode,
+    withNode,
+    runNode,
+    runScript,
+    stepEnvNode,
+    stepIf,
+    callerContext,
+  } = params;
+
+  const {
+    triggerInfos,
+    hasWritePermissions,
+    effectiveJobConcurrency,
+    callerWorkflowFileName,
+    callerWorkflowRelPath,
+    callerJobId,
+    callerConditions,
+    compositeChain,
+  } = callerContext;
+
+  const hasUntrustedTrigger = triggerInfos.length > 0;
+  const untrustedTriggerLabel = triggerInfos
+    .map((info) =>
+      info.viaWorkflowCall && info.callerChain
+        ? `${info.trigger} (via workflow_call from ${info.callerChain})`
+        : info.trigger
+    )
+    .join('/');
+
+  const allConditions = [...callerConditions, stepIf];
+  const stepExcludesAllUntrustedTriggers =
+    hasUntrustedTrigger &&
+    triggerInfos.every((info) =>
+      allConditions.some((cond) =>
+        conditionExcludesTrigger(cond, info.trigger, {
+          viaWorkflowCall: info.viaWorkflowCall,
+        })
+      )
+    );
+
+  const callerSuffix =
+    compositeChain.length > 0
+      ? ` (called from ${callerWorkflowRelPath} job "${callerJobId}" via ${compositeChain.join(' -> ')})`
+      : '';
+
+  // Rule 2a: crazy-max/ghaction-github-runtime must be guarded against untrusted triggers
+  if (
+    hasUntrustedTrigger &&
+    (usesRaw === 'crazy-max/ghaction-github-runtime' ||
+      usesRaw.startsWith('crazy-max/ghaction-github-runtime@')) &&
+    !stepExcludesAllUntrustedTriggers
+  ) {
+    const guardHint = triggerInfos
+      .map((info) => `github.event_name != '${info.trigger}'`)
+      .join(' && ');
+    pushDeduplicatedCallerViolation(
+      params,
+      usesNode ?? stepNode,
+      usesRaw,
+      `crazy-max/ghaction-github-runtime must be guarded with "if: ${guardHint}" in ${untrustedTriggerLabel} workflows.${callerSuffix}`
+    );
+  }
+
+  // Rule 2b: Jobs running actions/checkout, npm, or repository scripts on untrusted triggers must not hold write permissions
+  if (
+    hasUntrustedTrigger &&
+    !stepExcludesAllUntrustedTriggers &&
+    hasWritePermissions &&
+    (usesRaw === 'actions/checkout' || usesRaw.startsWith('actions/checkout@'))
+  ) {
+    pushDeduplicatedCallerViolation(
+      params,
+      usesNode ?? stepNode,
+      `jobs.${callerJobId}.permissions`,
+      `Job "${callerJobId}" executes actions/checkout on ${untrustedTriggerLabel} while holding write permissions; isolate repository checkouts to read-only jobs and move write operations to a checkout-free job.${callerSuffix}`
+    );
+  }
+
+  if (
+    hasUntrustedTrigger &&
+    !stepExcludesAllUntrustedTriggers &&
+    hasWritePermissions &&
+    runScript &&
+    /\bnpm\s+(?:ci|install|i)\b/.test(runScript)
+  ) {
+    pushDeduplicatedCallerViolation(
+      params,
+      runNode ?? stepNode,
+      `jobs.${callerJobId}.permissions`,
+      `Job "${callerJobId}" executes npm install/ci on ${untrustedTriggerLabel} while holding write permissions; drop write scopes before running package scripts.${callerSuffix}`
+    );
+  } else if (
+    hasUntrustedTrigger &&
+    !stepExcludesAllUntrustedTriggers &&
+    hasWritePermissions &&
+    runScript &&
+    (/\bnpm\s+(?:run|exec|test|t)\b/.test(runScript) ||
+      /(?:^|[\s;&|()])(?:\.\/)?scripts\/[A-Za-z0-9_./-]+/.test(runScript))
+  ) {
+    pushDeduplicatedCallerViolation(
+      params,
+      runNode ?? stepNode,
+      `jobs.${callerJobId}.permissions`,
+      `Job "${callerJobId}" executes npm or repository scripts on ${untrustedTriggerLabel} while holding write permissions; move workspace script execution to a read-only preflight job.${callerSuffix}`
+    );
+  }
+
+  // Rule 3: Every actions/deploy-pages step must execute inside github-pages concurrency
+  if (
+    usesRaw === 'actions/deploy-pages' ||
+    usesRaw.startsWith('actions/deploy-pages@')
+  ) {
+    if (!hasGithubPagesConcurrency(effectiveJobConcurrency)) {
+      pushDeduplicatedCallerViolation(
+        params,
+        usesNode ?? stepNode,
+        usesRaw,
+        `Job "${callerJobId}" uses actions/deploy-pages without "github-pages" concurrency (group: github-pages, cancel-in-progress: false).${callerSuffix}`
+      );
+    }
+  }
+
+  // Rule 4: Workflow-only release cache isolation in publish-artifact.yml
+  if (callerWorkflowFileName === 'publish-artifact.yml') {
+    if (usesRaw === 'actions/cache' || usesRaw.startsWith('actions/cache@')) {
+      const keyVal = isMap(withNode)
+        ? getScalarString(withNode.get('key', true))?.trim() ?? ''
+        : '';
+      if (!keyVal.startsWith('release-')) {
+        pushDeduplicatedCallerViolation(
+          params,
+          usesNode ?? stepNode,
+          usesRaw,
+          `actions/cache in publish-artifact.yml must use a "release-" namespaced cache key.${callerSuffix}`
+        );
+      }
+      if (isMap(withNode) && withNode.has('restore-keys')) {
+        pushDeduplicatedCallerViolation(
+          params,
+          withNode.get('restore-keys', true) ?? usesNode ?? stepNode,
+          usesRaw,
+          `actions/cache in publish-artifact.yml must omit prefix "restore-keys" to enforce exact hash-locked cache hits.${callerSuffix}`
+        );
+      }
+    }
+
+    if (
+      usesRaw === 'docker/build-push-action' ||
+      usesRaw.startsWith('docker/build-push-action@')
+    ) {
+      for (const cacheField of ['cache-from', 'cache-to'] as const) {
+        const cacheFieldNode: unknown = isMap(withNode)
+          ? withNode.get(cacheField, true)
+          : undefined;
+        const cacheVal = getScalarString(cacheFieldNode)?.trim() ?? '';
+        if (cacheVal) {
+          const cacheEntries = cacheVal
+            .split(/\r?\n/)
+            .map((entry) => entry.trim())
+            .filter(Boolean);
+          const hasSharedGhaScope = cacheEntries.some(
+            (entry) =>
+              /\btype=gha\b/.test(entry) &&
+              !/\bscope=release-[^\s,]+/.test(entry)
+          );
+          if (hasSharedGhaScope) {
+            pushDeduplicatedCallerViolation(
+              params,
+              cacheFieldNode ?? usesNode ?? stepNode,
+              usesRaw,
+              `docker/build-push-action "${cacheField}" in publish-artifact.yml must isolate BuildKit GitHub Actions caches under a "scope=release-..." cache scope.${callerSuffix}`
+            );
+          }
+        }
+      }
+    }
+
+    if (isMap(stepEnvNode) && stepEnvNode.has('GHA_CACHE_SCOPE')) {
+      const ghaScopeNode: unknown = stepEnvNode.get('GHA_CACHE_SCOPE', true);
+      const ghaScopeVal = getScalarString(ghaScopeNode)?.trim() ?? '';
+      if (!ghaScopeVal.startsWith('release-')) {
+        pushDeduplicatedCallerViolation(
+          params,
+          ghaScopeNode ?? stepEnvNode ?? stepNode,
+          `${stepPrefix}.env.GHA_CACHE_SCOPE`,
+          `GHA_CACHE_SCOPE in publish-artifact.yml must use a "release-" namespaced cache scope.${callerSuffix}`
+        );
+      }
+    }
+  }
 }

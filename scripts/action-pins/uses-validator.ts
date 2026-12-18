@@ -245,3 +245,50 @@ export function validateUsesPair(
 
   return actionTarget;
 }
+
+export function resolveLocalCompositeActionManifest(
+  usesTarget: string,
+  baseDir?: string
+): string | null {
+  if (!baseDir) {
+    return null;
+  }
+  const trimmed = usesTarget.trim();
+  if (
+    !trimmed.startsWith('./') ||
+    /\s/.test(trimmed) ||
+    trimmed.includes('@') ||
+    trimmed.endsWith('.yml') ||
+    trimmed.endsWith('.yaml')
+  ) {
+    return null;
+  }
+
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedBase, trimmed);
+  const relToBase = path.relative(resolvedBase, resolvedTarget).replace(/\\/g, '/');
+  if (
+    !relToBase ||
+    relToBase.startsWith('..') ||
+    path.isAbsolute(relToBase) ||
+    !relToBase.startsWith('.github/actions/')
+  ) {
+    return null;
+  }
+
+  try {
+    if (!fs.existsSync(resolvedTarget) || !fs.statSync(resolvedTarget).isDirectory()) {
+      return null;
+    }
+    for (const manifest of ['action.yml', 'action.yaml'] as const) {
+      const manifestPath = path.join(resolvedTarget, manifest);
+      if (fs.existsSync(manifestPath) && fs.statSync(manifestPath).isFile()) {
+        return manifestPath;
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}

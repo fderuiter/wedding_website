@@ -1790,4 +1790,544 @@ describe('check-action-pins', () => {
     expect(fullCliFail.stderr).toContain('.github/actions/nested/sub/action.yml');
     expect(fullCliFail.stderr).toContain('.github/actions/**/action.yml');
   });
+
+  it('propagates caller context into local composite actions for Rules 2a, 2b, 3, and 4 and deduplicates identical caller violations', () => {
+    const validCheckoutSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+    const validRuntimeSha = '8a3c42e5aac5ba805825da76410c181273ba90b2';
+    const validDeployPagesSha = '7b3c42e5aac5ba805825da76410c181273ba90b3';
+    const validCacheSha = '55cc8345863c7cc4c66a329aec7e433d2d1c52a9';
+    const validBuildPushSha = '99cc8345863c7cc4c66a329aec7e433d2d1c52a8';
+
+    const setupNodeDir = path.join(tempDir, '.github', 'actions', 'setup-node-deps');
+    const setupPlaywrightDir = path.join(tempDir, '.github', 'actions', 'setup-playwright');
+    const runtimeActionDir = path.join(tempDir, '.github', 'actions', 'runtime-helper');
+    const deployPagesActionDir = path.join(tempDir, '.github', 'actions', 'deploy-pages-helper');
+    const cacheActionDir = path.join(tempDir, '.github', 'actions', 'release-cache-helper');
+    const jsActionDir = path.join(tempDir, '.github', 'actions', 'js-action');
+    const dockerActionDir = path.join(tempDir, '.github', 'actions', 'docker-action');
+
+    for (const dir of [
+      setupNodeDir,
+      setupPlaywrightDir,
+      runtimeActionDir,
+      deployPagesActionDir,
+      cacheActionDir,
+      jsActionDir,
+      dockerActionDir,
+    ]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    fs.writeFileSync(
+      path.join(setupNodeDir, 'action.yml'),
+      [
+        'name: Setup Node Deps',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - name: Install dependencies',
+        '      shell: bash',
+        '      run: npm ci',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(setupPlaywrightDir, 'action.yml'),
+      [
+        'name: Setup Playwright',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - name: Checkout inside composite',
+        `      uses: actions/checkout@${validCheckoutSha} # v7.0.1`,
+        '      with:',
+        '        persist-credentials: false',
+        '    - name: Configure APT',
+        '      shell: bash',
+        '      run: bash scripts/configure-playwright-apt.sh',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(runtimeActionDir, 'action.yml'),
+      [
+        'name: Runtime Helper',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: crazy-max/ghaction-github-runtime@${validRuntimeSha} # v3.1.0`,
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(deployPagesActionDir, 'action.yml'),
+      [
+        'name: Deploy Pages Helper',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: actions/deploy-pages@${validDeployPagesSha} # v5.0.1`,
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(cacheActionDir, 'action.yml'),
+      [
+        'name: Release Cache Helper',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: actions/cache@${validCacheSha} # v6.1.0`,
+        '      with:',
+        '        path: ~/.cache/test',
+        '        key: shared-cache-key',
+        '        restore-keys: |',
+        '          shared-cache-',
+        `    - uses: docker/build-push-action@${validBuildPushSha} # v6.15.0`,
+        '      with:',
+        '        cache-from: type=gha,scope=shared-scope',
+        '        cache-to: type=gha,mode=max,scope=ci-scope',
+        '    - name: Shared env scope',
+        '      shell: bash',
+        '      env:',
+        '        GHA_CACHE_SCOPE: shared-ci',
+        '      run: echo "$GHA_CACHE_SCOPE"',
+        '',
+      ].join('\n')
+    );
+
+    // Non-composite local actions (JavaScript + Dockerfile) must be skipped cleanly
+    fs.writeFileSync(
+      path.join(jsActionDir, 'action.yml'),
+      [
+        'name: JS Action',
+        'runs:',
+        '  using: node20',
+        '  main: dist/index.js',
+        '',
+      ].join('\n')
+    );
+    fs.writeFileSync(path.join(dockerActionDir, 'Dockerfile'), 'FROM alpine:3.20\n');
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'pr-write-caller.yml'),
+      [
+        'name: Untrusted Write Caller',
+        'on: [pull_request]',
+        'permissions:',
+        '  contents: write',
+        'jobs:',
+        '  unsafe-pr:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/setup-node-deps',
+        '      - uses: ./.github/actions/setup-node-deps',
+        '      - uses: ./.github/actions/setup-playwright',
+        '      - uses: ./.github/actions/runtime-helper',
+        '      - uses: ./.github/actions/js-action',
+        '      - uses: ./.github/actions/docker-action',
+        '  unsafe-pages:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    permissions:',
+        '      contents: read',
+        '      pages: write',
+        '    steps:',
+        '      - uses: ./.github/actions/deploy-pages-helper',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'publish-artifact.yml'),
+      [
+        'name: Publish Artifact',
+        'on:',
+        '  workflow_dispatch:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/release-cache-helper',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+
+    // Deduplication: setup-node-deps called twice in unsafe-pr produces only 1 violation
+    const setupNodeViolations = violations.filter(
+      (v) => v.filePath === '.github/actions/setup-node-deps/action.yml'
+    );
+    expect(setupNodeViolations).toHaveLength(1);
+    expect(setupNodeViolations[0]).toMatchObject({
+      filePath: '.github/actions/setup-node-deps/action.yml',
+      lineNumber: 7,
+      actionRef: 'jobs.unsafe-pr.permissions',
+    });
+    expect(setupNodeViolations[0].reason).toContain('executes npm install/ci on pull_request');
+    expect(setupNodeViolations[0].reason).toContain(
+      '(called from .github/workflows/pr-write-caller.yml job "unsafe-pr" via .github/actions/setup-node-deps/action.yml)'
+    );
+
+    // Rule 2b on actions/checkout and bash scripts/... inside setup-playwright
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: '.github/actions/setup-playwright/action.yml',
+          lineNumber: 6,
+          actionRef: 'jobs.unsafe-pr.permissions',
+          reason: expect.stringContaining(
+            'Job "unsafe-pr" executes actions/checkout on pull_request while holding write permissions'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/setup-playwright/action.yml',
+          lineNumber: 11,
+          actionRef: 'jobs.unsafe-pr.permissions',
+          reason: expect.stringContaining(
+            'Job "unsafe-pr" executes npm or repository scripts on pull_request while holding write permissions'
+          ),
+        }),
+        // Rule 2a on crazy-max/ghaction-github-runtime
+        expect.objectContaining({
+          filePath: '.github/actions/runtime-helper/action.yml',
+          lineNumber: 5,
+          actionRef: `crazy-max/ghaction-github-runtime@${validRuntimeSha}`,
+          reason: expect.stringContaining(
+            'called from .github/workflows/pr-write-caller.yml job "unsafe-pr" via .github/actions/runtime-helper/action.yml'
+          ),
+        }),
+        // Rule 3 on actions/deploy-pages
+        expect.objectContaining({
+          filePath: '.github/actions/deploy-pages-helper/action.yml',
+          lineNumber: 5,
+          actionRef: `actions/deploy-pages@${validDeployPagesSha}`,
+          reason: expect.stringContaining(
+            'Job "unsafe-pages" uses actions/deploy-pages without "github-pages" concurrency'
+          ),
+        }),
+        // Rule 4 on publish-artifact.yml cache isolation
+        expect.objectContaining({
+          filePath: '.github/actions/release-cache-helper/action.yml',
+          lineNumber: 5,
+          actionRef: `actions/cache@${validCacheSha}`,
+          reason: expect.stringContaining(
+            'actions/cache in publish-artifact.yml must use a "release-" namespaced cache key'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/release-cache-helper/action.yml',
+          actionRef: `actions/cache@${validCacheSha}`,
+          reason: expect.stringContaining(
+            'actions/cache in publish-artifact.yml must omit prefix "restore-keys"'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/release-cache-helper/action.yml',
+          actionRef: `docker/build-push-action@${validBuildPushSha}`,
+          reason: expect.stringContaining(
+            'docker/build-push-action "cache-from" in publish-artifact.yml'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/release-cache-helper/action.yml',
+          actionRef: `docker/build-push-action@${validBuildPushSha}`,
+          reason: expect.stringContaining(
+            'docker/build-push-action "cache-to" in publish-artifact.yml'
+          ),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/release-cache-helper/action.yml',
+          actionRef: 'runs.steps[2].env.GHA_CACHE_SCOPE',
+          reason: expect.stringContaining(
+            'GHA_CACHE_SCOPE in publish-artifact.yml must use a "release-" namespaced cache scope'
+          ),
+        }),
+      ])
+    );
+
+    // Non-composite JS and Dockerfile actions produce no violations
+    expect(violations.some((v) => v.filePath.includes('js-action'))).toBe(false);
+    expect(violations.some((v) => v.filePath.includes('docker-action'))).toBe(false);
+  });
+
+  it('propagates caller context through nested composite chains, terminates cyclic chains, respects if guards, and traces workflow_call chains', () => {
+    const actionADir = path.join(tempDir, '.github', 'actions', 'action-a');
+    const actionBDir = path.join(tempDir, '.github', 'actions', 'action-b');
+    const guardedLeafDir = path.join(tempDir, '.github', 'actions', 'guarded-leaf');
+    const bypassLeafDir = path.join(tempDir, '.github', 'actions', 'bypass-leaf');
+    for (const dir of [actionADir, actionBDir, guardedLeafDir, bypassLeafDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    // Cyclic chain: action-a -> action-b -> action-a, where action-b also runs npm ci
+    fs.writeFileSync(
+      path.join(actionADir, 'action.yml'),
+      [
+        'name: Action A',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - uses: ./.github/actions/action-b',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(actionBDir, 'action.yml'),
+      [
+        'name: Action B',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - uses: ./.github/actions/action-a',
+        '    - shell: bash',
+        '      run: npm ci',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(guardedLeafDir, 'action.yml'),
+      [
+        'name: Guarded Leaf',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - name: Guarded npm ci',
+        "      if: github.event_name != 'pull_request'",
+        '      shell: bash',
+        '      run: npm ci',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(bypassLeafDir, 'action.yml'),
+      [
+        'name: Bypass Leaf',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - name: Tautological guard bypass',
+        "      if: github.event_name != 'pull_request' || always()",
+        '      shell: bash',
+        '      run: npm ci',
+        '',
+      ].join('\n')
+    );
+
+    // Workflow with nested/cyclic call + guarded job + guarded call-site step + guarded composite step + bypass composite step
+    fs.writeFileSync(
+      path.join(workflowsDir, 'nested-and-guards.yml'),
+      [
+        'name: Nested And Guards',
+        'on: [pull_request]',
+        'permissions:',
+        '  contents: write',
+        'jobs:',
+        '  nested-unsafe:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/action-a',
+        '  guarded-job:',
+        "    if: github.event_name != 'pull_request'",
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/action-a',
+        '  guarded-call-step:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        "      - if: github.event_name != 'pull_request'",
+        '        uses: ./.github/actions/action-a',
+        '  guarded-composite-step:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/guarded-leaf',
+        '  bypass-composite-step:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/bypass-leaf',
+        '',
+      ].join('\n')
+    );
+
+    // Reusable workflow chain: caller.yml (workflow_run) -> callee.yml (workflow_call) -> action-a -> action-b
+    fs.writeFileSync(
+      path.join(workflowsDir, 'wc-caller.yml'),
+      [
+        'name: Workflow Call Caller',
+        'on:',
+        '  workflow_run:',
+        '    workflows: [CI]',
+        '    types: [completed]',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  invoke:',
+        '    uses: ./.github/workflows/wc-callee.yml',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'wc-callee.yml'),
+      [
+        'name: Workflow Call Callee',
+        'on:',
+        '  workflow_call:',
+        'permissions:',
+        '  contents: write',
+        'jobs:',
+        '  callee-job:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/action-a',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+
+    // 1. Nested + cyclic chain terminates cleanly and reports full composite chain
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: '.github/actions/action-b/action.yml',
+          lineNumber: 7,
+          actionRef: 'jobs.nested-unsafe.permissions',
+          reason: expect.stringContaining(
+            '(called from .github/workflows/nested-and-guards.yml job "nested-unsafe" via .github/actions/action-a/action.yml -> .github/actions/action-b/action.yml)'
+          ),
+        }),
+        // 2. Fail-closed bypass inside composite step is caught
+        expect.objectContaining({
+          filePath: '.github/actions/bypass-leaf/action.yml',
+          lineNumber: 8,
+          actionRef: 'jobs.bypass-composite-step.permissions',
+        }),
+        // 3. workflow_call propagation reaches nested composite action
+        expect.objectContaining({
+          filePath: '.github/actions/action-b/action.yml',
+          lineNumber: 7,
+          actionRef: 'jobs.callee-job.permissions',
+          reason: expect.stringContaining(
+            'workflow_run (via workflow_call from wc-caller.yml)'
+          ),
+        }),
+      ])
+    );
+
+    // 4. Guarded job, guarded call-site step, and guarded composite step produce zero violations
+    expect(violations.some((v) => v.actionRef === 'jobs.guarded-job.permissions')).toBe(false);
+    expect(violations.some((v) => v.actionRef === 'jobs.guarded-call-step.permissions')).toBe(false);
+    expect(violations.some((v) => v.actionRef === 'jobs.guarded-composite-step.permissions')).toBe(false);
+  });
+
+  it('enforces caller-context policies in scoped CLI runs for both workflows and composite actions while ignoring unrelated broken workflows', () => {
+    const outerActionDir = path.join(tempDir, '.github', 'actions', 'outer-action');
+    const targetActionDir = path.join(tempDir, '.github', 'actions', 'target-action');
+    fs.mkdirSync(outerActionDir, { recursive: true });
+    fs.mkdirSync(targetActionDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(outerActionDir, 'action.yml'),
+      [
+        'name: Outer Action',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - uses: ./.github/actions/target-action',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(targetActionDir, 'action.yml'),
+      [
+        'name: Target Action',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - shell: bash',
+        '      run: npm ci',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'scoped-caller.yml'),
+      [
+        'name: Scoped Caller',
+        'on: [pull_request]',
+        'permissions:',
+        '  contents: write',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/outer-action',
+        '',
+      ].join('\n')
+    );
+
+    // Unrelated broken workflow that must be ignored in both scoped invocations
+    fs.writeFileSync(
+      path.join(workflowsDir, 'unrelated-broken.yml'),
+      [
+        'name: Unrelated Broken',
+        'on: [push]',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  broken:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: actions/checkout@v4',
+        '',
+      ].join('\n')
+    );
+
+    // Direction 1: Scoped workflow catches violation in transitively referenced composite action
+    const scopedWorkflowResult = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/workflows/scoped-caller.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(scopedWorkflowResult.status).toBe(1);
+    expect(scopedWorkflowResult.stderr).toContain('.github/actions/target-action/action.yml:6');
+    expect(scopedWorkflowResult.stderr).toContain('scoped-caller.yml job "build"');
+    expect(scopedWorkflowResult.stderr).not.toContain('unrelated-broken.yml');
+
+    // Direction 2: Scoped composite action traces transitive workflow caller while ignoring unrelated broken workflow
+    const scopedActionResult = spawnSync(
+      process.execPath,
+      [TSX_CLI_PATH, CHECK_SCRIPT_PATH, '.github/actions/target-action/action.yml'],
+      { cwd: tempDir, encoding: 'utf8' }
+    );
+    expect(scopedActionResult.status).toBe(1);
+    expect(scopedActionResult.stderr).toContain('.github/actions/target-action/action.yml:6');
+    expect(scopedActionResult.stderr).toContain('scoped-caller.yml job "build"');
+    expect(scopedActionResult.stderr).toContain(
+      '.github/actions/outer-action/action.yml -> .github/actions/target-action/action.yml'
+    );
+    expect(scopedActionResult.stderr).not.toContain('unrelated-broken.yml');
+  });
 });
