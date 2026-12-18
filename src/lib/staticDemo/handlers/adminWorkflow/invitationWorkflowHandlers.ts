@@ -1290,11 +1290,18 @@ export async function handleInvitationWorkflowRoutes(
         }
         const targetIdSet = new Set(targetInvIds);
         const subEventIdSet = new Set(subEventIds);
+        const privateSubEventIdSet = new Set(
+          snapshot.subEvent.filter((se) => Boolean(se.isPrivate)).map((se) => se.id),
+        );
         const submittedGuestIds = new Set<string>();
         for (const rsvp of snapshot.subEventRsvp) {
+          const matchesEvent =
+            action === 'set'
+              ? privateSubEventIdSet.has(rsvp.subEventId) && !subEventIdSet.has(rsvp.subEventId)
+              : subEventIdSet.has(rsvp.subEventId);
           if (
             targetIdSet.has(rsvp.invitationCodeId) &&
-            subEventIdSet.has(rsvp.subEventId) &&
+            matchesEvent &&
             (rsvp.status === 'attending' || rsvp.status === 'declined')
           ) {
             submittedGuestIds.add(rsvp.invitationCodeId);
@@ -1316,6 +1323,32 @@ export async function handleInvitationWorkflowRoutes(
         const nowIso = new Date().toISOString();
         const targetInvIds = resolveTargetInvIds(draft.invitationCode);
         let changed = 0;
+
+        if (action === 'set') {
+          const targetIdSet = new Set(targetInvIds);
+          const subEventIdSet = new Set(subEventIds);
+          draft.subEventAccess = draft.subEventAccess.filter(
+            (a) => !(targetIdSet.has(a.invitationCodeId) && !subEventIdSet.has(a.subEventId)),
+          );
+          for (const subEventId of subEventIds) {
+            for (const invId of targetInvIds) {
+              const exists = draft.subEventAccess.some(
+                (a) => a.subEventId === subEventId && a.invitationCodeId === invId,
+              );
+              if (!exists && subEventId) {
+                draft.subEventAccess.push({
+                  id: generateDemoId('acc'),
+                  subEventId,
+                  invitationCodeId: invId,
+                  createdAt: nowIso,
+                });
+                changed += 1;
+              }
+            }
+          }
+          return changed;
+        }
+
         for (const subEventId of subEventIds) {
           for (const invId of targetInvIds) {
             const idx = draft.subEventAccess.findIndex(

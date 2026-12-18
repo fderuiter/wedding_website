@@ -10,6 +10,8 @@ export interface PendingBulkRevoke {
   guestCount: number;
   eventCount: number;
   submittedRsvpCount: number | null;
+  confirmLabel?: string;
+  confirmingLabel?: string;
   execute: () => Promise<void>;
 }
 
@@ -22,6 +24,8 @@ interface OpenBulkRevokeInput {
   warning?: string;
   unavailableScope?: 'selected' | 'matching';
   singleGuest?: boolean;
+  confirmLabel?: string;
+  confirmingLabel?: string;
   onBeforeOpen?: () => void;
   execute: () => Promise<void>;
 }
@@ -33,6 +37,9 @@ interface RequestDryRunBulkRevokeInput {
   eventCount: number;
   invitationCodeIds: string[];
   subEventIds: string[];
+  action?: 'revoke' | 'set';
+  confirmLabel?: string;
+  confirmingLabel?: string;
   unavailableScope?: 'selected' | 'matching';
   onBeforeOpen?: () => void;
   execute: () => Promise<void>;
@@ -100,6 +107,8 @@ export function useBulkSubEventRevokeConfirm() {
       guestCount: input.guestCount,
       eventCount: input.eventCount,
       submittedRsvpCount: input.submittedRsvpCount,
+      confirmLabel: input.confirmLabel,
+      confirmingLabel: input.confirmingLabel,
       execute: input.execute,
     });
   }, []);
@@ -121,7 +130,7 @@ export function useBulkSubEventRevokeConfirm() {
           body: JSON.stringify({
             invitationCodeIds: input.invitationCodeIds,
             subEventIds: input.subEventIds,
-            action: 'revoke',
+            action: input.action ?? 'revoke',
             dryRun: true,
           }),
         });
@@ -146,6 +155,8 @@ export function useBulkSubEventRevokeConfirm() {
         eventCount: input.eventCount,
         submittedRsvpCount,
         unavailableScope: input.unavailableScope,
+        confirmLabel: input.confirmLabel,
+        confirmingLabel: input.confirmingLabel,
         onBeforeOpen: input.onBeforeOpen,
         execute: input.execute,
       });

@@ -2374,6 +2374,132 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
     expect(JSON.stringify(store.getSnapshot().subEventAccess)).toBe(accessBeforeDryRun);
   });
 
+  test('POST /api/admin/sub-events/access/batch supports action set dryRun preview and replaces unchecked private sub-event access', async () => {
+    const storage = new MemoryStorage();
+    const store = createDemoStore({ storage });
+    const router = createStaticDemoRouter({ store, mode: 'browser' });
+
+    const nowIso = new Date().toISOString();
+    const [invA, invB] = store.getSnapshot().invitationCode;
+    expect(invA).toBeDefined();
+    expect(invB).toBeDefined();
+
+    store.mutate((draft) => {
+      draft.subEvent.push(
+        {
+          id: 'se-priv-keep',
+          title: 'Private Keep',
+          description: '',
+          startTime: nowIso,
+          endTime: null,
+          locationName: '',
+          location: '',
+          category: '',
+          attireRules: '',
+          isPrivate: true,
+          mealOptions: [],
+          customQuestions: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'se-priv-drop',
+          title: 'Private Drop',
+          description: '',
+          startTime: nowIso,
+          endTime: null,
+          locationName: '',
+          location: '',
+          category: '',
+          attireRules: '',
+          isPrivate: true,
+          mealOptions: [],
+          customQuestions: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }
+      );
+      draft.subEventAccess = draft.subEventAccess.filter(
+        (a) => ![invA.id, invB.id].includes(a.invitationCodeId)
+      );
+      draft.subEventAccess.push({
+        id: 'acc-drop-1',
+        subEventId: 'se-priv-drop',
+        invitationCodeId: invA.id,
+        createdAt: nowIso,
+      });
+      draft.subEventRsvp = draft.subEventRsvp.filter(
+        (r) => ![invA.id, invB.id].includes(r.invitationCodeId)
+      );
+      draft.subEventRsvp.push(
+        {
+          id: 'rsvp-set-drop',
+          subEventId: 'se-priv-drop',
+          invitationCodeId: invA.id,
+          status: 'attending',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        {
+          id: 'rsvp-set-keep',
+          subEventId: 'se-priv-keep',
+          invitationCodeId: invB.id,
+          status: 'attending',
+          plusOneCount: 0,
+          dietaryNotes: '',
+          mealSelections: [],
+          customAnswers: {},
+          plusOneNames: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        }
+      );
+    });
+
+    const dryRunRes = await router('http://localhost:3000/api/admin/sub-events/access/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invitationCodeIds: [invA.id, invB.id],
+        subEventIds: ['se-priv-keep'],
+        action: 'set',
+        dryRun: true,
+      }),
+    });
+    expect(dryRunRes?.status).toBe(200);
+    const dryRunBody = (await dryRunRes!.json()) as { data?: Record<string, unknown> } & Record<string, unknown>;
+    const dryRunData = dryRunBody.data ?? dryRunBody;
+    expect(dryRunData).toMatchObject({
+      success: true,
+      dryRun: true,
+      submittedRsvpCount: 1,
+      action: 'set',
+    });
+
+    const execRes = await router('http://localhost:3000/api/admin/sub-events/access/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invitationCodeIds: [invA.id, invB.id],
+        subEventIds: ['se-priv-keep'],
+        action: 'set',
+      }),
+    });
+    expect(execRes?.status).toBe(200);
+
+    const afterAccess = store
+      .getSnapshot()
+      .subEventAccess.filter((a) => [invA.id, invB.id].includes(a.invitationCodeId));
+    expect(afterAccess.map((a) => `${a.invitationCodeId}:${a.subEventId}`).sort()).toEqual(
+      [`${invA.id}:se-priv-keep`, `${invB.id}:se-priv-keep`].sort()
+    );
+  });
+
   it('paginates, filters, projects, and validates query parameters on GET /api/admin/broadcast/:id', async () => {
     const store = createDemoStore();
     const router = createStaticDemoRouter({ store });

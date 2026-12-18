@@ -118,4 +118,35 @@ describe('BulkRevokeConfirmDialog', () => {
     });
     expect(triggerBtn).toHaveFocus();
   });
+
+  it('renders custom confirmLabel and confirmingLabel when provided', () => {
+    const customPending: PendingBulkRevoke = {
+      ...basePending,
+      title: 'Confirm Replace Sub-Event Access',
+      confirmLabel: 'Confirm Replace',
+      confirmingLabel: 'Replacing...',
+    };
+
+    const { rerender } = render(
+      <BulkRevokeConfirmDialog
+        pendingRevoke={customPending}
+        isConfirming={false}
+        onCancel={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Confirm Replace' })).toBeInTheDocument();
+
+    rerender(
+      <BulkRevokeConfirmDialog
+        pendingRevoke={customPending}
+        isConfirming={true}
+        onCancel={jest.fn()}
+        onConfirm={jest.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Replacing...' })).toBeDisabled();
+  });
 });

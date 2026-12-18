@@ -3012,11 +3012,19 @@ export class SubEventService {
 
     if (dto.dryRun) {
       const submittedRsvps = await this.client.subEventRsvp.findMany({
-        where: {
-          invitationCodeId: { in: targetIds },
-          subEventId: { in: subEventIds },
-          status: { in: ['attending', 'declined'] },
-        },
+        where:
+          action === 'set'
+            ? {
+              invitationCodeId: { in: targetIds },
+              subEventId: { notIn: subEventIds },
+              subEvent: { isPrivate: true },
+              status: { in: ['attending', 'declined'] },
+            }
+            : {
+              invitationCodeId: { in: targetIds },
+              subEventId: { in: subEventIds },
+              status: { in: ['attending', 'declined'] },
+            },
         select: { invitationCodeId: true },
         distinct: ['invitationCodeId'],
       });
@@ -3059,7 +3067,7 @@ export class SubEventService {
         await tx.subEventAccess.deleteMany({
           where: {
             invitationCodeId: { in: targetIds },
-            subEventId: { in: subEventIds },
+            subEventId: { notIn: subEventIds },
           },
         });
         const pairs = subEventIds.flatMap((subEventId) =>

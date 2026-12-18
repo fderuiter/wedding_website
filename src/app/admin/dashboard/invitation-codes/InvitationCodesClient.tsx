@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useId, useRef, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -15,6 +15,7 @@ import { BulkRevokeConfirmDialog } from '@/components/admin/BulkRevokeConfirmDia
 import { ADMIN_RSVP_SUMMARY_QUERY_KEY } from '@/lib/adminCacheSync';
 import { FormGroup, Label, Input, Select } from '@/components/ui/forms';
 import { Button, BUTTON_DEFAULT_STYLE, getButtonClassName } from '@/components/ui/Button';
+import { Icon } from '@/components/ui/Icon';
 import { Dialog, useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { ToggleButtonGroup } from '@/components/ui/ToggleButtonGroup';
@@ -798,6 +799,16 @@ export default function InvitationCodesDashboardPage() {
   const [isSubmittingBulkSubEvent, setIsSubmittingBulkSubEvent] = useState(false);
   const isSubmittingBulkSubEventRef = useRef(false);
   const bulkSubEventTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [pendingBatchRsvpAction, setPendingBatchRsvpAction] = useState<'declined' | 'clear' | null>(null);
+  const [activeBatchToolbarAction, setActiveBatchToolbarAction] = useState<
+    'attending' | 'declined' | 'clear' | 'redeemed' | 'unused' | null
+  >(null);
+  const isBatchToolbarBusyRef = useRef(false);
+  const isBatchToolbarBusy = activeBatchToolbarAction !== null;
+  const markDeclinedTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const clearRsvpsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const batchRsvpCancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const batchRsvpDescId = useId();
   const {
     pendingRevoke,
     isPreviewingRevoke,
@@ -807,6 +818,14 @@ export default function InvitationCodesDashboardPage() {
     cancelRevoke,
   } = useBulkSubEventRevokeConfirm();
   const isBulkSubEventBusy = isSubmittingBulkSubEvent || isPreviewingRevoke;
+
+  useEffect(() => {
+    if (!pendingBatchRsvpAction) return;
+    const cancelButton = batchRsvpCancelButtonRef.current;
+    if (cancelButton && document.activeElement !== cancelButton) {
+      cancelButton.focus();
+    }
+  }, [pendingBatchRsvpAction]);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(INVITATION_DEFAULT_PAGE_SIZE);
   const [expandedTextQuestionKeys, setExpandedTextQuestionKeys] = useState<Record<string, boolean>>({});
@@ -884,6 +903,40 @@ export default function InvitationCodesDashboardPage() {
         },
       });
       return;
+    }
+
+    if (bulkSubEventAction === 'set') {
+      const revokedPrivateSubEvents = subEvents.filter(
+        (se) => Boolean(se.isPrivate) && !targetSubEventIds.includes(se.id)
+      );
+      if (revokedPrivateSubEvents.length > 0) {
+        const keptEventTitles = targetSubEventIds
+          .map((id) => subEvents.find((se) => se.id === id)?.title)
+          .filter((title): title is string => Boolean(title));
+        const revokedEventTitles = revokedPrivateSubEvents.map((se) => se.title);
+        const keptSummaryLabel = formatEventListLabel(keptEventTitles);
+        const revokedSummaryLabel = formatEventListLabel(revokedEventTitles);
+        const revokedCount = revokedPrivateSubEvents.length;
+        const guestCount = targetCodeIds.length;
+
+        await requestDryRunRevokeConfirmation({
+          action: 'set',
+          title: 'Confirm Replace Sub-Event Access',
+          summary: `Replace private sub-event access for ${guestCount} selected ${guestCount === 1 ? 'guest' : 'guests'}? Access will be set to ${keptSummaryLabel} and revoked from ${revokedSummaryLabel} (${revokedCount} ${revokedCount === 1 ? 'event' : 'events'}).`,
+          guestCount,
+          eventCount: revokedCount,
+          invitationCodeIds: targetCodeIds,
+          subEventIds: targetSubEventIds,
+          confirmLabel: 'Confirm Replace',
+          confirmingLabel: 'Replacing...',
+          unavailableScope: 'selected',
+          onBeforeOpen: resetAndCloseBulkSubEventModal,
+          execute: async () => {
+            await executeBatchSubEventAccess('set', targetCodeIds, targetSubEventIds);
+          },
+        });
+        return;
+      }
     }
 
     isSubmittingBulkSubEventRef.current = true;
@@ -1375,39 +1428,54 @@ export default function InvitationCodesDashboardPage() {
   }, []);
 
   const handleBatchMarkRedeemed = async () => {
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || isBatchToolbarBusyRef.current) return;
+    const targetIds = [...selectedIds];
+    isBatchToolbarBusyRef.current = true;
+    setActiveBatchToolbarAction('redeemed');
     try {
-      await updateBatch(selectedIds, { used: true });
-      addToast(`Marked ${selectedIds.length} invitation code(s) as redeemed.`, 'success');
+      await updateBatch(targetIds, { used: true });
+      addToast(`Marked ${targetIds.length} invitation code(s) as redeemed.`, 'success');
       setSelectedIds([]);
     } catch (e: any) {
       addToast(e.message || 'Failed to update invitation codes.', 'error');
+    } finally {
+      isBatchToolbarBusyRef.current = false;
+      setActiveBatchToolbarAction(null);
     }
   };
 
   const handleBatchMarkUnused = async () => {
-    if (selectedIds.length === 0) return;
+    if (selectedIds.length === 0 || isBatchToolbarBusyRef.current) return;
+    const targetIds = [...selectedIds];
+    isBatchToolbarBusyRef.current = true;
+    setActiveBatchToolbarAction('unused');
     try {
-      await updateBatch(selectedIds, { used: false });
-      addToast(`Marked ${selectedIds.length} invitation code(s) as unused.`, 'success');
+      await updateBatch(targetIds, { used: false });
+      addToast(`Marked ${targetIds.length} invitation code(s) as unused.`, 'success');
       setSelectedIds([]);
     } catch (e: any) {
       addToast(e.message || 'Failed to update invitation codes.', 'error');
+    } finally {
+      isBatchToolbarBusyRef.current = false;
+      setActiveBatchToolbarAction(null);
     }
   };
 
   const handleBatchAttendance = async (status: 'attending' | 'declined' | 'clear') => {
-    if (selectedIds.length === 0) return;
-    const count = selectedIds.length;
+    if (selectedIds.length === 0 || isBatchToolbarBusyRef.current) return;
+    const targetIds = [...selectedIds];
+    const count = targetIds.length;
+    isBatchToolbarBusyRef.current = true;
+    setActiveBatchToolbarAction(status);
     try {
       if (typeof batchUpdateAttendance === 'function') {
-        await batchUpdateAttendance(selectedIds, status);
+        await batchUpdateAttendance(targetIds, status);
       } else {
         const res = await fetch(withBasePath('/api/admin/invitation-codes/rsvps'), {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            invitationCodeIds: selectedIds,
+            invitationCodeIds: targetIds,
             status,
           }),
         });
@@ -1429,6 +1497,19 @@ export default function InvitationCodesDashboardPage() {
         e instanceof Error && e.message ? e.message : 'Failed to update RSVP attendance.',
         'error'
       );
+    } finally {
+      isBatchToolbarBusyRef.current = false;
+      setActiveBatchToolbarAction(null);
+    }
+  };
+
+  const handleConfirmBatchRsvpAction = async () => {
+    if (!pendingBatchRsvpAction || isBatchToolbarBusyRef.current) return;
+    const action = pendingBatchRsvpAction;
+    try {
+      await handleBatchAttendance(action);
+    } finally {
+      setPendingBatchRsvpAction(null);
     }
   };
 
@@ -2991,19 +3072,51 @@ export default function InvitationCodesDashboardPage() {
               >
                 Sub-Event Access
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => void handleBatchAttendance('attending')}>
+              <Button
+                size="sm"
+                variant="secondary"
+                busy={activeBatchToolbarAction === 'attending'}
+                disabled={isBatchToolbarBusy}
+                onClick={() => void handleBatchAttendance('attending')}
+              >
                 Mark Attending
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => void handleBatchAttendance('declined')}>
+              <Button
+                ref={markDeclinedTriggerRef}
+                size="sm"
+                variant="secondary"
+                busy={activeBatchToolbarAction === 'declined'}
+                disabled={isBatchToolbarBusy}
+                onClick={() => setPendingBatchRsvpAction('declined')}
+              >
                 Mark Declined
               </Button>
-              <Button size="sm" variant="secondary" onClick={() => void handleBatchAttendance('clear')}>
+              <Button
+                ref={clearRsvpsTriggerRef}
+                size="sm"
+                variant="danger"
+                busy={activeBatchToolbarAction === 'clear'}
+                disabled={isBatchToolbarBusy}
+                onClick={() => setPendingBatchRsvpAction('clear')}
+              >
                 Clear RSVPs
               </Button>
-              <Button size="sm" variant="secondary" onClick={handleBatchMarkRedeemed}>
+              <Button
+                size="sm"
+                variant="secondary"
+                busy={activeBatchToolbarAction === 'redeemed'}
+                disabled={isBatchToolbarBusy}
+                onClick={() => void handleBatchMarkRedeemed()}
+              >
                 Mark as Redeemed
               </Button>
-              <Button size="sm" variant="secondary" onClick={handleBatchMarkUnused}>
+              <Button
+                size="sm"
+                variant="secondary"
+                busy={activeBatchToolbarAction === 'unused'}
+                disabled={isBatchToolbarBusy}
+                onClick={() => void handleBatchMarkUnused()}
+              >
                 Mark as Unused
               </Button>
               <Button
@@ -3229,6 +3342,101 @@ export default function InvitationCodesDashboardPage() {
           onConfirm={confirmRevoke}
           returnFocusRef={bulkSubEventTriggerRef}
         />
+
+        <Dialog
+          isOpen={Boolean(pendingBatchRsvpAction)}
+          onClose={() => {
+            if (!isBatchToolbarBusy) {
+              setPendingBatchRsvpAction(null);
+            }
+          }}
+          role="alertdialog"
+          title={
+            pendingBatchRsvpAction === 'clear'
+              ? 'Confirm Clear RSVPs'
+              : 'Confirm Mark Declined'
+          }
+          aria-describedby={pendingBatchRsvpAction ? batchRsvpDescId : undefined}
+          triggerRef={
+            pendingBatchRsvpAction === 'clear' ? clearRsvpsTriggerRef : markDeclinedTriggerRef
+          }
+          showCloseButton={!isBatchToolbarBusy}
+          className="max-w-[480px] w-full"
+        >
+          <div className="space-y-4">
+            <div id={batchRsvpDescId} className="space-y-3">
+              <p className="text-sm leading-relaxed text-gray-700 dark:text-zinc-300">
+                {pendingBatchRsvpAction === 'clear'
+                  ? `Clear all RSVP responses for ${selectedIds.length} selected ${selectedIds.length === 1 ? 'guest' : 'guests'}? This action cannot be undone.`
+                  : `Mark ${selectedIds.length} selected ${selectedIds.length === 1 ? 'guest' : 'guests'} as declined?`}
+              </p>
+
+              <div className="rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 p-3.5 text-amber-950 dark:text-amber-100 flex items-start gap-3">
+                <Icon
+                  name="AlertTriangle"
+                  size={18}
+                  className="shrink-0 mt-0.5 text-amber-700 dark:text-amber-300"
+                  aria-hidden="true"
+                />
+                <p className="text-xs sm:text-sm leading-relaxed">
+                  {pendingBatchRsvpAction === 'clear'
+                    ? 'This permanently deletes meal selections, dietary notes, plus-one details, and custom answers for the selected guests.'
+                    : 'Marking guests as declined wipes their plus-one count, plus-one names, meal selections, and custom answers.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-gray-600 dark:text-zinc-300 uppercase tracking-wider">
+                Selected Guests
+              </p>
+              <div className="rounded-lg border border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/50 max-h-44 overflow-y-auto">
+                <ul className="divide-y divide-gray-200 dark:divide-zinc-700 text-sm text-gray-900 dark:text-zinc-100">
+                  {selectedGuests.map((guest) => (
+                    <li
+                      key={guest.id}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                    >
+                      <span className="font-medium truncate">{guest.guestName}</span>
+                      <code className="text-xs font-mono text-gray-600 dark:text-zinc-300 shrink-0">
+                        {guest.code}
+                      </code>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-200 dark:border-zinc-800">
+              <Button
+                ref={batchRsvpCancelButtonRef}
+                type="button"
+                variant="outline"
+                disabled={isBatchToolbarBusy}
+                onClick={() => setPendingBatchRsvpAction(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                busy={isBatchToolbarBusy}
+                disabled={isBatchToolbarBusy}
+                onClick={() => {
+                  void handleConfirmBatchRsvpAction();
+                }}
+              >
+                {pendingBatchRsvpAction === 'clear'
+                  ? isBatchToolbarBusy
+                    ? 'Clearing...'
+                    : `Clear ${selectedIds.length} ${selectedIds.length === 1 ? 'RSVP' : 'RSVPs'}`
+                  : isBatchToolbarBusy
+                    ? 'Updating...'
+                    : `Mark ${selectedIds.length} Declined`}
+              </Button>
+            </div>
+          </div>
+        </Dialog>
 
         <Dialog
           isOpen={isBatchDeleteModalOpen}

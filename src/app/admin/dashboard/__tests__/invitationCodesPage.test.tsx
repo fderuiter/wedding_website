@@ -3936,5 +3936,346 @@ describe('InvitationCodesDashboardPage', () => {
       });
     });
   });
+
+  describe('Bulk RSVP Confirmations, Busy Locks, and Set Access Replacement', () => {
+    it('routes Clear RSVPs through an accessible alertdialog, focuses Cancel, restores focus on dismiss, and executes with busy locks on confirm', async () => {
+      let resolveClear!: () => void;
+      const batchUpdateAttendanceMock = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClear = resolve;
+          })
+      );
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: mockCodes,
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        batchUpdateTags: mockBatchUpdateTags,
+        mergeDuplicates: mockMergeDuplicates,
+        batchUpdateAttendance: batchUpdateAttendanceMock,
+        fetchAll: mockFetchAll,
+      });
+
+      const { container } = renderComponent();
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Bob Jones' }));
+
+      const clearBtn = screen.getByRole('button', { name: 'Clear RSVPs' });
+      expect(clearBtn.className).toContain('--btn-danger-bg');
+      clearBtn.focus();
+      fireEvent.click(clearBtn);
+
+      expect(batchUpdateAttendanceMock).not.toHaveBeenCalled();
+
+      const alertDialog = await screen.findByRole('alertdialog', { name: 'Confirm Clear RSVPs' });
+      expect(alertDialog).toHaveAttribute('aria-modal', 'true');
+      const describedById = alertDialog.getAttribute('aria-describedby');
+      expect(describedById).toBeTruthy();
+      expect(document.getElementById(describedById!)).toHaveTextContent(
+        /Clear all RSVP responses for 2 selected guests/i
+      );
+      expect(document.getElementById(describedById!)).toHaveTextContent(
+        /permanently deletes meal selections, dietary notes, plus-one details, and custom answers/i
+      );
+      expect(alertDialog).toHaveTextContent('Alice Smith');
+      expect(alertDialog).toHaveTextContent('ALICE123');
+      expect(alertDialog).toHaveTextContent('Bob Jones');
+      expect(alertDialog).toHaveTextContent('BOB456');
+
+      const cancelBtn = within(alertDialog).getByRole('button', { name: 'Cancel' });
+      expect(cancelBtn).toHaveFocus();
+
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Dismiss via Escape -> no mutation, focus restored to Clear RSVPs trigger
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(clearBtn).toHaveFocus();
+      expect(batchUpdateAttendanceMock).not.toHaveBeenCalled();
+
+      // Reopen and confirm -> locks buttons while in-flight, executes mutation
+      fireEvent.click(clearBtn);
+      const reopenedDialog = await screen.findByRole('alertdialog', { name: 'Confirm Clear RSVPs' });
+      const confirmBtn = within(reopenedDialog).getByRole('button', { name: 'Clear 2 RSVPs' });
+      fireEvent.click(confirmBtn);
+
+      await waitFor(() => {
+        expect(within(reopenedDialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+        const busyConfirm = within(reopenedDialog).getByRole('button', { name: 'Clearing...' });
+        expect(busyConfirm).toBeDisabled();
+        expect(busyConfirm).toHaveAttribute('aria-busy', 'true');
+      });
+
+      expect(batchUpdateAttendanceMock).toHaveBeenCalledTimes(1);
+      expect(batchUpdateAttendanceMock).toHaveBeenCalledWith(['code-1', 'code-2'], 'clear');
+
+      resolveClear();
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+    });
+
+    it('routes Mark Declined through an accessible alertdialog, passes axe, and executes on confirm', async () => {
+      const batchUpdateAttendanceMock = jest.fn().mockResolvedValue(undefined);
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: mockCodes,
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        batchUpdateTags: mockBatchUpdateTags,
+        mergeDuplicates: mockMergeDuplicates,
+        batchUpdateAttendance: batchUpdateAttendanceMock,
+        fetchAll: mockFetchAll,
+      });
+
+      const { container } = renderComponent();
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
+
+      const declineBtn = screen.getByRole('button', { name: 'Mark Declined' });
+      declineBtn.focus();
+      fireEvent.click(declineBtn);
+
+      expect(batchUpdateAttendanceMock).not.toHaveBeenCalled();
+
+      const alertDialog = await screen.findByRole('alertdialog', { name: 'Confirm Mark Declined' });
+      const cancelBtn = within(alertDialog).getByRole('button', { name: 'Cancel' });
+      expect(cancelBtn).toHaveFocus();
+      expect(alertDialog).toHaveTextContent(
+        /wipes their plus-one count, plus-one names, meal selections, and custom answers/i
+      );
+      expect(alertDialog).toHaveTextContent('Alice Smith');
+
+      expect(await axe(container)).toHaveNoViolations();
+
+      fireEvent.click(within(alertDialog).getByRole('button', { name: 'Mark 1 Declined' }));
+
+      await waitFor(() => {
+        expect(batchUpdateAttendanceMock).toHaveBeenCalledWith(['code-1'], 'declined');
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+    });
+
+    it('locks batch toolbar attendance and redemption buttons while an action is in flight', async () => {
+      let resolveAttending!: () => void;
+      const batchUpdateAttendanceMock = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveAttending = resolve;
+          })
+      );
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: mockCodes,
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        batchUpdateTags: mockBatchUpdateTags,
+        mergeDuplicates: mockMergeDuplicates,
+        batchUpdateAttendance: batchUpdateAttendanceMock,
+        fetchAll: mockFetchAll,
+      });
+
+      renderComponent();
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
+
+      const attendingBtn = screen.getByRole('button', { name: 'Mark Attending' });
+      const declinedBtn = screen.getByRole('button', { name: 'Mark Declined' });
+      const clearBtn = screen.getByRole('button', { name: 'Clear RSVPs' });
+      const redeemedBtn = screen.getByRole('button', { name: 'Mark as Redeemed' });
+      const unusedBtn = screen.getByRole('button', { name: 'Mark as Unused' });
+
+      fireEvent.click(attendingBtn);
+
+      await waitFor(() => {
+        expect(attendingBtn).toHaveAttribute('aria-busy', 'true');
+        expect(attendingBtn).toBeDisabled();
+        expect(declinedBtn).toBeDisabled();
+        expect(clearBtn).toBeDisabled();
+        expect(redeemedBtn).toBeDisabled();
+        expect(unusedBtn).toBeDisabled();
+      });
+
+      // Clicking other toolbar buttons while busy is ignored
+      fireEvent.click(attendingBtn);
+      fireEvent.click(redeemedBtn);
+      fireEvent.click(unusedBtn);
+      expect(batchUpdateAttendanceMock).toHaveBeenCalledTimes(1);
+      expect(mockUpdateBatch).not.toHaveBeenCalled();
+
+      resolveAttending();
+      await waitFor(() => {
+        expect(screen.queryByRole('button', { name: 'Mark Attending' })).not.toBeInTheDocument();
+      });
+    });
+
+    it('gates Set Access (Replace) behind dry-run BulkRevokeConfirmDialog when private sub-events are unchecked, and executes directly when all private sub-events are checked', async () => {
+      let previewShouldFail = false;
+
+      global.fetch = jest.fn().mockImplementation((url: string, options?: RequestInit) => {
+        if (url === '/api/admin/sub-events/access') {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  subEvents: [
+                    { id: 'se-1', title: 'Rehearsal Dinner', isPrivate: true, allowedInvitationCodeIds: ['code-1'] },
+                    { id: 'se-2', title: 'Welcome Brunch', isPrivate: true, allowedInvitationCodeIds: ['code-1'] },
+                  ],
+                  invitationCodes: [],
+                },
+              }),
+          });
+        }
+        if (url === '/api/admin/sub-events/access/batch' && options?.method === 'POST') {
+          const parsed = JSON.parse(String(options.body));
+          if (parsed.dryRun) {
+            if (previewShouldFail) {
+              return Promise.resolve({
+                ok: false,
+                status: 500,
+                json: () => Promise.resolve({ error: 'Preview failed' }),
+              });
+            }
+            return Promise.resolve({
+              ok: true,
+              json: () => Promise.resolve({ success: true, data: { submittedRsvpCount: 1 } }),
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ success: true, data: { count: 1 } }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ success: true, data: {} }),
+        });
+      });
+
+      const { container } = renderComponent();
+
+      await screen.findByRole('checkbox', { name: 'Toggle access for Rehearsal Dinner on Alice Smith' });
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' }));
+      const triggerBtn = screen.getByRole('button', { name: 'Sub-Event Access' });
+      fireEvent.click(triggerBtn);
+
+      const modal = screen.getByRole('dialog', { name: 'Batch Sub-Event Access (1 Guests Selected)' });
+      fireEvent.change(within(modal).getByLabelText('Batch sub-event action'), {
+        target: { value: 'set' },
+      });
+      fireEvent.click(within(modal).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
+      fireEvent.click(within(modal).getByRole('button', { name: 'Apply Batch Access' }));
+
+      const alertDialog = await screen.findByRole('alertdialog', {
+        name: 'Confirm Replace Sub-Event Access',
+      });
+      expect(alertDialog).toHaveTextContent(/Rehearsal Dinner/i);
+      expect(alertDialog).toHaveTextContent(/Welcome Brunch/i);
+      expect(alertDialog).toHaveTextContent(/1 guest has submitted RSVPs for this event/i);
+      expect(within(alertDialog).getByRole('button', { name: 'Confirm Replace' })).toBeInTheDocument();
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Verify dryRun POST sent action: 'set'
+      const dryRunCalls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          url === '/api/admin/sub-events/access/batch' &&
+          opts?.method === 'POST' &&
+          JSON.parse(opts.body).dryRun === true
+      );
+      expect(dryRunCalls).toHaveLength(1);
+      expect(JSON.parse(dryRunCalls[0][1].body)).toMatchObject({
+        action: 'set',
+        subEventIds: ['se-1'],
+        dryRun: true,
+      });
+
+      // Confirm replace -> executes set mutation
+      fireEvent.click(within(alertDialog).getByRole('button', { name: 'Confirm Replace' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+
+      const execCalls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          url === '/api/admin/sub-events/access/batch' &&
+          opts?.method === 'POST' &&
+          !JSON.parse(opts.body).dryRun
+      );
+      expect(execCalls).toHaveLength(1);
+      expect(JSON.parse(execCalls[0][1].body)).toMatchObject({
+        action: 'set',
+        subEventIds: ['se-1'],
+      });
+
+      // Dry-run failure still opens BulkRevokeConfirmDialog with fallback warning
+      previewShouldFail = true;
+      fireEvent.click(triggerBtn);
+      const secondModal = screen.getByRole('dialog', { name: 'Batch Sub-Event Access (1 Guests Selected)' });
+      fireEvent.change(within(secondModal).getByLabelText('Batch sub-event action'), {
+        target: { value: 'set' },
+      });
+      fireEvent.click(within(secondModal).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
+      fireEvent.click(within(secondModal).getByRole('button', { name: 'Apply Batch Access' }));
+
+      const fallbackDialog = await screen.findByRole('alertdialog', {
+        name: 'Confirm Replace Sub-Event Access',
+      });
+      expect(fallbackDialog).toHaveTextContent(
+        /Submitted RSVP count across selected guests is currently unavailable/i
+      );
+      fireEvent.click(within(fallbackDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+
+      // When ALL private sub-events are checked (0 revoked), Set Access executes directly without alertdialog
+      previewShouldFail = false;
+      fireEvent.click(triggerBtn);
+      const thirdModal = screen.getByRole('dialog', { name: 'Batch Sub-Event Access (1 Guests Selected)' });
+      fireEvent.change(within(thirdModal).getByLabelText('Batch sub-event action'), {
+        target: { value: 'set' },
+      });
+      fireEvent.click(within(thirdModal).getByRole('checkbox', { name: /Rehearsal Dinner/i }));
+      fireEvent.click(within(thirdModal).getByRole('checkbox', { name: /Welcome Brunch/i }));
+      fireEvent.click(within(thirdModal).getByRole('button', { name: 'Apply Batch Access' }));
+
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog', { name: /Batch Sub-Event Access/i })).not.toBeInTheDocument();
+      });
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+      const allExecCalls = (global.fetch as jest.Mock).mock.calls.filter(
+        ([url, opts]) =>
+          url === '/api/admin/sub-events/access/batch' &&
+          opts?.method === 'POST' &&
+          !JSON.parse(opts.body).dryRun
+      );
+      expect(allExecCalls).toHaveLength(2);
+      expect(JSON.parse(allExecCalls[1][1].body)).toMatchObject({
+        action: 'set',
+        subEventIds: ['se-1', 'se-2'],
+      });
+    });
+  });
 });
 

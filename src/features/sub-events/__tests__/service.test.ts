@@ -1226,7 +1226,7 @@ describe('SubEventService', () => {
       expect(mockPrisma.subEventAccess.deleteMany).toHaveBeenCalledWith({
         where: {
           invitationCodeId: { in: ['inv-10'] },
-          subEventId: { in: ['se-brunch'] },
+          subEventId: { notIn: ['se-brunch'] },
         },
       });
       expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledWith({
@@ -1295,6 +1295,45 @@ describe('SubEventService', () => {
         submittedRsvpCount: 2,
         subEventIds: ['se-rehearsal', 'se-brunch'],
         action: 'revoke',
+      });
+    });
+
+    it('counts distinct target guests with submitted RSVPs on unchecked private sub-events when dryRun is true for action set', async () => {
+      mockPrisma.invitationCode.findMany.mockResolvedValue([
+        { id: 'inv-1' },
+        { id: 'inv-2' },
+      ]);
+      mockPrisma.subEventRsvp.findMany.mockResolvedValue([
+        { invitationCodeId: 'inv-2' },
+      ]);
+
+      const result = await service.batchUpdateSubEventAccess({
+        invitationCodeIds: ['inv-1', 'inv-2'],
+        subEventIds: ['se-brunch'],
+        action: 'set',
+        dryRun: true,
+      });
+
+      expect(mockPrisma.subEventRsvp.findMany).toHaveBeenCalledWith({
+        where: {
+          invitationCodeId: { in: ['inv-1', 'inv-2'] },
+          subEventId: { notIn: ['se-brunch'] },
+          subEvent: { isPrivate: true },
+          status: { in: ['attending', 'declined'] },
+        },
+        select: { invitationCodeId: true },
+        distinct: ['invitationCodeId'],
+      });
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: true,
+        dryRun: true,
+        count: 0,
+        updatedCount: 0,
+        targetCodeCount: 2,
+        submittedRsvpCount: 1,
+        subEventIds: ['se-brunch'],
+        action: 'set',
       });
     });
 
