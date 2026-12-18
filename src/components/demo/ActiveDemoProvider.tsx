@@ -5,6 +5,7 @@ import React, {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useSyncExternalStore,
 } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -25,6 +26,7 @@ import {
   findStaticDemoGuestByCode,
   installStaticDemoFetchRouter,
 } from '@/lib/staticDemo/runtime';
+import { isStaticDemoAdminDashboardRoute } from '@/lib/staticDemo/url';
 import { projectActiveDataset } from '@/lib/staticDemo/dtoMappers';
 import { buildArchetypeSeedSnapshot, DEMO_SHIPPING_ADDRESS } from '@/lib/staticDemo/seeds';
 import type {
@@ -37,25 +39,31 @@ import type { DemoContextValue } from './DemoContext';
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
-let serverSnapshotCache: { key: string; snapshot: StaticDemoSnapshot } | null = null;
-function getServerDemoSnapshot(serverWeddingDate?: Date | string): StaticDemoSnapshot {
-  const key =
+const serverSnapshotCache = new Map<string, StaticDemoSnapshot>();
+function getServerDemoSnapshot(
+  serverWeddingDate?: Date | string,
+  isAdminDashboard = false,
+): StaticDemoSnapshot {
+  const dateKey =
     serverWeddingDate instanceof Date
       ? serverWeddingDate.toISOString()
       : typeof serverWeddingDate === 'string'
         ? serverWeddingDate.trim()
         : '';
-  if (!serverSnapshotCache || serverSnapshotCache.key !== key) {
-    const seed = buildArchetypeSeedSnapshot(
-      'classic',
-      key ? { anchorWeddingDate: key } : undefined,
-    );
-    seed.persona = 'guest';
-    seed.isAdminAuthenticated = false;
-    seed.isToolbarCollapsed = false;
-    serverSnapshotCache = { key, snapshot: seed };
+  const cacheKey = `${dateKey}|${isAdminDashboard ? 'admin' : 'guest'}`;
+  const cached = serverSnapshotCache.get(cacheKey);
+  if (cached) {
+    return cached;
   }
-  return serverSnapshotCache.snapshot;
+  const seed = buildArchetypeSeedSnapshot(
+    'classic',
+    dateKey ? { anchorWeddingDate: dateKey } : undefined,
+  );
+  seed.persona = isAdminDashboard ? 'admin' : 'guest';
+  seed.isAdminAuthenticated = isAdminDashboard;
+  seed.isToolbarCollapsed = false;
+  serverSnapshotCache.set(cacheKey, seed);
+  return seed;
 }
 
 function getActiveStore(): StaticDemoStore | null {
@@ -138,9 +146,30 @@ export default function ActiveDemoProvider({
     };
   }, []);
 
+  const isAdminDashboardRoute = isStaticDemoAdminDashboardRoute(pathname ?? '');
+  const wasOnAdminDashboardRef = useRef(false);
+
+  // Align active store persona to admin when entering /admin/dashboard routes.
+  // Tracked via route-entry ref so explicit switches to Invited Guest or logout
+  // on /admin/dashboard navigate away without triggering an admin promotion loop.
+  useIsomorphicLayoutEffect(() => {
+    if (isAdminDashboardRoute && !wasOnAdminDashboardRef.current) {
+      const store = getActiveStore();
+      const current = store?.getSnapshot();
+      if (
+        store &&
+        current &&
+        (current.persona !== 'admin' || !current.isAdminAuthenticated)
+      ) {
+        store.setPersona('admin');
+      }
+    }
+    wasOnAdminDashboardRef.current = isAdminDashboardRoute;
+  }, [isAdminDashboardRoute]);
+
   const getHydrationServerSnapshot = useCallback(
-    () => getServerDemoSnapshot(serverWeddingDate),
-    [serverWeddingDate],
+    () => getServerDemoSnapshot(serverWeddingDate, isAdminDashboardRoute),
+    [serverWeddingDate, isAdminDashboardRoute],
   );
 
   const snapshot = useSyncExternalStore(
@@ -226,6 +255,12 @@ export default function ActiveDemoProvider({
     snapshot.resetCounter,
   ]);
 
+  // Refresh admin-registry queries whenever demo admin authentication changes
+  // so hidden stores and contributor details reload without stale guest data.
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: ['admin-registry'] });
+  }, [queryClient, snapshot.isAdminAuthenticated]);
+
   const handleSetPersona = useCallback(
     (
       nextPersona: DemoPersona,
@@ -295,7 +330,10 @@ export default function ActiveDemoProvider({
 
   const handleResetDemo = useCallback(() => {
     const store = getActiveStore();
-    const freshSnapshot = store?.reset('classic');
+    let freshSnapshot = store?.reset('classic');
+    if (store && freshSnapshot && freshSnapshot.persona !== 'guest') {
+      freshSnapshot = store.setPersona('guest');
+    }
     const freshDataset = freshSnapshot
       ? projectActiveDataset(freshSnapshot)
       : projectActiveDataset(getServerDemoSnapshot());
