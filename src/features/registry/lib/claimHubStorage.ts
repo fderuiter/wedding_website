@@ -189,7 +189,8 @@ export function recordStoredSessionClaimHold(hold: {
   if (!storage) return;
   const confirmToken = hold.confirmToken?.trim();
   const cancelToken = hold.cancelToken?.trim();
-  if (!confirmToken || !cancelToken) return;
+  const itemId = hold.itemId?.trim();
+  if (!confirmToken || !cancelToken || !itemId) return;
 
   try {
     const nowMs = Date.now();
@@ -205,7 +206,7 @@ export function recordStoredSessionClaimHold(hold: {
       {
         confirmToken,
         cancelToken,
-        itemId: hold.itemId,
+        itemId,
         ...(hold.itemName ? { itemName: hold.itemName } : {}),
         ...(typeof hold.amount === 'number' ? { amount: hold.amount } : {}),
         ...(typeof hold.unitCount === 'number' && Number.isInteger(hold.unitCount) && hold.unitCount > 0

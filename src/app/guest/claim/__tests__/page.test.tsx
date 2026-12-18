@@ -485,4 +485,84 @@ describe('GuestClaimPage (/guest/claim)', () => {
       trackingNumber: '1Z999AA10123456784',
     });
   });
+
+  it('keeps ?token= in the URL on preview failure until Try Again succeeds', async () => {
+    mockSearchToken = 'signed-retry-token-999';
+    window.history.replaceState({}, '', '/guest/claim?token=signed-retry-token-999&ref=email');
+    let previewAttempts = 0;
+
+    mockFetch.mockImplementation((url: string, options?: RequestInit) => {
+      if (url === '/api/registry/session') {
+        return passcodeSessionResponse();
+      }
+      if (url === '/api/registry/claim' && options?.method === 'POST') {
+        previewAttempts += 1;
+        if (previewAttempts === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 503,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => ({
+              success: false,
+              error: 'Unable to load your gift reservation right now.',
+            }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          json: async () => ({
+            success: true,
+            data: {
+              holds: [
+                {
+                  contributorId: 'hold-retry-1',
+                  status: 'RESERVED',
+                  amount: 150,
+                  createdAt: '2026-11-20T12:00:00.000Z',
+                  itemId: 'item-retry-1',
+                  itemName: 'Cast Iron Skillet',
+                  itemDescription: '12-inch seasoned skillet',
+                  itemImageUrl: null,
+                  itemCategory: 'Kitchen',
+                  itemType: 'PHYSICAL',
+                  isGroupGift: false,
+                  vendorUrl: 'https://retailer.example.com/skillet',
+                  paymentHandle: null,
+                  paymentHandleType: null,
+                  retailerOrderNumber: null,
+                  carrier: null,
+                  trackingNumber: null,
+                  confirmToken: 'signed-retry-token-999',
+                  cancelToken: 'signed-retry-cancel-999',
+                },
+              ],
+              maxPendingReservations: 5,
+              coupleNames: 'Elena & Julian',
+              shippingAddress: null,
+              selectedContributorId: 'hold-retry-1',
+              selectedAction: 'confirm',
+            },
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+
+    render(<GuestClaimPage />);
+
+    expect(await screen.findByTestId('guest-claim-error')).toHaveTextContent(
+      'Unable to load your gift reservation right now.'
+    );
+    expect(window.location.search).toBe('?token=signed-retry-token-999&ref=email');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
+
+    expect(await screen.findByText('Cast Iron Skillet')).toBeInTheDocument();
+    expect(window.location.search).toBe('?ref=email');
+    expect(window.localStorage.getItem(CLAIM_HUB_STORAGE_KEY)).toContain(
+      'signed-retry-token-999'
+    );
+  });
 });

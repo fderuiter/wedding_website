@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Container } from '@/components/ui/Layout';
 import { ClaimFulfillmentHub, GuestSessionProvider } from '@/features/registry/guestClaimClient';
@@ -12,21 +12,6 @@ function GuestClaimContent() {
   if (urlToken && urlToken !== capturedToken) {
     setCapturedToken(urlToken);
   }
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const currentUrl = new URL(window.location.href);
-      if (currentUrl.searchParams.has('token')) {
-        currentUrl.searchParams.delete('token');
-        const nextSearch = currentUrl.searchParams.toString();
-        const nextUrl = `${currentUrl.pathname}${nextSearch ? `?${nextSearch}` : ''}${currentUrl.hash}`;
-        window.history.replaceState(window.history.state, '', nextUrl);
-      }
-    } catch {
-      // Ignore malformed URLs in non-browser environments
-    }
-  }, [urlToken]);
 
   return (
     <GuestSessionProvider>
