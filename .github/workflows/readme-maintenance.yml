@@ -60,9 +60,7 @@ jobs:
 
       - name: Lint Markdown documentation
         timeout-minutes: 3
-        env:
-          NPM_CONFIG_IGNORE_SCRIPTS: 'true'
-        run: npx --yes markdownlint-cli2@0.18.1 README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md
+        run: npm run lint:markdown
 
       - name: Enforce zero em-dash and anti-slop prose rules
         timeout-minutes: 2
@@ -143,6 +141,10 @@ jobs:
         uses: ./.github/actions/setup-node-deps
         with:
           skip-next-typegen: 'true'
+
+      - name: Generate Prisma Client
+        timeout-minutes: 3
+        run: npm run prisma:generate
 
       - name: Setup Playwright Chromium
         timeout-minutes: 8

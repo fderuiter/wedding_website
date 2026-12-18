@@ -511,7 +511,9 @@ describe('verify-setup-guides contract check', () => {
     const pretestPath = path.join(tempDir, 'scripts/pretest.mjs');
     fs.writeFileSync(
       pretestPath,
-      fs.readFileSync(pretestPath, 'utf8').replace("['ci']", "['ci', '--legacy-peer-deps']")
+      fs
+        .readFileSync(pretestPath, 'utf8')
+        .replace("['ci', '--ignore-scripts']", "['ci', '--ignore-scripts', '--legacy-peer-deps']")
     );
 
     const readmePath = path.join(tempDir, 'README.md');

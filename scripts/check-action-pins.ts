@@ -48,6 +48,7 @@ const REMEDIATION_STEPS = [
   'Reusable workflow callers must pass minimal explicit secret maps instead of "secrets: inherit", and workflow_call.secrets must omit unused secret declarations.',
   'Every "docker login" command and "docker/login-action" step must isolate credentials to a temporary DOCKER_CONFIG directory (mktemp -d) and delete it before later steps run.',
   'publish-artifact.yml (including local composite actions it invokes) must isolate BuildKit GHA cache scopes under "release-*" and validate cache tar archives before extraction; webhook curl calls must never follow redirects (--location / -L).',
+  'All workflow and composite action "npm ci" / "npm install" commands must pass "--ignore-scripts", callers of "./.github/actions/setup-node-deps" must never set "ignore-scripts: \'false\'", and workflows must never invoke "npx --yes" or "npx -y".',
 ];
 
 function escapeRegExp(raw: string): string {

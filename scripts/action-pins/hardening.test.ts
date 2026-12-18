@@ -368,7 +368,7 @@ describe('action-pins modular hardening', () => {
         '    runs-on: ubuntu-latest',
         '    timeout-minutes: 10',
         '    steps:',
-        '      - run: npm ci',
+        '      - run: npm ci --ignore-scripts',
         '      - env:',
         '          VERIFY_DOCS_OUTCOME: ${{ steps.prev.outcome }}',
         '        run: |',
@@ -381,11 +381,11 @@ describe('action-pins modular hardening', () => {
         "    if: github.event_name != 'pull_request_target'",
         '    steps:',
         "      - if: '(!cancelled()) && (github.event_name == ''push'')'",
-        '        run: npm ci',
+        '        run: npm ci --ignore-scripts',
         "      - if: always() && github.event_name != 'workflow_run'",
         `        uses: crazy-max/ghaction-github-runtime@${runtimeSha} # v4.0.0`,
         '      - if: false',
-        '        run: npm install',
+        '        run: npm install --ignore-scripts',
         '',
       ].join('\n')
     );

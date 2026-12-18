@@ -1827,7 +1827,7 @@ describe('check-action-pins', () => {
         '  steps:',
         '    - name: Install dependencies',
         '      shell: bash',
-        '      run: npm ci',
+        '      run: npm ci --ignore-scripts',
         '',
       ].join('\n')
     );
@@ -2091,7 +2091,7 @@ describe('check-action-pins', () => {
         '  steps:',
         '    - uses: ./.github/actions/action-a',
         '    - shell: bash',
-        '      run: npm ci',
+        '      run: npm ci --ignore-scripts',
         '',
       ].join('\n')
     );
@@ -2106,7 +2106,7 @@ describe('check-action-pins', () => {
         '    - name: Guarded npm ci',
         "      if: github.event_name != 'pull_request'",
         '      shell: bash',
-        '      run: npm ci',
+        '      run: npm ci --ignore-scripts',
         '',
       ].join('\n')
     );
@@ -2121,7 +2121,7 @@ describe('check-action-pins', () => {
         '    - name: Tautological guard bypass',
         "      if: github.event_name != 'pull_request' || always()",
         '      shell: bash',
-        '      run: npm ci',
+        '      run: npm ci --ignore-scripts',
         '',
       ].join('\n')
     );
@@ -2265,7 +2265,7 @@ describe('check-action-pins', () => {
         '  using: composite',
         '  steps:',
         '    - shell: bash',
-        '      run: npm ci',
+        '      run: npm ci --ignore-scripts',
         '',
       ].join('\n')
     );
@@ -2329,5 +2329,153 @@ describe('check-action-pins', () => {
       '.github/actions/outer-action/action.yml -> .github/actions/target-action/action.yml'
     );
     expect(scopedActionResult.stderr).not.toContain('unrelated-broken.yml');
+  });
+
+  it('rejects bare npm ci/install without --ignore-scripts, setup-node-deps ignore-scripts: false, and npx --yes / -y in workflows and composite actions', () => {
+    const setupNodeDir = path.join(tempDir, '.github', 'actions', 'setup-node-deps');
+    const badActionDir = path.join(tempDir, '.github', 'actions', 'unsafe-install');
+    fs.mkdirSync(setupNodeDir, { recursive: true });
+    fs.mkdirSync(badActionDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(setupNodeDir, 'action.yml'),
+      [
+        'name: Setup Node Deps',
+        'inputs:',
+        '  ignore-scripts:',
+        '    required: false',
+        "    default: 'true'",
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - shell: bash',
+        '      run: npm ci --ignore-scripts',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(badActionDir, 'action.yml'),
+      [
+        'name: Unsafe Composite Install',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        '    - shell: bash',
+        '      run: npm ci',
+        '    - shell: bash',
+        '      run: npx -y some-pkg@1.0.0',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'unsafe-supply-chain.yml'),
+      [
+        'name: Unsafe Supply Chain',
+        'on:',
+        '  push:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  bad-installs:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - name: Bare npm ci',
+        '        run: npm ci',
+        '      - name: Bare npm install',
+        '        run: npm install --no-audit',
+        '      - name: Setup node deps with ignore-scripts false',
+        '        uses: ./.github/actions/setup-node-deps',
+        '        with:',
+        "          ignore-scripts: 'false'",
+        '      - name: Setup node deps with boolean false',
+        '        uses: ./.github/actions/setup-node-deps',
+        '        with:',
+        '          ignore-scripts: false',
+        '      - name: Unlocked npx --yes',
+        '        run: npx --yes markdownlint-cli2@0.18.1 README.md',
+        '      - name: Unlocked npx -y',
+        '        run: npx -y cowsay hi',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: '.github/workflows/unsafe-supply-chain.yml',
+          actionRef: 'jobs.bad-installs.steps[0].npm-ignore-scripts',
+          reason: expect.stringContaining('without "--ignore-scripts"'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/unsafe-supply-chain.yml',
+          actionRef: 'jobs.bad-installs.steps[1].npm-ignore-scripts',
+          reason: expect.stringContaining('without "--ignore-scripts"'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/unsafe-supply-chain.yml',
+          actionRef: 'jobs.bad-installs.steps[2].with.ignore-scripts',
+          reason: expect.stringContaining('ignore-scripts: false'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/unsafe-supply-chain.yml',
+          actionRef: 'jobs.bad-installs.steps[3].with.ignore-scripts',
+          reason: expect.stringContaining('ignore-scripts: false'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/unsafe-supply-chain.yml',
+          actionRef: 'jobs.bad-installs.steps[4].npx-yes',
+          reason: expect.stringContaining('npx --yes'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/unsafe-supply-chain.yml',
+          actionRef: 'jobs.bad-installs.steps[5].npx-yes',
+          reason: expect.stringContaining('npx --yes'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-install/action.yml',
+          actionRef: 'runs.steps[0].npm-ignore-scripts',
+          reason: expect.stringContaining('without "--ignore-scripts"'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/unsafe-install/action.yml',
+          actionRef: 'runs.steps[1].npx-yes',
+          reason: expect.stringContaining('npx --yes'),
+        }),
+      ])
+    );
+
+    // Clean up failing fixtures and verify compliant workflow passes cleanly
+    fs.rmSync(path.join(workflowsDir, 'unsafe-supply-chain.yml'));
+    fs.rmSync(badActionDir, { recursive: true, force: true });
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'compliant-supply-chain.yml'),
+      [
+        'name: Compliant Supply Chain',
+        'on:',
+        '  push:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  safe-installs:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        '      - uses: ./.github/actions/setup-node-deps',
+        '      - uses: ./.github/actions/setup-node-deps',
+        '        with:',
+        "          ignore-scripts: 'true'",
+        '      - run: npm ci --ignore-scripts',
+        '      - run: npx tsx scripts/check-doc-links.ts',
+        '      - run: echo "Run npm ci locally"',
+        '',
+      ].join('\n')
+    );
+
+    expect(checkActionPins(workflowsDir).violations).toEqual([]);
   });
 });

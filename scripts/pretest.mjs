@@ -830,7 +830,7 @@ export async function main(options = {}) {
 
   if (needsInstall) {
     console.log('Local dependencies out of sync or missing. Performing clean installation...');
-    const result = spawnSync('npm', ['ci'], {
+    const result = spawnSync('npm', ['ci', '--ignore-scripts'], {
       cwd: rootDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       shell: process.platform === 'win32',

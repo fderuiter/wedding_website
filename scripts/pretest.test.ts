@@ -298,8 +298,7 @@ describe('CI-aware pretest & Jest setup environment orchestration', () => {
         },
         spawnSync: (cmd: string, args: string[]) => {
           events.push(`spawn:${cmd} ${args.join(' ')}`);
-          if (cmd === 'npm' && args[0] === 'ci') {
-            // Simulate postinstall generating Prisma Client
+          if (cmd === 'npm' && args[0] === 'run' && args[1] === 'prisma:generate') {
             fs.mkdirSync(path.join(tempDir, 'node_modules/.prisma/client'), { recursive: true });
             fs.writeFileSync(
               path.join(tempDir, 'node_modules/.prisma/client/index.js'),
@@ -315,9 +314,10 @@ describe('CI-aware pretest & Jest setup environment orchestration', () => {
         },
       });
 
-      // Verify strict npm ci without --legacy-peer-deps and updated hash file
-      expect(events[0]).toBe('spawn:npm ci');
+      // Verify strict npm ci --ignore-scripts without --legacy-peer-deps and updated hash file
+      expect(events[0]).toBe('spawn:npm ci --ignore-scripts');
       expect(events.some((e) => e.includes('--legacy-peer-deps'))).toBe(false);
+      expect(events).toContain('spawn:npm run prisma:generate');
       const expectedHash = crypto.createHash('sha256').update(lockContent).digest('hex');
       expect(fs.readFileSync(path.join(tempDir, 'node_modules/.package-lock-hash'), 'utf8')).toBe(
         expectedHash

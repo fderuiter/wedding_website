@@ -42,8 +42,6 @@ jobs:
       - name: Setup Node.js and install dependencies
         timeout-minutes: 5
         uses: ./.github/actions/setup-node-deps
-        with:
-          ignore-scripts: 'true'
 
       - name: Resolve Pages base path
         id: base-path

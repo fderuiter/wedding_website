@@ -10,7 +10,7 @@ We maintain security updates on the default `main` branch.
 
 | Version          | Supported          | Notes                                      |
 | ---------------- | ------------------ | ------------------------------------------ |
-| `main` Branch    | :white_check_mark: | Actively supported release branch.          |
+| `main` Branch    | :white_check_mark: | Actively supported release branch.         |
 | Older Commits    | :x:                | Upstream fixes should be merged to `main`. |
 
 ## Template Deployers & Self-Hosters
