@@ -87,6 +87,11 @@ if (!hostList.includes("*.app.github.dev")) {
 }
 content = setEnvVar(content, "ALLOWED_HOSTS", hostList.join(","));
 
+const currentTrustProxy = getEnvVar(content, "TRUST_PROXY");
+if (!currentTrustProxy || currentTrustProxy.trim().toLowerCase() === "false") {
+  content = setEnvVar(content, "TRUST_PROXY", "1");
+}
+
 const currentAdminHash = getEnvVar(content, "ADMIN_PASSWORD");
 if (!currentAdminHash || PLACEHOLDER_ADMIN_HASHES.has(currentAdminHash)) {
   const plainPassword = crypto.randomBytes(12).toString("base64url");

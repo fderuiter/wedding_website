@@ -55,11 +55,32 @@ const shouldStripStaticDemoRuntime =
   process.env.NODE_ENV !== 'test' &&
   !process.env.JEST_WORKER_ID;
 
+function resolveAllowedDevOrigins(): string[] {
+  const origins = new Set<string>(['*.app.github.dev']);
+  const rawAllowedHosts = process.env.ALLOWED_HOSTS ?? '';
+  for (const rawEntry of rawAllowedHosts.split(',')) {
+    const normalized = rawEntry.trim().toLowerCase().replace(/\.$/, '');
+    if (!normalized || normalized === '*' || normalized === '**') {
+      continue;
+    }
+    const hostWithoutPort = normalized.startsWith('[')
+      ? normalized.replace(/\]:\d+$/, ']')
+      : normalized.replace(/:\d+$/, '');
+    if (hostWithoutPort && hostWithoutPort !== '*' && hostWithoutPort !== '**') {
+      origins.add(hostWithoutPort);
+    }
+  }
+  return Array.from(origins);
+}
+
 const nextConfig: NextConfig = {
   // Support dual-mode build: output: 'standalone' by default, 'export' for static showcases
   output: isStaticExport ? 'export' : 'standalone',
   distDir: isStaticExport ? '.next-export' : '.next',
   trailingSlash: isStaticExport,
+  ...(process.env.NODE_ENV !== 'production'
+    ? { allowedDevOrigins: resolveAllowedDevOrigins() }
+    : {}),
   turbopack: {
     root: turbopackRoot,
     ...(shouldStripStaticDemoRuntime

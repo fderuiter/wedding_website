@@ -8,7 +8,7 @@
   "portsAttributes": {
     "3000": {
       "label": "Next.js Dev Server",
-      "onAutoForward": "openPreview"
+      "onAutoForward": "openBrowser"
     },
     "5432": {
       "label": "PostgreSQL 15",

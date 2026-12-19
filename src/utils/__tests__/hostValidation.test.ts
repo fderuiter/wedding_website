@@ -3,6 +3,7 @@ import {
   isHostSyntaxValid,
   getValidatedCanonicalUrl,
   resolveRequestOrigin,
+  validateMutatingRequestOrigin,
 } from '../hostValidation';
 
 describe('Host Validation Utility', () => {
@@ -291,6 +292,62 @@ describe('Host Validation Utility', () => {
         nextUrl: new URL('https://evil.com/api/admin/broadcast/preview'),
       };
       expect(resolveRequestOrigin(nonLocalReq)).toBe('http://localhost:3000');
+    });
+  });
+
+  describe('validateMutatingRequestOrigin', () => {
+    const originalAllowedHosts = process.env.ALLOWED_HOSTS;
+    const originalTrustProxy = process.env.TRUST_PROXY;
+
+    afterEach(() => {
+      if (originalAllowedHosts === undefined) {
+        delete process.env.ALLOWED_HOSTS;
+      } else {
+        process.env.ALLOWED_HOSTS = originalAllowedHosts;
+      }
+      if (originalTrustProxy === undefined) {
+        delete process.env.TRUST_PROXY;
+      } else {
+        process.env.TRUST_PROXY = originalTrustProxy;
+      }
+    });
+
+    it('permits forwarded HTTPS Codespaces mutations when TRUST_PROXY is 1', () => {
+      process.env.ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost,*.app.github.dev';
+      process.env.TRUST_PROXY = '1';
+
+      const req = {
+        method: 'POST',
+        headers: new Headers({
+          host: 'localhost:3000',
+          'x-forwarded-host': 'miniature-space-3000.app.github.dev',
+          'x-forwarded-proto': 'https',
+          origin: 'https://miniature-space-3000.app.github.dev',
+          'sec-fetch-site': 'same-origin',
+        }),
+        nextUrl: new URL('http://localhost:3000/api/admin/setup'),
+      };
+
+      expect(validateMutatingRequestOrigin(req)).toBeNull();
+    });
+
+    it('rejects forwarded HTTPS Codespaces mutations when TRUST_PROXY is false', () => {
+      process.env.ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost,*.app.github.dev';
+      process.env.TRUST_PROXY = 'false';
+
+      const req = {
+        method: 'POST',
+        headers: new Headers({
+          host: 'localhost:3000',
+          'x-forwarded-host': 'miniature-space-3000.app.github.dev',
+          'x-forwarded-proto': 'https',
+          origin: 'https://miniature-space-3000.app.github.dev',
+          'sec-fetch-site': 'same-origin',
+        }),
+        nextUrl: new URL('http://localhost:3000/api/admin/setup'),
+      };
+
+      expect(validateMutatingRequestOrigin(req)).toBe('Cross-origin request blocked.');
     });
   });
 });

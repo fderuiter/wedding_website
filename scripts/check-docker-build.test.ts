@@ -2667,5 +2667,127 @@ describe('check-docker-build', () => {
         ])
       );
     });
+
+    it('passes when port 3000 uses openBrowser and post-create.sh configures TRUST_PROXY', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'docker-compose.yml'),
+        [
+          'services:',
+          '  app:',
+          `    image: node:22-bookworm-slim@${NODE_DIGEST}`,
+          '    command: sleep infinity',
+          '  db:',
+          `    image: postgres:15-alpine@${POSTGRES_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            dockerComposeFile: 'docker-compose.yml',
+            service: 'app',
+            workspaceFolder: '/workspaces/wedding_website',
+            portsAttributes: {
+              '3000': {
+                label: 'Next.js Dev Server',
+                onAutoForward: 'openBrowser',
+              },
+            },
+            postCreateCommand: 'bash .devcontainer/post-create.sh',
+          },
+          null,
+          2
+        )
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'post-create.sh'),
+        [
+          '#!/usr/bin/env bash',
+          'node -e \'content = setEnvVar(content, "TRUST_PROXY", "1");\'',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('rejects openPreview on port 3000 in .devcontainer/devcontainer.json', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            portsAttributes: {
+              '3000': {
+                label: 'Next.js Dev Server',
+                onAutoForward: 'openPreview',
+              },
+            },
+          },
+          null,
+          2
+        )
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.devcontainer/devcontainer.json',
+            imageRef: 'portsAttributes.3000.onAutoForward',
+            reason: expect.stringContaining('openPreview'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects .devcontainer/post-create.sh when TRUST_PROXY is not configured', () => {
+      const devcontainerDir = path.join(tempDir, '.devcontainer');
+      fs.mkdirSync(devcontainerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'devcontainer.json'),
+        JSON.stringify(
+          {
+            name: 'Wedding Website',
+            portsAttributes: {
+              '3000': {
+                label: 'Next.js Dev Server',
+                onAutoForward: 'openBrowser',
+              },
+            },
+            postCreateCommand: 'bash .devcontainer/post-create.sh',
+          },
+          null,
+          2
+        )
+      );
+      fs.writeFileSync(
+        path.join(devcontainerDir, 'post-create.sh'),
+        [
+          '#!/usr/bin/env bash',
+          '# TRUST_PROXY comment alone does not configure it',
+          'echo "done"',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.devcontainer/post-create.sh',
+            imageRef: 'TRUST_PROXY',
+            reason: expect.stringContaining('TRUST_PROXY'),
+          }),
+        ])
+      );
+    });
   });
 });
