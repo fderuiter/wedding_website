@@ -1,4 +1,5 @@
 import {
+  buildInvitationSearchText,
   extractDietaryTags,
   matchDietaryCategory,
   getAttendanceStatus,
@@ -436,6 +437,109 @@ describe('invitation utils', () => {
         role: 'PLUS_ONE',
         fullName: OPEN_PLUS_ONE_PLACEHOLDER,
       });
+    });
+  });
+
+  describe('buildInvitationSearchText', () => {
+    it('indexes all 14 searchable fields in lowercase', () => {
+      const searchText = buildInvitationSearchText({
+        guestName: 'Jane Doe',
+        code: 'JANE2026',
+        email: 'Jane.Doe@Example.com',
+        plusOneFirstName: 'LegacyFirst',
+        plusOneLastName: 'LegacyLast',
+        members: [
+          { role: 'PRIMARY', displayOrder: 0, fullName: 'Jane Doe' },
+          { role: 'PARTNER', displayOrder: 1, fullName: 'Alex Companion' },
+        ],
+        extraFields: {
+          mealSummary: 'Herb Crusted Salmon',
+          customAnswersSummary: 'Shuttle: Round-trip Bus',
+          householdNotes: 'Needs wheelchair ramp',
+        },
+        addressLine1: '123 Maple St',
+        addressLine2: 'Apt 4B',
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        country: 'USA',
+        dietaryNotes: 'Severe Peanut Allergy',
+        householdName: 'The Doe-Smith Household',
+        partyGroup: 'Bride Family',
+        partyTags: ['VIP', 'Out-of-Town'],
+      });
+
+      expect(searchText).toBe(searchText.toLowerCase());
+      expect(searchText).toContain('jane doe');
+      expect(searchText).toContain('jane2026');
+      expect(searchText).toContain('jane.doe@example.com');
+      expect(searchText).toContain('legacyfirst');
+      expect(searchText).toContain('legacylast');
+      expect(searchText).toContain('alex companion');
+      expect(searchText).toContain('herb crusted salmon');
+      expect(searchText).toContain('shuttle: round-trip bus');
+      expect(searchText).toContain('123 maple st apt 4b austin tx 78701 usa');
+      expect(searchText).toContain('severe peanut allergy');
+      expect(searchText).toContain('needs wheelchair ramp');
+      expect(searchText).toContain('the doe-smith household');
+      expect(searchText).toContain('bride family');
+      expect(searchText).toContain('vip');
+      expect(searchText).toContain('out-of-town');
+    });
+
+    it('joins address components with spaces so multi-component address queries match', () => {
+      const searchText = buildInvitationSearchText({
+        addressLine1: '500 Congress Ave',
+        addressLine2: null,
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        country: null,
+      });
+
+      expect(searchText).toContain('500 congress ave austin tx 78701');
+      expect(searchText.includes('austin tx 78701')).toBe(true);
+    });
+
+    it('separates independent fields and partyTags with NUL so queries cannot match across boundaries', () => {
+      const searchText = buildInvitationSearchText({
+        guestName: 'Alice',
+        code: 'SMITH123',
+        email: 'alice@example.com',
+        partyGroup: 'Friends',
+        partyTags: ['VIP', 'Family'],
+      });
+
+      expect(searchText).toContain('alice\0smith123');
+      expect(searchText).toContain('vip\0family');
+      expect(searchText.includes('alice smith123')).toBe(false);
+      expect(searchText.includes('vip family')).toBe(false);
+    });
+
+    it('handles null, undefined, and empty inputs gracefully', () => {
+      expect(buildInvitationSearchText({})).toBe('');
+      expect(
+        buildInvitationSearchText({
+          guestName: null,
+          code: '',
+          email: null,
+          plusOneFirstName: null,
+          plusOneLastName: null,
+          extraFields: null,
+          members: null,
+          subEventRsvps: null,
+          addressLine1: null,
+          addressLine2: null,
+          city: null,
+          state: null,
+          zipCode: null,
+          country: null,
+          dietaryNotes: '',
+          householdName: null,
+          partyGroup: null,
+          partyTags: ['', null as unknown as string],
+        })
+      ).toBe('');
     });
   });
 });

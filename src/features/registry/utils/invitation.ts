@@ -603,6 +603,83 @@ export function extractHouseholdNotes(source?: unknown): string {
   return typeof extra.householdNotes === 'string' ? extra.householdNotes.trim() : '';
 }
 
+interface InvitationSearchTextItem {
+  guestName?: string | null;
+  code?: string | null;
+  email?: string | null;
+  plusOneFirstName?: string | null;
+  plusOneLastName?: string | null;
+  extraFields?: unknown;
+  members?: ReadonlyArray<{
+    role?: string | null;
+    displayOrder?: number | null;
+    fullName?: string | null;
+  }> | null;
+  subEventRsvps?: Array<{
+    status?: string | null;
+    plusOneNames?: unknown;
+  }> | null;
+  addressLine1?: string | null;
+  addressLine2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zipCode?: string | null;
+  country?: string | null;
+  dietaryNotes?: string | null;
+  householdName?: string | null;
+  partyGroup?: string | null;
+  partyTags?: ReadonlyArray<string> | null;
+}
+
+/**
+ * Precomputes a lowercased searchable string across all 14 guest search fields.
+ * Independent fields and individual party tags are separated by '\0' to prevent
+ * accidental cross-field matches, while address components are joined with ' '.
+ */
+export function buildInvitationSearchText(item: InvitationSearchTextItem): string {
+  const addressText = [
+    item.addressLine1,
+    item.addressLine2,
+    item.city,
+    item.state,
+    item.zipCode,
+    item.country,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const parts: string[] = [];
+  const pushPart = (value?: string | null) => {
+    if (value) {
+      parts.push(value);
+    }
+  };
+
+  pushPart(item.guestName);
+  pushPart(item.code);
+  pushPart(item.email);
+  pushPart(item.plusOneFirstName);
+  pushPart(item.plusOneLastName);
+  pushPart(formatGuestPlusOneNames(item));
+  pushPart(formatGuestMealSelections(item));
+  pushPart(formatGuestCustomAnswers(item));
+  pushPart(addressText);
+  pushPart(item.dietaryNotes);
+  pushPart(extractHouseholdNotes(item.extraFields));
+  pushPart(item.householdName);
+  pushPart(item.partyGroup);
+
+  if (Array.isArray(item.partyTags)) {
+    for (const tag of item.partyTags) {
+      if (typeof tag === 'string' && tag) {
+        parts.push(tag);
+      }
+    }
+  }
+
+  return parts.join('\0').toLowerCase();
+}
+
 /**
  * Checks whether address contains all standard required fields
  * (addressLine1, city, state, zipCode).

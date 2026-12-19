@@ -72,8 +72,27 @@ jest.mock('next/dynamic', () => {
   };
 });
 
+jest.mock('@/features/registry', () => {
+  const actual = jest.requireActual<typeof import('@/features/registry')>('@/features/registry');
+  return {
+    ...actual,
+    buildInvitationSearchText: jest.fn(actual.buildInvitationSearchText),
+    formatGuestPlusOneNames: jest.fn(actual.formatGuestPlusOneNames),
+    formatGuestMealSelections: jest.fn(actual.formatGuestMealSelections),
+    formatGuestCustomAnswers: jest.fn(actual.formatGuestCustomAnswers),
+    extractHouseholdNotes: jest.fn(actual.extractHouseholdNotes),
+  };
+});
+
 import InvitationCodesDashboardPage from '../invitation-codes/page';
-import { getAttendanceStatus } from '@/features/registry';
+import {
+  buildInvitationSearchText,
+  extractHouseholdNotes,
+  formatGuestCustomAnswers,
+  formatGuestMealSelections,
+  formatGuestPlusOneNames,
+  getAttendanceStatus,
+} from '@/features/registry';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { useAdminInvitationCodes } from '@/hooks/admin/useAdminInvitationCodes';
 
@@ -4275,6 +4294,53 @@ describe('InvitationCodesDashboardPage', () => {
         action: 'set',
         subEventIds: ['se-1', 'se-2'],
       });
+    });
+  });
+
+  describe('Search indexing performance regression', () => {
+    it('does not re-invoke formatting helpers across multiple search queries when codes have not changed', async () => {
+      const mockedBuildSearchText = buildInvitationSearchText as jest.Mock;
+      const mockedPlusOneNames = formatGuestPlusOneNames as jest.Mock;
+      const mockedMealSelections = formatGuestMealSelections as jest.Mock;
+      const mockedCustomAnswers = formatGuestCustomAnswers as jest.Mock;
+      const mockedHouseholdNotes = extractHouseholdNotes as jest.Mock;
+
+      renderComponent();
+
+      expect(await screen.findByText('Alice Smith')).toBeInTheDocument();
+      expect(screen.getByText('Bob Jones')).toBeInTheDocument();
+      expect(mockedBuildSearchText).toHaveBeenCalledTimes(mockCodes.length);
+
+      mockedBuildSearchText.mockClear();
+      mockedPlusOneNames.mockClear();
+      mockedMealSelections.mockClear();
+      mockedCustomAnswers.mockClear();
+      mockedHouseholdNotes.mockClear();
+
+      const searchInput = screen.getByLabelText('Search invitation codes');
+
+      fireEvent.change(searchInput, { target: { value: 'a' } });
+      fireEvent.change(searchInput, { target: { value: 'al' } });
+      fireEvent.change(searchInput, { target: { value: 'ali' } });
+      fireEvent.change(searchInput, { target: { value: 'alice' } });
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+        expect(screen.queryByText('Bob Jones')).not.toBeInTheDocument();
+      });
+
+      fireEvent.change(searchInput, { target: { value: 'zzzz-no-match-1' } });
+      fireEvent.change(searchInput, { target: { value: 'zzzz-no-match-2' } });
+
+      await waitFor(() => {
+        expect(screen.queryByText('Alice Smith')).not.toBeInTheDocument();
+      });
+
+      expect(mockedBuildSearchText).not.toHaveBeenCalled();
+      expect(mockedPlusOneNames).not.toHaveBeenCalled();
+      expect(mockedMealSelections).not.toHaveBeenCalled();
+      expect(mockedCustomAnswers).not.toHaveBeenCalled();
+      expect(mockedHouseholdNotes).not.toHaveBeenCalled();
     });
   });
 });

@@ -59,6 +59,7 @@ export type { ExternalRegistry } from './types';
 export type { RegistryItem } from './types';
 export type { RegistryShippingAddress } from './types';
 export { OPEN_PLUS_ONE_PLACEHOLDER } from './utils/invitation';
+export { buildInvitationSearchText } from './utils/invitation';
 export { deriveHouseholdMembersFromInvitation } from './utils/invitation';
 export { extractDietaryTags } from './utils/invitation';
 export { extractHouseholdNotes } from './utils/invitation';
