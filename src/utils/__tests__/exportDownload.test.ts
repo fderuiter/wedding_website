@@ -9,10 +9,25 @@ import {
 describe('downloadExportBlob', () => {
   const originalFetch = global.fetch;
   const originalBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+  const originalCreateObjectURL = window.URL.createObjectURL;
+  const originalRevokeObjectURL = window.URL.revokeObjectURL;
 
   beforeEach(() => {
     jest.restoreAllMocks();
     process.env.NEXT_PUBLIC_BASE_PATH = '';
+  });
+
+  afterEach(() => {
+    Object.defineProperty(window.URL, 'createObjectURL', {
+      value: originalCreateObjectURL,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(window.URL, 'revokeObjectURL', {
+      value: originalRevokeObjectURL,
+      configurable: true,
+      writable: true,
+    });
   });
 
   afterAll(() => {
@@ -113,6 +128,47 @@ describe('downloadExportBlob', () => {
       downloadExportBlob('/api/admin/maintenance/export', 'backup.json')
     ).rejects.toThrow('Unauthorized export request.');
     expect(clickSpy).not.toHaveBeenCalled();
+
+    clickSpy.mockRestore();
+  });
+
+  it('falls back to blob:download anchor click when URL.createObjectURL is unavailable', async () => {
+    Object.defineProperty(window.URL, 'createObjectURL', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    const createdLinks: HTMLAnchorElement[] = [];
+    const origCreateElement = document.createElement.bind(document);
+    jest.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        createdLinks.push(el as HTMLAnchorElement);
+      }
+      return el;
+    });
+    const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    global.fetch = jest.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Disposition': 'attachment; filename="wedding-backup.json"',
+        },
+      })
+    );
+
+    const result = await downloadExportBlob('/api/admin/maintenance/export', 'backup.json');
+
+    expect(result.filename).toBe('wedding-backup.json');
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(createdLinks).toHaveLength(1);
+    expect(createdLinks[0].href).toBe('blob:download');
+    expect(createdLinks[0].download).toBe('wedding-backup.json');
+    expect(createdLinks[0].dataset.staticDemoBypass).toBe('true');
+    expect(document.body.contains(createdLinks[0])).toBe(false);
 
     clickSpy.mockRestore();
   });

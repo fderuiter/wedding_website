@@ -287,7 +287,9 @@ export async function downloadExportBlob(
   const headerFilename = parseDispositionFilename(res.headers?.get?.('content-disposition'));
   const filename = headerFilename || fallbackFilename;
 
-  downloadBlob(blob, filename);
+  if (!downloadBlob(blob, filename)) {
+    triggerAnchorDownload('blob:download', filename);
+  }
 
   return { filename, blob };
 }
