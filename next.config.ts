@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
-import { isStaticExportBuild } from './src/lib/staticExport';
+import { isStaticExportBuild } from './src/lib/staticExport.js';
 
 const configDir = typeof __dirname !== 'undefined'
   ? __dirname

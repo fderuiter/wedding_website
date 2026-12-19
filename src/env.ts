@@ -4,7 +4,7 @@ import {
   isValidPostgresUrl,
   normalizePostgresUrl,
 } from './lib/postgres-url.js';
-import { isStaticExportBuild } from './lib/staticExport';
+import { isStaticExportBuild } from './lib/staticExport.js';
 
 function enforceProductionPostgresTlsRefinement(
   data: {
