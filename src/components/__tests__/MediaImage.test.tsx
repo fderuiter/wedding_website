@@ -94,6 +94,46 @@ describe('MediaImage Component', () => {
       expect(onErrorMock).toHaveBeenCalledTimes(1);
       expect(img).toHaveAttribute('src', '/images/placeholder.png');
     });
+
+    it('recovers automatically when media url or src changes after a previous image failed', () => {
+      const brokenMedia = createMockMedia({
+        id: 'broken-1',
+        url: 'https://example.com/broken-slide.jpg',
+        altText: 'Broken slide',
+      });
+      const healthyMedia = createMockMedia({
+        id: 'healthy-2',
+        url: 'https://example.com/healthy-slide.jpg',
+        altText: 'Healthy slide',
+      });
+
+      const { getByRole, rerender } = render(<MediaImage media={brokenMedia} />);
+      const img = getByRole('img');
+      expect(img).toHaveAttribute('src', 'https://example.com/broken-slide.jpg');
+
+      fireEvent.error(img);
+      expect(img).toHaveAttribute('src', '/images/placeholder.png');
+
+      // Subsequent valid URL should render normally instead of staying stuck on placeholder
+      rerender(<MediaImage media={healthyMedia} />);
+      expect(getByRole('img')).toHaveAttribute('src', 'https://example.com/healthy-slide.jpg');
+    });
+
+    it('does not loop when fallback placeholder image itself fires an error event', () => {
+      const onErrorMock = jest.fn();
+      const { getByRole } = render(
+        <MediaImage src="https://example.com/broken-link.jpg" onError={onErrorMock} />
+      );
+      const img = getByRole('img');
+
+      fireEvent.error(img);
+      expect(img).toHaveAttribute('src', '/images/placeholder.png');
+
+      // Firing error on the fallback placeholder stays stable without looping
+      fireEvent.error(img);
+      expect(img).toHaveAttribute('src', '/images/placeholder.png');
+      expect(onErrorMock).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe('Alt Text Mapping & Fallback Behavior', () => {

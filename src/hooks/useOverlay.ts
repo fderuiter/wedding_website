@@ -14,6 +14,7 @@ const OVERLAY_TABBABLE_SELECTORS = [
 function isOverlayTabbableVisible(el: HTMLElement): boolean {
   if (
     el.hidden ||
+    Boolean((el as HTMLElement & { inert?: boolean }).inert) ||
     el.closest('[hidden]') ||
     el.closest('[inert]') ||
     el.closest('[aria-hidden="true"]')
@@ -29,6 +30,62 @@ function isOverlayTabbableVisible(el: HTMLElement): boolean {
     return false;
   }
   return true;
+}
+
+function isOverlayElementFocusable(el: HTMLElement, modal: HTMLElement): boolean {
+  if (!el.isConnected || !modal.contains(el)) {
+    return false;
+  }
+  if (!isOverlayTabbableVisible(el)) {
+    return false;
+  }
+  if (el === modal) {
+    return true;
+  }
+  return el.matches(OVERLAY_TABBABLE_SELECTORS);
+}
+
+function recoverModalFocus(
+  modal: HTMLElement,
+  lastFocusedInModalRef: { current: HTMLElement | null }
+): void {
+  const lastFocused = lastFocusedInModalRef.current;
+  if (!modal.isConnected || !lastFocused || isOverlayElementFocusable(lastFocused, modal)) {
+    return;
+  }
+
+  const activeEl =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (
+    activeEl &&
+    activeEl !== document.body &&
+    activeEl !== document.documentElement &&
+    activeEl.isConnected
+  ) {
+    if (isOverlayElementFocusable(activeEl, modal)) {
+      lastFocusedInModalRef.current = activeEl;
+      return;
+    }
+    const activeToastContainer = activeEl.closest('[data-toast-container]');
+    if (activeToastContainer && !activeToastContainer.hasAttribute('inert')) {
+      return;
+    }
+  }
+
+  const scrollRegion = modal.querySelector<HTMLElement>('[data-scroll-region]');
+  const nextTarget =
+    (scrollRegion ? getPreferredInitialFocusTarget(scrollRegion) : null) ??
+    getPreferredInitialFocusTarget(modal);
+  if (nextTarget) {
+    nextTarget.focus();
+    lastFocusedInModalRef.current = nextTarget;
+  } else {
+    if (!modal.hasAttribute('tabindex')) {
+      modal.setAttribute('tabindex', '-1');
+    }
+    modal.focus();
+    lastFocusedInModalRef.current = modal;
+  }
 }
 
 function getOverlayTabbableElements(root: ParentNode): HTMLElement[] {
@@ -191,36 +248,15 @@ export function useOverlay(
   }, [options?.triggerRef, options?.inertRootRef, options?.allowToastInteraction]);
 
   // Recover focus synchronously after React commits if the previously focused
-  // element inside the active topmost modal unmounted during a state transition.
+  // element inside the active topmost modal unmounted or became disabled/hidden/inert/non-tabbable.
   useEffect(() => {
     if (!isOpen) return;
     const isTopmost = overlayStack[overlayStack.length - 1] === id;
     if (!isTopmost) return;
 
     const modal = overlayRef.current;
-    const lastFocused = lastFocusedInModalRef.current;
-    if (!modal || !lastFocused || lastFocused.isConnected) return;
-
-    const activeEl =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (activeEl && (modal.contains(activeEl) || activeEl.closest('[data-toast-container]'))) {
-      return;
-    }
-
-    const scrollRegion = modal.querySelector<HTMLElement>('[data-scroll-region]');
-    const nextTarget =
-      (scrollRegion ? getPreferredInitialFocusTarget(scrollRegion) : null) ??
-      getPreferredInitialFocusTarget(modal);
-    if (nextTarget) {
-      nextTarget.focus();
-      lastFocusedInModalRef.current = nextTarget;
-    } else {
-      if (!modal.hasAttribute('tabindex')) {
-        modal.setAttribute('tabindex', '-1');
-      }
-      modal.focus();
-      lastFocusedInModalRef.current = modal;
-    }
+    if (!modal) return;
+    recoverModalFocus(modal, lastFocusedInModalRef);
   });
 
   useEffect(() => {
@@ -260,41 +296,13 @@ export function useOverlay(
       syncModalInertState();
     }
 
-    function recoverFocusIfUnmounted() {
+    function recoverFocusIfLost() {
       const isTopmost = overlayStack[overlayStack.length - 1] === id;
       if (!isTopmost) return;
 
       const currentModal = overlayRef.current;
-      const lastFocused = lastFocusedInModalRef.current;
-      if (!currentModal || !currentModal.isConnected) return;
-      if (!lastFocused || lastFocused.isConnected) return;
-
-      const activeEl =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      if (
-        activeEl &&
-        activeEl !== document.body &&
-        activeEl !== document.documentElement &&
-        activeEl.isConnected &&
-        (currentModal.contains(activeEl) || Boolean(activeEl.closest('[data-toast-container]')))
-      ) {
-        return;
-      }
-
-      const scrollRegion = currentModal.querySelector<HTMLElement>('[data-scroll-region]');
-      const nextTarget =
-        (scrollRegion ? getPreferredInitialFocusTarget(scrollRegion) : null) ??
-        getPreferredInitialFocusTarget(currentModal);
-      if (nextTarget) {
-        nextTarget.focus();
-        lastFocusedInModalRef.current = nextTarget;
-      } else {
-        if (!currentModal.hasAttribute('tabindex')) {
-          currentModal.setAttribute('tabindex', '-1');
-        }
-        currentModal.focus();
-        lastFocusedInModalRef.current = currentModal;
-      }
+      if (!currentModal) return;
+      recoverModalFocus(currentModal, lastFocusedInModalRef);
     }
 
     function handleFocusIn(e: FocusEvent) {
@@ -312,9 +320,14 @@ export function useOverlay(
     let subtreeObserver: MutationObserver | null = null;
     if (modal && typeof MutationObserver !== 'undefined') {
       subtreeObserver = new MutationObserver(() => {
-        recoverFocusIfUnmounted();
+        recoverFocusIfLost();
       });
-      subtreeObserver.observe(modal, { childList: true, subtree: true });
+      subtreeObserver.observe(modal, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['disabled', 'hidden', 'inert', 'aria-hidden', 'tabindex'],
+      });
     }
 
     function handleKeyDown(e: KeyboardEvent) {

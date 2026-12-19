@@ -58,7 +58,7 @@ export const MediaImage = React.memo(function MediaImage({
   onError,
   ...props
 }: MediaImageProps) {
-  const [hasError, setHasError] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
 
   const originalUrl = media?.url || fallbackUrl || (typeof src === 'string' ? src : undefined);
 
@@ -76,6 +76,7 @@ export const MediaImage = React.memo(function MediaImage({
     }
   }
 
+  const hasError = Boolean(safeOriginalUrl && failedUrl === safeOriginalUrl);
   const systemFallback = fallbackUrl || '/images/placeholder.png';
   const rawUrl = hasError ? systemFallback : (safeOriginalUrl || systemFallback);
 
@@ -106,8 +107,8 @@ export const MediaImage = React.memo(function MediaImage({
   }
 
   const handleError = (e: React.SyntheticEvent<HTMLImageElement, Event>) => {
-    if (!hasError) {
-      setHasError(true);
+    if (safeOriginalUrl && failedUrl !== safeOriginalUrl) {
+      setFailedUrl(safeOriginalUrl);
     }
     if (onError) {
       onError(e);
