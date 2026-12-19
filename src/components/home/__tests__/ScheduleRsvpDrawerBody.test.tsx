@@ -4,6 +4,11 @@ import { axe, toHaveNoViolations } from 'jest-axe';
 import { ScheduleRsvpDrawerBody } from '../ScheduleRsvpDrawerBody';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { ToastProvider } from '@/components/ui/ToastProvider';
+import {
+  DemoContext,
+  type DemoContextValue,
+} from '@/components/demo/DemoContext';
+import { ARCHETYPE_PRESETS } from '@/lib/sampleData/archetypes';
 
 expect.extend(toHaveNoViolations);
 
@@ -377,5 +382,100 @@ describe('ScheduleRsvpDrawerBody', () => {
 
     const guidance = await screen.findByTestId('guest-portal-passcode-guidance');
     expect(guidance).toHaveTextContent(/shared website passcode/i);
+  });
+
+  it('renders dynamic placeholder and one-tap sample household chips in demo mode and unlocks workspace', async () => {
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url =
+        typeof input === 'string'
+          ? input
+          : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'none', isVerified: false, hasPasscodeSession: false },
+          }),
+        };
+      }
+      if (url.includes('/api/registry/validate-code') && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body || '{}'));
+        expect(parsed.code).toBe('SMITH2026');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ...mockBootstrapResponse,
+            guestName: 'Mr. & Mrs. Robert Smith',
+            code: 'SMITH2026',
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    });
+
+    const demoValue: DemoContextValue = {
+      isDemoMode: true,
+      persona: 'guest',
+      archetype: 'classic',
+      themePreset: 'classic',
+      isToolbarCollapsed: true,
+      setupAuthenticated: false,
+      configOverrides: {},
+      activeModules: [],
+      activeDataset: {
+        guests: ARCHETYPE_PRESETS.classic.guests.map((guest) => ({
+          id: guest.id,
+          code: guest.code,
+          guestName: guest.guestName,
+          householdName: guest.householdName ?? null,
+        })),
+      } as DemoContextValue['activeDataset'],
+      shippingAddress: {
+        recipientName: '',
+        addressLine1: '',
+        addressLine2: '',
+        city: '',
+        state: '',
+        zip: '',
+        country: '',
+        phone: '',
+        deliveryNotes: '',
+      },
+      resetCounter: 0,
+      setPersona: jest.fn(),
+      setArchetype: jest.fn(),
+      setThemePreset: jest.fn(),
+      setToolbarCollapsed: jest.fn(),
+      setSetupAuthenticated: jest.fn(),
+      updateConfigOverrides: jest.fn(),
+      applySampleSelection: jest.fn(),
+      validateInviteCode: jest.fn().mockReturnValue(null),
+      resetDemo: jest.fn(),
+    };
+
+    render(
+      <DemoContext.Provider value={demoValue}>
+        <ThemeProvider config={{ rsvpAccessMode: 'PASSCODE_AND_NAME' }}>
+          <ToastProvider>
+            <ScheduleRsvpDrawerBody
+              timezone="America/Los_Angeles"
+              onDirtyChange={jest.fn()}
+            />
+          </ToastProvider>
+        </ThemeProvider>
+      </DemoContext.Provider>
+    );
+
+    const codeInput = await screen.findByLabelText('Invitation Code');
+    expect(codeInput).toHaveAttribute('placeholder', 'e.g. SMITH2026');
+
+    const smithChip = screen.getByTestId('demo-sample-household-SMITH2026');
+    fireEvent.click(smithChip);
+
+    expect(await screen.findByTestId('household-rsvp-workspace')).toBeInTheDocument();
   });
 });

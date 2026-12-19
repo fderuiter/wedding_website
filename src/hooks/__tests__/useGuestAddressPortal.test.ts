@@ -1542,4 +1542,66 @@ describe('useGuestAddressPortal hook', () => {
       jest.useRealTimers();
     }
   });
+
+  it('validates explicitCode override in handleValidateCode without reading stale input state', async () => {
+    globalFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: { status: 'none', isVerified: false, hasPasscodeSession: false },
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          valid: true,
+          guestName: 'Mr. & Mrs. Robert Smith',
+          code: 'SMITH2026',
+          bootstrap: {
+            address: {
+              addressLine1: '104 Oakridge Drive',
+              addressLine2: '',
+              city: 'Saint Paul',
+              state: 'MN',
+              zipCode: '55102',
+              country: 'United States',
+            },
+            householdName: 'Smith Family',
+            members: [],
+            rsvpDraft: null,
+            schedule: null,
+          },
+        }),
+      });
+
+    const { result } = renderHook(() => useGuestAddressPortal());
+
+    await waitFor(() => {
+      expect(result.current.isLoading).toBe(false);
+    });
+
+    // Leave state.code empty/stale and pass explicitCode directly
+    act(() => {
+      result.current.setCode('STALECODE');
+    });
+
+    await act(async () => {
+      await result.current.handleValidateCode(undefined, 'smith2026');
+    });
+
+    const validateCall = globalFetch.mock.calls.find(([url]) =>
+      String(url).includes('/api/registry/validate-code')
+    );
+    expect(validateCall).toBeDefined();
+    expect(JSON.parse(String((validateCall?.[1] as RequestInit)?.body))).toEqual({
+      code: 'SMITH2026',
+    });
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(result.current.state.code).toBe('SMITH2026');
+    expect(result.current.state.guestName).toBe('Mr. & Mrs. Robert Smith');
+  });
 });

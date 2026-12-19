@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useMemo,
   useRef,
   useState,
   type FormEvent,
@@ -14,6 +15,7 @@ import { FormGroup, FormMessage, Input, Label } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
+import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { GuestHelpTrigger } from '@/components/guest/GuestHelpModal';
 import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecovery';
 import { useTheme } from '@/components/ThemeProvider';
@@ -40,7 +42,10 @@ export interface GuestHouseholdUnlockPanelProps {
   sessionType: GuestSessionType;
   hasPasscodeSession: boolean;
   isValidating: boolean;
-  onValidateCode: (e?: SubmitEvent<HTMLFormElement>) => Promise<void> | void;
+  onValidateCode: (
+    e?: SubmitEvent<HTMLFormElement>,
+    explicitCode?: string
+  ) => Promise<void> | void;
   onLookupByName: (
     rawFullName: string,
     rawVerifier?: string
@@ -85,6 +90,38 @@ export function GuestHouseholdUnlockPanel({
 }: GuestHouseholdUnlockPanelProps) {
   const theme = useTheme();
   const toastContext = useOptionalToast();
+  const demo = useOptionalDemo();
+  const isDemoMode = Boolean(demo?.isDemoMode);
+
+  const demoSampleHouseholds = useMemo(() => {
+    if (!isDemoMode || !demo?.activeDataset?.guests?.length) {
+      return [];
+    }
+    return demo.activeDataset.guests
+      .filter((guest) => Boolean(guest.code?.trim()))
+      .slice(0, 3)
+      .map((guest) => ({
+        code: guest.code.trim().toUpperCase(),
+        label: guest.householdName?.trim() || guest.guestName.trim(),
+      }));
+  }, [demo, isDemoMode]);
+
+  const codePlaceholder =
+    isDemoMode && demoSampleHouseholds[0]?.code
+      ? `e.g. ${demoSampleHouseholds[0].code}`
+      : 'e.g. LOVE2026';
+
+  const handleDemoChipClick = useCallback(
+    (sampleCode: string) => {
+      if (isValidating) {
+        return;
+      }
+      onClearAuthError();
+      onCodeChange(sampleCode);
+      void onValidateCode(undefined, sampleCode);
+    },
+    [isValidating, onClearAuthError, onCodeChange, onValidateCode]
+  );
 
   const [selectedLookupTab, setSelectedLookupTab] = useState<'name' | 'code' | null>(null);
   const [fullNameQuery, setFullNameQuery] = useState('');
@@ -424,7 +461,7 @@ export function GuestHouseholdUnlockPanel({
                 type="text"
                 value={code}
                 onChange={(e) => onCodeChange(e.target.value.toUpperCase())}
-                placeholder="e.g. LOVE2026"
+                placeholder={codePlaceholder}
                 className="uppercase font-mono tracking-wider"
                 busy={isValidating}
                 aria-describedby={
@@ -446,6 +483,36 @@ export function GuestHouseholdUnlockPanel({
               {isValidating ? 'Verifying Code...' : submitLabel}
             </Button>
           </form>
+
+          {isDemoMode && demoSampleHouseholds.length > 0 && (
+            <div
+              data-testid="guest-demo-sample-households"
+              className="rounded-xl border border-stone-200/90 dark:border-zinc-700 bg-stone-50/90 dark:bg-zinc-900/60 p-3.5 space-y-2.5"
+            >
+              <p className="text-xs font-semibold text-stone-700 dark:text-zinc-300">
+                Quick Demo Access: Tap a sample household
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {demoSampleHouseholds.map((sample) => (
+                  <button
+                    key={sample.code}
+                    type="button"
+                    disabled={isValidating}
+                    data-testid={`demo-sample-household-${sample.code}`}
+                    aria-label={`Unlock sample household: ${sample.label} · ${sample.code}`}
+                    onClick={() => handleDemoChipClick(sample.code)}
+                    className="inline-flex items-center min-h-[36px] px-3 py-1.5 rounded-full border border-stone-200 dark:border-zinc-600 bg-white dark:bg-zinc-800 text-xs font-medium text-stone-800 dark:text-zinc-100 shadow-2xs hover:border-stone-300 hover:bg-stone-50 dark:hover:border-zinc-500 dark:hover:bg-zinc-700/80 active:scale-[0.98] transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900"
+                  >
+                    <span>{sample.label}</span>
+                    <span className="mx-1 text-muted-text">·</span>
+                    <span className="font-mono font-semibold text-[var(--color-primary-text)] dark:text-red-300">
+                      {sample.code}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
