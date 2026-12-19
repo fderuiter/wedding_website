@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useState } from 'react';
+import { useRef, useCallback, useEffect, useMemo, useState } from 'react';
 import { useReducedMotion } from './useReducedMotion';
 import { use3DInteraction, type Use3DInteractionOptions } from './use3DInteraction';
 
@@ -62,14 +62,30 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
   });
 
   const cachedRectRef = useRef<{ width: number; height: number; left: number; top: number } | DOMRect | null>(null);
+  const optionsRef = useRef(options);
+  const reduceMotionRef = useRef(reduceMotion);
+  const isDestroyedRef = useRef(isDestroyed);
+
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
+
+  useEffect(() => {
+    reduceMotionRef.current = reduceMotion;
+  }, [reduceMotion]);
+
+  useEffect(() => {
+    isDestroyedRef.current = isDestroyed;
+  }, [isDestroyed]);
 
   const getNormalizedCoords = useCallback((clientX: number, clientY: number) => {
     let xNorm = 0;
     let yNorm = 0;
+    const currentOptions = optionsRef.current;
     
     let rect = cachedRectRef.current;
-    if (!rect && options.domRef && options.domRef.current) {
-      rect = options.domRef.current.getBoundingClientRect();
+    if (!rect && currentOptions.domRef && currentOptions.domRef.current) {
+      rect = currentOptions.domRef.current.getBoundingClientRect();
     }
 
     if (rect) {
@@ -78,21 +94,22 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
         xNorm = Math.max(-0.5, Math.min(0.5, (clientX - left) / width - 0.5));
         yNorm = Math.max(-0.5, Math.min(0.5, (clientY - top) / height - 0.5));
       }
-    } else if (options.r3f) {
-      xNorm = (clientX / options.r3f.size.width) - 0.5;
-      yNorm = (clientY / options.r3f.size.height) - 0.5;
+    } else if (currentOptions.r3f) {
+      xNorm = (clientX / currentOptions.r3f.size.width) - 0.5;
+      yNorm = (clientY / currentOptions.r3f.size.height) - 0.5;
     }
     
     return { x: xNorm, y: yNorm };
-  }, [options]);
+  }, []);
 
   const handlePointerDown = useCallback((e: Unified3DInputEvent) => {
-    if (isDestroyed || reduceMotion) return;
+    if (isDestroyedRef.current || reduceMotionRef.current) return;
+    const currentOptions = optionsRef.current;
     
     if (e.stopPropagation) e.stopPropagation();
 
-    if (options.domRef && options.domRef.current) {
-      cachedRectRef.current = options.domRef.current.getBoundingClientRect();
+    if (currentOptions.domRef && currentOptions.domRef.current) {
+      cachedRectRef.current = currentOptions.domRef.current.getBoundingClientRect();
     }
     
     const target =
@@ -116,13 +133,13 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
       vy: 0,
     };
     
-    if (options.onDragStart) {
-      options.onDragStart();
+    if (currentOptions.onDragStart) {
+      currentOptions.onDragStart();
     }
-  }, [options, reduceMotion, isDestroyed]);
+  }, []);
 
   const handlePointerMove = useCallback((e: Unified3DInputEvent) => {
-    if (!dragState.current.active || isDestroyed || reduceMotion) return;
+    if (!dragState.current.active || isDestroyedRef.current || reduceMotionRef.current) return;
     if (e.stopPropagation) e.stopPropagation();
 
     const touch = e.touches && e.touches.length > 0 ? e.touches[0] : undefined;
@@ -141,11 +158,12 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
     dragState.current.lastX = clientX;
     dragState.current.lastY = clientY;
 
-    if (options.onDragMove) {
+    const currentOptions = optionsRef.current;
+    if (currentOptions.onDragMove) {
       const norm = getNormalizedCoords(clientX, clientY);
-      options.onDragMove(norm, { vx: dragState.current.vx, vy: dragState.current.vy });
+      currentOptions.onDragMove(norm, { vx: dragState.current.vx, vy: dragState.current.vy });
     }
-  }, [options, reduceMotion, isDestroyed, getNormalizedCoords]);
+  }, [getNormalizedCoords]);
 
   const handlePointerUp = useCallback((e: Unified3DInputEvent) => {
     cachedRectRef.current = null;
@@ -168,10 +186,11 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
       vy = 0;
     }
 
-    if (options.onDragEnd) {
-      options.onDragEnd({ vx, vy });
+    const currentOptions = optionsRef.current;
+    if (currentOptions.onDragEnd) {
+      currentOptions.onDragEnd({ vx, vy });
     }
-  }, [options]);
+  }, []);
 
   const handlePointerLeave = useCallback((e: Unified3DInputEvent) => {
     cachedRectRef.current = null;
@@ -181,18 +200,20 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
   }, [handlePointerUp]);
 
   const destroy = useCallback(() => {
-    if (isDestroyed) return;
+    if (isDestroyedRef.current) return;
+    isDestroyedRef.current = true;
     setIsDestroyed(true);
     cachedRectRef.current = null;
     dragState.current.active = false;
-    if (options.onDestroy) options.onDestroy();
-  }, [isDestroyed, options]);
+    if (optionsRef.current.onDestroy) optionsRef.current.onDestroy();
+  }, []);
 
   const reconstruct = useCallback(() => {
-    if (!isDestroyed) return;
+    if (!isDestroyedRef.current) return;
+    isDestroyedRef.current = false;
     setIsDestroyed(false);
-    if (options.onReconstruct) options.onReconstruct();
-  }, [isDestroyed, options]);
+    if (optionsRef.current.onReconstruct) optionsRef.current.onReconstruct();
+  }, []);
 
   useEffect(() => {
     let timer: NodeJS.Timeout;
@@ -206,17 +227,29 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
     };
   }, [isDestroyed, options.reconstructTimeout, reconstruct]);
 
-  const pointerHandlers = {
-    onPointerDown: handlePointerDown,
-    onPointerMove: handlePointerMove,
-    onPointerUp: handlePointerUp,
-    onPointerCancel: handlePointerUp,
-    onPointerLeave: handlePointerLeave,
-    onTouchStart: handlePointerDown,
-    onTouchMove: handlePointerMove,
-    onTouchEnd: handlePointerUp,
-    onTouchCancel: handlePointerUp,
-  };
+  const pointerHandlers = useMemo(
+    () => ({
+      onPointerDown: handlePointerDown,
+      onPointerMove: handlePointerMove,
+      onPointerUp: handlePointerUp,
+      onPointerCancel: handlePointerUp,
+      onPointerLeave: handlePointerLeave,
+      onTouchStart: handlePointerDown,
+      onTouchMove: handlePointerMove,
+      onTouchEnd: handlePointerUp,
+      onTouchCancel: handlePointerUp,
+    }),
+    [handlePointerDown, handlePointerMove, handlePointerUp, handlePointerLeave]
+  );
+
+  const lifecycle = useMemo(
+    () => ({
+      isDestroyed,
+      destroy,
+      reconstruct,
+    }),
+    [isDestroyed, destroy, reconstruct]
+  );
 
   // Combine accessibility props with pointer events if both are needed on the same element
   // (like DOM elements in Framer Motion). But for R3F, they might be separated.
@@ -235,10 +268,6 @@ export function useUnified3DInput(options: UseUnified3DInputOptions) {
     mixedHandlers: interactiveProps, // Both combined (useful for DOM elements)
     AccessibleElements: hasAccessibility ? a11y.AccessibleElements : null,
     reduceMotion,
-    lifecycle: {
-      isDestroyed,
-      destroy,
-      reconstruct
-    }
+    lifecycle,
   };
 }

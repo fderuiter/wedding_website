@@ -227,4 +227,73 @@ describe('useUnified3DInput', () => {
     expect(result.current.AccessibleElements).not.toBeNull();
     expect((result.current.mixedHandlers as Record<string, unknown>)['aria-describedby']).toMatch(/^3d-instructions-/);
   });
+
+  it('preserves handler and lifecycle callback identities when passed a new inline options object on re-render', () => {
+    const domRef = { current: mockElement };
+    const firstDragMove = jest.fn();
+    const secondDragMove = jest.fn();
+    const firstDestroy = jest.fn();
+    const secondDestroy = jest.fn();
+
+    const { result, rerender } = renderHook(
+      ({ onDragMove, onDestroy }: { onDragMove: jest.Mock; onDestroy: jest.Mock }) =>
+        useUnified3DInput({
+          domRef,
+          onDragMove,
+          onDestroy,
+        }),
+      {
+        initialProps: {
+          onDragMove: firstDragMove,
+          onDestroy: firstDestroy,
+        },
+      }
+    );
+
+    const initialHandlers = result.current.handlers;
+    const initialLifecycle = result.current.lifecycle;
+
+    rerender({
+      onDragMove: secondDragMove,
+      onDestroy: secondDestroy,
+    });
+
+    expect(result.current.handlers).toBe(initialHandlers);
+    expect(result.current.handlers.onPointerDown).toBe(initialHandlers.onPointerDown);
+    expect(result.current.handlers.onPointerMove).toBe(initialHandlers.onPointerMove);
+    expect(result.current.handlers.onPointerUp).toBe(initialHandlers.onPointerUp);
+    expect(result.current.handlers.onPointerCancel).toBe(initialHandlers.onPointerCancel);
+    expect(result.current.handlers.onPointerLeave).toBe(initialHandlers.onPointerLeave);
+    expect(result.current.lifecycle).toBe(initialLifecycle);
+    expect(result.current.lifecycle.destroy).toBe(initialLifecycle.destroy);
+    expect(result.current.lifecycle.reconstruct).toBe(initialLifecycle.reconstruct);
+
+    // Invoking the preserved handlers calls the latest callbacks from the re-rendered options
+    act(() => {
+      result.current.handlers.onPointerDown({
+        clientX: 110,
+        clientY: 70,
+        target: mockElement,
+        stopPropagation: jest.fn(),
+      });
+      result.current.handlers.onPointerMove({
+        clientX: 160,
+        clientY: 90,
+        target: mockElement,
+        stopPropagation: jest.fn(),
+      });
+    });
+
+    expect(firstDragMove).not.toHaveBeenCalled();
+    expect(secondDragMove).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.lifecycle.destroy();
+    });
+
+    expect(firstDestroy).not.toHaveBeenCalled();
+    expect(secondDestroy).toHaveBeenCalledTimes(1);
+    expect(result.current.lifecycle.destroy).toBe(initialLifecycle.destroy);
+    expect(result.current.lifecycle.reconstruct).toBe(initialLifecycle.reconstruct);
+  });
 });

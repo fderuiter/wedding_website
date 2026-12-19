@@ -174,6 +174,16 @@ function preloadClaimFulfillmentHub() {
   });
 }
 
+const gridVariants = {
+  hidden: { opacity: 0, y: 30 },
+  visible: { opacity: 1, y: 0, transition: { staggerChildren: 0.08, duration: 0.7 } },
+};
+
+const cardVariants = {
+  hidden: { opacity: 0, y: 20 },
+  visible: { opacity: 1, y: 0, transition: { duration: 0.5 } },
+};
+
 export interface RegistryPageProps extends UseRegistryOptions {
   initialSession?: InitialGuestSession;
 }
@@ -611,15 +621,6 @@ function RegistryPageContent({
     }),
     [handleCloseClaimHub]
   );
-
-  const gridVariants = {
-    hidden: { opacity: 0, y: 30 },
-    visible: { opacity: 1, y: 0, transition: { staggerChildren: 0.08, duration: 0.7 } },
-  };
-  const cardVariants = {
-    hidden: { opacity: 0, y: 20 },
-    visible: { opacity: 1, y: 0, transition: { duration: 0.5 } },
-  };
 
   return (
     <ErrorBoundary title="Registry Error" message="An unexpected error occurred while displaying the registry.">
@@ -1217,8 +1218,8 @@ function RegistryPageContent({
                   cardCheckoutEnabled={cardCheckoutEnabled}
                   defaultPaymentHandleType={defaultPaymentHandleType}
                   defaultPaymentHandle={defaultPaymentHandle}
-                  onEdit={handleEdit}
-                  onDelete={handleDelete}
+                  onEdit={isAdmin ? handleEdit : undefined}
+                  onDelete={isAdmin ? handleDelete : undefined}
                 />
               </m.div>
             ))}
