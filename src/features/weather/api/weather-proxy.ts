@@ -1,6 +1,7 @@
 
 import { getAppConfig } from '@/lib/config';
 import { geocodeBestMatch } from '@/lib/geocoding';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { hasValidCoordinates } from '@/utils/maps';
 import {
   computeLiveForecastAvailableDate,
@@ -27,7 +28,7 @@ export async function getWeatherForecast() {
   if (hasValidCoordinates(config.latitude, config.longitude)) {
     LAT = config.latitude;
     LON = config.longitude;
-  } else if (process.env.STATIC_EXPORT !== 'true') {
+  } else if (!isStaticExportBuild()) {
     const geocoded = await geocodeBestMatch([
       config.venueAddress,
       config.venueCity,

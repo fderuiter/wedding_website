@@ -22,6 +22,7 @@ import SetupWizard from '@/components/setup/LazySetupWizard';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { cookies, headers } from 'next/headers';
 import { CSP_NONCE_HEADER, isValidCspNonce } from '@/lib/csp';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { generateThemeStylesheet } from '@/lib/theme/stylesheet';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
@@ -107,9 +108,7 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
-  const isStaticExport = process.env.STATIC_EXPORT === 'true' ||
-                         process.env.STATIC_EXPORT === '1' ||
-                         process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
 
   const [config, enforcedSession] = await Promise.all([
     getAppConfig(),

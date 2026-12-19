@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { getAppConfig } from '@/lib/config';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { getPresetTokens } from '@/lib/theme/presets';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
@@ -78,10 +79,6 @@ function normalizeNullablePostalValue(value: string | null | undefined): string 
   return trimmed.length > 0 ? trimmed : null;
 }
 
-function isStaticExportRuntime(): boolean {
-  return process.env.STATIC_EXPORT === 'true' || process.env.STATIC_EXPORT === '1';
-}
-
 function buildSampleContributorExclusionClause() {
   return {
     OR: [
@@ -139,7 +136,7 @@ export class ThankYouService {
     const where: Record<string, any> = {
       status: 'CONFIRMED',
     };
-    if (!isStaticExportRuntime()) {
+    if (!isStaticExportBuild()) {
       where.NOT = buildSampleContributorExclusionClause();
     }
     return where;
@@ -162,7 +159,7 @@ export class ThankYouService {
       where.status = { equals: contributorStatus!.trim(), mode: 'insensitive' };
     }
 
-    if (!isStaticExportRuntime()) {
+    if (!isStaticExportBuild()) {
       where.NOT = buildSampleContributorExclusionClause();
     }
 

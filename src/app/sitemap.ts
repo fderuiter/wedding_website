@@ -1,5 +1,6 @@
 import { MetadataRoute } from 'next';
 import { getAppConfig } from '@/lib/config';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   getValidatedCanonicalUrl,
   resolveRequestHost,
@@ -30,9 +31,7 @@ export const dynamic = 'force-static';
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   let siteUrl = 'http://localhost:3000';
-  const isStaticExport = process.env.STATIC_EXPORT === 'true' ||
-                         process.env.STATIC_EXPORT === '1' ||
-                         process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
 
   try {
     const config = await getAppConfig();

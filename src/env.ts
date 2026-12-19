@@ -4,6 +4,7 @@ import {
   isValidPostgresUrl,
   normalizePostgresUrl,
 } from './lib/postgres-url.js';
+import { isStaticExportBuild } from './lib/staticExport.js';
 
 function enforceProductionPostgresTlsRefinement(
   data: {
@@ -257,16 +258,13 @@ const isScriptRun = procArgv.some((arg: unknown) => typeof arg === 'string' && (
   arg.includes('preflight-')
 ));
 
-const isStaticExport = process.env.STATIC_EXPORT === 'true' ||
-                       process.env.STATIC_EXPORT === '1' ||
-                       process.env.npm_lifecycle_event === 'build:export';
+const isStaticExport = isStaticExportBuild();
 
 const isBuildTime = isEdge ||
                     isStaticExport ||
                     process.env.NEXT_PHASE === 'phase-production-build' ||
                     process.env.npm_lifecycle_event === 'build' ||
                     process.env.npm_lifecycle_event === 'build:docker' ||
-                    process.env.npm_lifecycle_event === 'build:export' ||
                     process.env.npm_lifecycle_event === 'prebuild' ||
                     process.env.npm_lifecycle_event === 'prisma:generate' ||
                     process.env.npm_lifecycle_event === 'db:seed' ||

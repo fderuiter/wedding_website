@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { NextConfig } from 'next';
+import { isStaticExportBuild } from './src/lib/staticExport.js';
 
 const configDir = typeof __dirname !== 'undefined'
   ? __dirname
@@ -42,9 +43,7 @@ const securityHeaders = [
   },
 ];
 
-const isStaticExport = process.env.STATIC_EXPORT === 'true' ||
-                       process.env.STATIC_EXPORT === '1' ||
-                       process.env.npm_lifecycle_event === 'build:export';
+const isStaticExport = isStaticExportBuild();
 
 const rawBasePath = process.env.NEXT_PUBLIC_BASE_PATH?.trim();
 const basePath = isStaticExport && rawBasePath && rawBasePath !== '/'

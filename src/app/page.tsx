@@ -17,7 +17,7 @@ import { ContentNodeSchema, isPrivateContentNode, type AppConfigDTO, type Conten
 import { enforceActiveGuestPageSession, getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { isFeatureEnabled } from '@/lib/modules';
 import { withPageQuery } from '@/lib/query-wrapper';
-import { isStaticExportBuild } from '@/lib/sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import type { InitialScheduleMeta } from '@/types/guestBootstrap';
 import { evaluateRsvpCutoff } from '@/utils/rsvpDeadline';
 import {

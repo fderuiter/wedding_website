@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { resolveActiveScene3D } from '@/lib/theme/scene3d';
 import { notFound } from 'next/navigation';
 import { isAdminRequest } from '@/core/auth/auth.server';
@@ -30,10 +31,7 @@ interface HeartPageProps {
 }
 
 export default async function HeartPage(props?: HeartPageProps) {
-  const isStaticExport =
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
   const [, config, resolvedSearchParams] = await Promise.all([
     enforceActiveGuestPageSession(),
     getAppConfig(),

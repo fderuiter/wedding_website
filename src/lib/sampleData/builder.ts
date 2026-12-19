@@ -109,14 +109,6 @@ export interface ArchetypeSeedData {
   subEvents: SeededSubEventRecord[];
 }
 
-export function isStaticExportBuild(): boolean {
-  return (
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export'
-  );
-}
-
 function deterministicDate(offsetMinutes: number): Date {
   return new Date(BASE_SEED_TIMESTAMP_MS + offsetMinutes * 60_000);
 }

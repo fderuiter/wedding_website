@@ -6,6 +6,7 @@ import type { ContentNodeDTO } from '@/features/content';
 import { withPageQuery } from '@/lib/query-wrapper';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
 import {
   buildDualOriginPhotoQrUrlsFromHeaders,
@@ -34,10 +35,7 @@ export const metadata: Metadata = {
  * @returns {Promise<JSX.Element>} The rendered standalone slideshow page.
  */
 export default async function PhotosSlideshowPage() {
-  const isStaticExport =
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
   const [, config] = await Promise.all([
     enforceActiveGuestPageSession(),
     getAppConfig(),

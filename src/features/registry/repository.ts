@@ -19,8 +19,8 @@ import {
   buildArchetypeSeedData,
   findSeededContributorWithItem,
   findSeededRegistryItemById,
-  isStaticExportBuild,
 } from '@/lib/sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import type {
   ActiveCatalogCapabilitiesSummary,
   GetCatalogMetadataOptions,

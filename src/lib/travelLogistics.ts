@@ -2,6 +2,7 @@ import { logisticsService } from '@/features/logistics';
 import { isPrivateContentNode, type ContentNodeDTO } from '@/features/content';
 import { withPageQuery } from '@/lib/query-wrapper';
 import { getCachedGeocodeBestMatch } from '@/lib/geocoding';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { scheduleVenueCoordinateBackfill } from '@/lib/venueCoordinateBackfill';
 import {
   hasValidCoordinates,
@@ -47,7 +48,7 @@ export function resolveVenueLocationFromConfig(
   if (hasValidCoordinates(config.latitude, config.longitude)) {
     resolvedCenter = [config.latitude as number, config.longitude as number];
     hasExactVenuePin = true;
-  } else if (process.env.STATIC_EXPORT !== 'true') {
+  } else if (!isStaticExportBuild()) {
     const venueAddressParts = [
       config.venueName,
       config.venueAddress,

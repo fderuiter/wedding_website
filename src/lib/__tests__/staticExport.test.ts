@@ -1,4 +1,5 @@
 import { getAppConfig, STATIC_MOCK_CONFIG, isSiteInitialized } from '../config';
+import { isStaticExportBuild } from '../staticExport';
 import { attractionsRepository } from '@/features/attractions';
 import { contentRepository, contentService } from '@/features/content';
 // eslint-disable-next-line no-restricted-imports
@@ -339,6 +340,67 @@ describe('Dual-mode static export mock adapter', () => {
     expect(members[0].photo?.url).toBeTruthy();
     expect(members.some((m) => m.side === 'BRIDE')).toBe(true);
     expect(members.some((m) => m.side === 'GROOM')).toBe(true);
+  });
+});
+
+describe('isStaticExportBuild', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    process.env = { ...originalEnv };
+    delete process.env.STATIC_EXPORT;
+    delete process.env.npm_lifecycle_event;
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it('returns true when STATIC_EXPORT is "true"', () => {
+    process.env.STATIC_EXPORT = 'true';
+    expect(isStaticExportBuild()).toBe(true);
+  });
+
+  it('returns true when STATIC_EXPORT is "1"', () => {
+    process.env.STATIC_EXPORT = '1';
+    expect(isStaticExportBuild()).toBe(true);
+  });
+
+  it('returns true when npm_lifecycle_event is "build:export"', () => {
+    process.env.npm_lifecycle_event = 'build:export';
+    expect(isStaticExportBuild()).toBe(true);
+  });
+
+  it('returns false when unset or set to non-truthy values', () => {
+    expect(isStaticExportBuild()).toBe(false);
+
+    process.env.STATIC_EXPORT = 'false';
+    expect(isStaticExportBuild()).toBe(false);
+
+    process.env.STATIC_EXPORT = '0';
+    expect(isStaticExportBuild()).toBe(false);
+
+    delete process.env.STATIC_EXPORT;
+    process.env.npm_lifecycle_event = 'build';
+    expect(isStaticExportBuild()).toBe(false);
+  });
+
+  it('returns false safely when process is undefined', () => {
+    const originalProcess = globalThis.process;
+    try {
+      Object.defineProperty(globalThis, 'process', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
+      expect(isStaticExportBuild()).toBe(false);
+    } finally {
+      Object.defineProperty(globalThis, 'process', {
+        value: originalProcess,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });
 

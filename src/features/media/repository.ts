@@ -4,7 +4,8 @@ import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { MediaDTO, MediaSchema } from './schemas';
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
-import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
+import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { logger } from '@/lib/logger';
 import {
   clearUploadAccessCache,

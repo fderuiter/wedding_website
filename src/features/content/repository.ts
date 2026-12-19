@@ -18,7 +18,8 @@ import { ContentNodeSchema, PhotoNodeSchema, PhotoDataSchema, AppConfigSchema, C
 import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
-import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
+import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   clearUploadAccessCache,
   extractAssetUrlFromNodeData,
