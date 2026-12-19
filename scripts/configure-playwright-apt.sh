@@ -30,15 +30,25 @@ write_priv_file() {
   fi
 }
 
+run_bounded() {
+  local seconds="$1"
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    run_priv timeout "${seconds}s" "$@"
+  else
+    run_priv "$@"
+  fi
+}
+
 # 1. Quiesce background APT/dpkg/PackageKit timers and wait (bounded) for active locks on live hosts.
 if [ "$APT_ROOT_DIR" = "/" ]; then
   if command -v systemctl >/dev/null 2>&1; then
-    run_priv systemctl stop \
+    run_bounded 15 systemctl stop \
       apt-daily.timer \
       apt-daily-upgrade.timer \
       unattended-upgrades.service \
       packagekit.service 2>/dev/null || true
-    run_priv systemctl kill --kill-who=all \
+    run_bounded 15 systemctl kill --kill-who=all \
       apt-daily.service \
       apt-daily-upgrade.service \
       unattended-upgrades.service \
@@ -59,7 +69,7 @@ if [ "$APT_ROOT_DIR" = "/" ]; then
   fi
 
   if command -v dpkg >/dev/null 2>&1; then
-    run_priv env DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
+    run_bounded 30 env DEBIAN_FRONTEND=noninteractive dpkg --configure -a 2>/dev/null || true
   fi
 
   # Persist Noninteractive in debconf database so `sudo -- sh -c "apt-get ..."` inside
@@ -238,9 +248,12 @@ printf '%s\n' \
   'Acquire::Retries "2";' \
   'Acquire::http::Timeout "10";' \
   'Acquire::https::Timeout "10";' \
+  'Acquire::http::Pipeline-Depth "0";' \
+  'Acquire::https::Pipeline-Depth "0";' \
+  'Acquire::http::ConnectionAttemptDelayMsec "500";' \
   'APT::Install-Recommends "false";' \
   'APT::Install-Suggests "false";' \
   'DPkg::Lock::Timeout "60";' \
   'Dpkg::Use-Pty "0";' \
-  'Dpkg::Options { "--force-confdef"; "--force-confold"; };' \
+  'Dpkg::Options { "--force-confdef"; "--force-confold"; "--force-unsafe-io"; };' \
   | write_priv_file "${ROOT_PREFIX}/etc/apt/apt.conf.d/99playwright-ci"

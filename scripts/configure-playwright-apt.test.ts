@@ -218,6 +218,9 @@ describe('scripts/configure-playwright-apt.sh', () => {
       expect(aptConf).toContain('Acquire::Languages "none";');
       expect(aptConf).toContain('Dpkg::Use-Pty "0";');
       expect(aptConf).toContain('Acquire::Retries "2";');
+      expect(aptConf).toContain('Acquire::http::Pipeline-Depth "0";');
+      expect(aptConf).toContain('Acquire::https::Pipeline-Depth "0";');
+      expect(aptConf).toContain('"--force-unsafe-io"');
     } finally {
       sandbox.cleanup();
     }

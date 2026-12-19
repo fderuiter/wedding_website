@@ -1482,11 +1482,8 @@ describe('ThankYouNotesPage', () => {
     const skipCheckbox = screen.getByLabelText('Skip unaddressed labels') as HTMLInputElement;
     expect(skipCheckbox.checked).toBe(true);
 
-    // 2. Invitation catalog is lazy-loaded when a linking workflow opens, then matched address-collection banner renders and merges cleanly
-    expect(screen.queryByTestId('matched-households-banner')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    // 2. Invitation catalog is eagerly loaded on mount, so matched address-collection banner renders immediately and merges cleanly
     const banner = await screen.findByTestId('matched-households-banner');
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(banner).toHaveTextContent('1 guest address submission matched invited households');
     fireEvent.click(
       within(banner).getByRole('button', { name: /Review & Merge into Households/i })
@@ -1921,7 +1918,7 @@ describe('ThankYouNotesPage', () => {
     }
   });
 
-  it('does not fetch the 500-row invitation catalog on mount and deduplicates catalog fetches across repeated linking workflows', async () => {
+  it('fetches the 500-row invitation catalog eagerly on mount and deduplicates catalog fetches across repeated linking workflows', async () => {
     (global.fetch as jest.Mock).mockImplementation((url: string) => {
       if (url.includes('/api/admin/invitation-codes/catalog?limit=500')) {
         return Promise.resolve({
@@ -1976,21 +1973,22 @@ describe('ThankYouNotesPage', () => {
         String(url).includes('/api/registry/items')
       );
 
-    // Zero catalog or registry fetches on initial mount
-    expect(getCatalogCalls()).toHaveLength(0);
-    expect(getRegistryCalls()).toHaveLength(0);
-
-    // First edit opens linking workflow -> triggers 1 catalog fetch and 0 registry fetches
-    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    // 1 eager catalog fetch on mount (with AbortSignal), 0 registry fetches until offline form opens
     await waitFor(() => {
       expect(getCatalogCalls()).toHaveLength(1);
     });
     expect(getCatalogCalls()[0][1]).toEqual({ signal: expect.any(AbortSignal) });
     expect(getRegistryCalls()).toHaveLength(0);
 
-    // Cancel and open edit on another row -> still 0 registry fetches
+    // Opening linking workflows deduplicates the catalog fetch and triggers 0 registry fetches
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    expect(getCatalogCalls()).toHaveLength(1);
+    expect(getRegistryCalls()).toHaveLength(0);
+
+    // Cancel and open edit on another row -> still 1 catalog fetch and 0 registry fetches
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Bob Smith' }));
+    expect(getCatalogCalls()).toHaveLength(1);
     expect(getRegistryCalls()).toHaveLength(0);
 
     // Opening offline gift form triggers 1 lookup-mode registry fetch while reusing catalog
@@ -2232,6 +2230,12 @@ describe('ThankYouNotesPage', () => {
       expect(renderedIds).toEqual([]);
 
       fireEvent.click(within(dialog0).getByRole('button', { name: 'Cancel' }));
+      const discardEmailDialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(discardEmailDialog).getByRole('button', { name: 'Confirm' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+
       fireEvent.click(screen.getByRole('button', { name: 'Send Email for Contributor 1' }));
       const dialog1 = await screen.findByRole('dialog');
       expect(within(dialog1).getByLabelText('Recipient Email')).toHaveValue(
@@ -2272,10 +2276,14 @@ describe('ThankYouNotesPage', () => {
       expect(householdAbortSignals).toHaveLength(1);
       expect(householdAbortSignals[0]?.aborted).toBe(false);
 
-      // Switching edit to row 1 aborts row 0's active household search and does not re-render rows 2..49
+      // Switching edit to row 1 prompts discard confirmation; confirming aborts row 0's active household search and does not re-render rows 2..49
       renderedIds.length = 0;
       fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Contributor 1' }));
-      expect(householdAbortSignals[0]?.aborted).toBe(true);
+      const discardRowDialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(discardRowDialog).getByRole('button', { name: 'Confirm' }));
+      await waitFor(() => {
+        expect(householdAbortSignals[0]?.aborted).toBe(true);
+      });
       const unaffectedDuringSwitch = renderedIds.filter(
         (id) => id !== 'thank-you-row-c-0' && id !== 'thank-you-row-c-1'
       );
@@ -2292,6 +2300,576 @@ describe('ThankYouNotesPage', () => {
       renderedIds.length = 0;
       fireEvent.click(screen.getByLabelText('Select contributor Contributor 0'));
       expect(renderedIds).toEqual(['thank-you-row-c-0']);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('aborts in-flight eager invitation catalog request on unmount', async () => {
+    let catalogSignal: AbortSignal | undefined;
+
+    (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+      if (url.includes('/api/admin/invitation-codes/catalog')) {
+        catalogSignal = options?.signal ?? undefined;
+        return new Promise(() => {});
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => mockData,
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    const { unmount } = render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(catalogSignal).toBeDefined();
+    });
+    expect(catalogSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(catalogSignal?.aborted).toBe(true);
+  });
+
+  it('warns before Avery PDF export when skipUnaddressedLabels is checked and unmerged address matches exist', async () => {
+    const matchedCatalog = [
+      {
+        id: 'inv-chen',
+        code: 'CHEN2026',
+        guestName: 'David Chen',
+        householdName: 'The Chen Family',
+        email: 'david@example.com',
+        partyTags: ['Groom'],
+      },
+      {
+        id: 'addr-chen',
+        code: 'ADDR1001',
+        guestName: 'David Chen',
+        email: 'david@example.com',
+        addressLine1: '100 Main St',
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78701',
+        partyTags: ['address-collection'],
+      },
+      {
+        id: 'inv-rivera',
+        code: 'RIVERA26',
+        guestName: 'Elena Rivera',
+        householdName: 'Elena Rivera',
+        email: 'elena@example.com',
+        partyTags: ['Bride'],
+      },
+      {
+        id: 'addr-rivera',
+        code: 'ADDR1002',
+        guestName: 'Elena Rivera',
+        email: 'elena@example.com',
+        addressLine1: '200 Oak Ave',
+        city: 'Austin',
+        state: 'TX',
+        zipCode: '78702',
+        partyTags: ['address-collection'],
+      },
+    ];
+
+    (global.fetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.includes('/api/admin/invitation-codes/catalog')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { items: matchedCatalog } }),
+        });
+      }
+      if (url.includes('/api/admin/thank-you-notes/export-labels')) {
+        return Promise.resolve(
+          new Response('%PDF-1.4 mock', {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/pdf',
+              'Content-Disposition': 'attachment; filename="thank-you-labels.pdf"',
+            },
+          })
+        );
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => mockData,
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    const clickSpy = jest.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      render(
+        <ToastProvider>
+          <ThankYouNotesPage />
+        </ToastProvider>
+      );
+
+      // Banner renders on initial mount without opening an editor
+      const banner = await screen.findByTestId('matched-households-banner');
+      expect(banner).toHaveTextContent('2 guest address submissions matched invited households');
+
+      const trigger = screen.getByRole('button', { name: /Export Address Labels/i });
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByRole('menuitem', { name: /Avery 5160 PDF/i }));
+
+      // Confirmation warning appears stating unmerged count
+      const warningDialog = await screen.findByRole('alertdialog');
+      expect(warningDialog).toHaveTextContent(
+        /2 matched guest address submissions have not been merged/i
+      );
+
+      // Cancel aborts PDF download
+      fireEvent.click(within(warningDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(global.fetch).not.toHaveBeenCalledWith(
+        expect.stringContaining('/api/admin/thank-you-notes/export-labels')
+      );
+
+      // Trigger again (Avery 5163) and Confirm proceeds with PDF download
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByRole('menuitem', { name: /Avery 5163 PDF/i }));
+      const confirmDialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Confirm' }));
+
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/api/admin/thank-you-notes/export-labels?template=avery_5163')
+        );
+      });
+
+      // Unchecking "Skip unaddressed labels" exports without prompting
+      fireEvent.click(screen.getByLabelText('Skip unaddressed labels'));
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByRole('menuitem', { name: /Avery 5160 PDF/i }));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          expect.stringContaining(
+            '/api/admin/thank-you-notes/export-labels?template=avery_5160&skipUnaddressed=false'
+          )
+        );
+      });
+    } finally {
+      clickSpy.mockRestore();
+    }
+  });
+
+  it('guards dirty ThankYouRowEditor drafts across Cancel, row switch, status tabs, lifecycle toggle, search input, and pagination', async () => {
+    (global.fetch as jest.Mock).mockImplementation((url: string) => {
+      if (url.includes('/api/admin/invitation-codes/catalog')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { items: [] } }),
+        });
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            ...mockData,
+            pagination: {
+              page: 1,
+              pageSize: 2,
+              totalItems: 4,
+              totalPages: 2,
+            },
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+    });
+
+    // Open Alice Johnson editor and make it dirty
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    const noteTextarea = screen.getByLabelText('Thank-you note message for Alice Johnson');
+    fireEvent.change(noteTextarea, { target: { value: 'Unsaved heartfelt draft' } });
+
+    // 1. Clicking Cancel prompts; cancelling keeps editor mounted and draft intact
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    let alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Thank-you note message for Alice Johnson')).toHaveValue(
+      'Unsaved heartfelt draft'
+    );
+
+    // 2. Switching to Bob Smith prompts; cancelling preserves Alice's draft
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Bob Smith' }));
+    alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Thank-you note message for Alice Johnson')).toHaveValue(
+      'Unsaved heartfelt draft'
+    );
+
+    // 3. Clicking status tab prompts; cancelling preserves draft and stays on All
+    fireEvent.click(screen.getByRole('tab', { name: 'Sent' }));
+    alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByLabelText('Thank-you note message for Alice Johnson')).toHaveValue(
+      'Unsaved heartfelt draft'
+    );
+
+    // 4. Toggling Confirmed gifts only switch prompts; cancelling preserves draft
+    fireEvent.click(screen.getByRole('switch', { name: 'Confirmed gifts only' }));
+    alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole('switch', { name: 'Confirmed gifts only' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(screen.getByLabelText('Thank-you note message for Alice Johnson')).toHaveValue(
+      'Unsaved heartfelt draft'
+    );
+
+    // 5. Typing in main search prompts before debounced reload; cancelling preserves draft & search value
+    const searchInput = screen.getByPlaceholderText('Search contributor name or gift item...');
+    fireEvent.change(searchInput, { target: { value: 'Bob' } });
+    alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(searchInput).toHaveValue('');
+    expect(screen.getByLabelText('Thank-you note message for Alice Johnson')).toHaveValue(
+      'Unsaved heartfelt draft'
+    );
+
+    // 6. Clicking pagination Next prompts; cancelling preserves draft; confirming discards and navigates
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Thank-you note message for Alice Johnson')).toHaveValue(
+      'Unsaved heartfelt draft'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    alertDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(alertDialog).getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('page=2'),
+        { signal: expect.any(AbortSignal) }
+      );
+    });
+    expect(
+      screen.queryByLabelText('Thank-you note message for Alice Johnson')
+    ).not.toBeInTheDocument();
+  });
+
+  it('guards dirty drafts in ThankYouEmailComposerModal on Escape, backdrop, and Cancel, and prefixes send-email with NEXT_PUBLIC_BASE_PATH', async () => {
+    const prevBasePath = process.env.NEXT_PUBLIC_BASE_PATH;
+    process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
+
+    try {
+      (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: { items: [] } }),
+          });
+        }
+        if (
+          url === '/wedding_website/demo/api/admin/thank-you-notes/c1/send-email' &&
+          options?.method === 'POST'
+        ) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              success: true,
+              data: {
+                mode: 'send',
+                to: 'alice@example.com',
+              },
+            }),
+          });
+        }
+        if (url.includes('/api/admin/thank-you-notes')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => mockData,
+          });
+        }
+        return Promise.reject(new Error(`Unexpected URL: ${url}`));
+      });
+
+      render(
+        <ToastProvider>
+          <ThankYouNotesPage />
+        </ToastProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send Email for Alice Johnson' }));
+      const dialog = await screen.findByRole('dialog');
+
+      // Make email subject dirty
+      fireEvent.change(within(dialog).getByLabelText('Email Subject'), {
+        target: { value: 'Custom Subject Line' },
+      });
+
+      // 1. Pressing Escape prompts dirty-close confirmation; cancelling keeps modal open
+      fireEvent.keyDown(document, { key: 'Escape' });
+      let confirmDialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(within(screen.getByRole('dialog')).getByLabelText('Email Subject')).toHaveValue(
+        'Custom Subject Line'
+      );
+
+      // 2. Clicking Cancel button invokes Dialog dirty-close guard; cancelling preserves draft
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+      confirmDialog = await screen.findByRole('alertdialog');
+      fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+      });
+      expect(within(screen.getByRole('dialog')).getByLabelText('Email Subject')).toHaveValue(
+        'Custom Subject Line'
+      );
+
+      // 3. Sending email calls withBasePath URL and closes cleanly without dirty prompt
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', { name: 'Send Thank-You Email' })
+      );
+      await waitFor(() => {
+        expect(global.fetch).toHaveBeenCalledWith(
+          '/wedding_website/demo/api/admin/thank-you-notes/c1/send-email',
+          expect.objectContaining({ method: 'POST' })
+        );
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      });
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    } finally {
+      if (prevBasePath === undefined) {
+        delete process.env.NEXT_PUBLIC_BASE_PATH;
+      } else {
+        process.env.NEXT_PUBLIC_BASE_PATH = prevBasePath;
+      }
+    }
+  });
+
+  it('hands off keyboard focus deterministically between ThankYouContributorRow and ThankYouRowEditor on Link Address, Edit, Cancel, and Save', async () => {
+    let aliceAddressLine1: string | null = null;
+
+    (global.fetch as jest.Mock).mockImplementation((url: string, options?: RequestInit) => {
+      if (url.includes('/api/admin/invitation-codes/catalog')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true, data: { items: [] } }),
+        });
+      }
+      if (url.endsWith('/api/admin/thank-you-notes/c1') && options?.method === 'PATCH') {
+        const parsed = JSON.parse(String(options.body));
+        aliceAddressLine1 = parsed.addressLine1 ?? null;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ success: true }),
+        });
+      }
+      if (url.includes('/api/admin/thank-you-notes')) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            ...mockData,
+            items: [
+              {
+                ...mockData.items[0],
+                addressLine1: aliceAddressLine1,
+              },
+              mockData.items[1],
+            ],
+          }),
+        });
+      }
+      return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+    });
+
+    render(
+      <ToastProvider>
+        <ThankYouNotesPage />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+    });
+
+    // 1. Link Address focuses #edit-household-c1, Cancel restores focus to Link Address button
+    fireEvent.click(screen.getByRole('button', { name: 'Link Address for Alice Johnson' }));
+    const householdSelect = screen.getByLabelText('Household address for Alice Johnson');
+    expect(householdSelect).toHaveAttribute('id', 'edit-household-c1');
+    expect(document.activeElement).toBe(householdSelect);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Link Address for Alice Johnson' })
+    );
+
+    // 2. Edit focuses note textarea, Cancel restores focus to Edit button
+    fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+    const noteTextarea = screen.getByLabelText('Thank-you note message for Alice Johnson');
+    expect(document.activeElement).toBe(noteTextarea);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' })
+    );
+
+    // 3. Link Address -> add street address -> Save -> Link Address button disappears, focus falls back to Edit button (never document.body)
+    fireEvent.click(screen.getByRole('button', { name: 'Link Address for Alice Johnson' }));
+    fireEvent.change(screen.getByLabelText('Address Line 1 for Alice Johnson'), {
+      target: { value: '123 Maple St' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('resolved-address-c1')).toHaveTextContent('123 Maple St');
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' })
+      );
+    });
+  });
+
+  it('announces household search loading, match counts, and visible zero-match empty state via a permanently mounted LiveStatusRegion with zero axe violations', async () => {
+    jest.useFakeTimers();
+    try {
+      (global.fetch as jest.Mock).mockImplementation((url: string) => {
+        if (url.includes('/api/admin/invitation-codes/catalog?search=Chen')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              data: {
+                items: [
+                  { id: 'inv-1', code: 'CHEN1', guestName: 'David Chen' },
+                  { id: 'inv-2', code: 'CHEN2', guestName: 'Maya Chen' },
+                ],
+              },
+            }),
+          });
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog?search=Chne')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({
+              data: {
+                items: [],
+              },
+            }),
+          });
+        }
+        if (url.includes('/api/admin/invitation-codes/catalog')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => ({ success: true, data: { items: [] } }),
+          });
+        }
+        if (url.includes('/api/admin/thank-you-notes')) {
+          return Promise.resolve({
+            ok: true,
+            json: async () => mockData,
+          });
+        }
+        return Promise.reject(new Error(`Unknown endpoint: ${url}`));
+      });
+
+      const { container } = render(
+        <ToastProvider>
+          <ThankYouNotesPage />
+        </ToastProvider>
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('Alice Johnson')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Edit thank-you note for Alice Johnson' }));
+
+      // LiveStatusRegion is permanently mounted before any search query is entered
+      const liveRegion = screen.getByTestId('household-search-status-c1');
+      expect(liveRegion).toHaveAttribute('role', 'status');
+      expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+      expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+      expect(liveRegion).toHaveClass('sr-only');
+      expect(liveRegion).toHaveTextContent('');
+
+      // Typing shows visible "Searching households..." in the mounted live region
+      const searchInput = screen.getByLabelText('Search guest household for Alice Johnson');
+      fireEvent.change(searchInput, { target: { value: 'Chen' } });
+      expect(liveRegion).toHaveTextContent('Searching households...');
+      expect(liveRegion).not.toHaveClass('sr-only');
+
+      // Resolving with 2 matches announces "2 matching households found"
+      await act(async () => {
+        jest.advanceTimersByTime(250);
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(liveRegion).toHaveTextContent('2 matching households found');
+      });
+      expect(liveRegion).toHaveClass('sr-only');
+
+      // Resolving with 0 matches visibly shows "No matching households found"
+      fireEvent.change(searchInput, { target: { value: 'Chne' } });
+      expect(liveRegion).toHaveTextContent('Searching households...');
+      await act(async () => {
+        jest.advanceTimersByTime(250);
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(liveRegion).toHaveTextContent('No matching households found');
+      });
+      expect(liveRegion).not.toHaveClass('sr-only');
+
+      jest.useRealTimers();
+      expect(await axe(container)).toHaveNoViolations();
     } finally {
       jest.useRealTimers();
     }

@@ -565,11 +565,12 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     };
     const playwrightActionSteps = setupPlaywrightAction.runs?.steps ?? [];
     const actionCacheIdx = playwrightActionSteps.findIndex((step) => step.id === 'playwright-chromium-cache');
+    const actionInstallIdx = playwrightActionSteps.findIndex(
+      (step) => step.run === 'npx playwright install chromium'
+    );
+    const actionCheckOsDepsIdx = playwrightActionSteps.findIndex((step) => step.id === 'playwright-os-deps');
     const actionAptIdx = playwrightActionSteps.findIndex(
       (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
-    );
-    const actionInstallIdx = playwrightActionSteps.findIndex(
-      (step) => step.run === 'npx playwright install --with-deps chromium'
     );
     const actionInstallDepsIdx = playwrightActionSteps.findIndex(
       (step) => step.run === 'npx playwright install-deps chromium'
@@ -582,14 +583,20 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(playwrightActionSteps[actionCacheIdx]?.with?.key).toBe(
       "${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}"
     );
-    expect(actionAptIdx).toBeGreaterThan(actionCacheIdx);
-    expect(actionInstallIdx).toBeGreaterThan(actionAptIdx);
+    expect(actionInstallIdx).toBeGreaterThan(actionCacheIdx);
     expect(playwrightActionSteps[actionInstallIdx]?.if).toBe(
       "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
     );
-    expect(actionInstallDepsIdx).toBeGreaterThan(actionInstallIdx);
+    expect(actionCheckOsDepsIdx).toBeGreaterThan(actionInstallIdx);
+    expect(playwrightActionSteps[actionCheckOsDepsIdx]?.if).toBeUndefined();
+    expect(playwrightActionSteps[actionCheckOsDepsIdx]?.run).toContain('chromium.launch(');
+    expect(actionAptIdx).toBeGreaterThan(actionCheckOsDepsIdx);
+    expect(playwrightActionSteps[actionAptIdx]?.if).toBe(
+      "steps.playwright-os-deps.outputs.installed != 'true'"
+    );
+    expect(actionInstallDepsIdx).toBeGreaterThan(actionAptIdx);
     expect(playwrightActionSteps[actionInstallDepsIdx]?.if).toBe(
-      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
+      "steps.playwright-os-deps.outputs.installed != 'true'"
     );
 
     expect(alignDemoIdx).toBeGreaterThan(fallbackPlaywrightIdx);
