@@ -532,6 +532,90 @@ describe('DemoToolbar & DemoProvider', () => {
     expect(mockPush).toHaveBeenCalledWith('/admin/dashboard/seating-chart');
   });
 
+  it('exits setup mode to guest and navigates when clicking Interactive 3D or Gift Registry', async () => {
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    // Switch to setup mode and click Interactive 3D
+    fireEvent.click(screen.getByTestId('demo-persona-setup'));
+    expect(screen.getByTestId('demo-persona-setup')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('demo-explore-heart'));
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith('/heart');
+
+    // Switch back to setup mode and click Gift Registry
+    mockPush.mockClear();
+    fireEvent.click(screen.getByTestId('demo-persona-setup'));
+    expect(screen.getByTestId('demo-persona-setup')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('demo-explore-registry'));
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).toHaveBeenCalledTimes(1);
+    expect(mockPush).toHaveBeenCalledWith('/registry');
+  });
+
+  it('exits setup mode and hides aria-current while in setup mode when already on /heart or /registry', async () => {
+    mockPathname = '/heart';
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    const heartLink = screen.getByTestId('demo-explore-heart');
+    expect(heartLink).toHaveAttribute('aria-current', 'page');
+
+    // Entering setup mode clears aria-current on Explore links
+    fireEvent.click(screen.getByTestId('demo-persona-setup'));
+    expect(screen.getByTestId('demo-persona-setup')).toHaveAttribute('aria-pressed', 'true');
+    expect(heartLink).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('demo-explore-registry')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('demo-explore-seating')).not.toHaveAttribute('aria-current');
+
+    // Clicking the same route Explore link still exits setup mode and restores aria-current
+    fireEvent.click(heartLink);
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).toHaveBeenCalledWith('/heart');
+    expect(heartLink).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('exits setup mode without router.push on modifier or middle clicks of non-admin Explore links', async () => {
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    // Modifier click (Cmd/Meta) in setup mode
+    fireEvent.click(screen.getByTestId('demo-persona-setup'));
+    expect(screen.getByTestId('demo-persona-setup')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('demo-explore-heart'), { metaKey: true });
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Middle click (button: 1) in setup mode
+    fireEvent.click(screen.getByTestId('demo-persona-setup'));
+    expect(screen.getByTestId('demo-persona-setup')).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByTestId('demo-explore-registry'), { button: 1 });
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('keeps admin persona when clicking Interactive 3D or Gift Registry in admin mode', async () => {
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('demo-persona-admin'));
+    expect(screen.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
+    mockPush.mockClear();
+
+    fireEvent.click(screen.getByTestId('demo-explore-heart'));
+    expect(screen.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('demo-explore-registry'));
+    expect(screen.getByTestId('demo-persona-admin')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
   it('navigates back to / when switching to Invited Guest from an /admin route and stays on /admin when already there', async () => {
     mockPathname = '/admin/dashboard/seating-chart';
     renderDemoShell(true);

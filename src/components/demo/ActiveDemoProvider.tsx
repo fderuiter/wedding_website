@@ -178,6 +178,21 @@ export default function ActiveDemoProvider({
     getHydrationServerSnapshot,
   );
 
+  const prevPathnameRef = useRef(pathname);
+
+  // Clear setup mode when navigating to a different route (e.g. via browser
+  // history) while keeping initial mount and same-URL reloads in setup mode.
+  useEffect(() => {
+    if (prevPathnameRef.current === pathname) {
+      return;
+    }
+    prevPathnameRef.current = pathname;
+    const store = getActiveStore();
+    if (store?.getSnapshot().persona === 'setup') {
+      store.setPersona('guest');
+    }
+  }, [pathname]);
+
   // Synchronize client seed dates after mount so returning sessions with
   // expired default dates refresh against the visitor's live clock.
   useEffect(() => {

@@ -261,7 +261,12 @@ export function DemoToolbar() {
                 Explore:
               </span>
               {EXPLORE_LINKS.map((item) => {
-                const isCurrent = normalizedPathname === item.href;
+                const isCurrent = persona !== 'setup' && normalizedPathname === item.href;
+                const targetPersona: DemoPersona | null = item.requiresAdmin
+                  ? 'admin'
+                  : persona === 'setup'
+                    ? 'guest'
+                    : null;
                 return (
                   <Link
                     key={item.href}
@@ -269,22 +274,22 @@ export function DemoToolbar() {
                     data-testid={item.testId}
                     aria-current={isCurrent ? 'page' : undefined}
                     onClick={
-                      item.requiresAdmin
+                      targetPersona
                         ? (e) => {
                           if (
                             e.metaKey ||
-                              e.ctrlKey ||
-                              e.shiftKey ||
-                              e.altKey ||
-                              e.button !== 0
+                            e.ctrlKey ||
+                            e.shiftKey ||
+                            e.altKey ||
+                            e.button !== 0
                           ) {
-                            if (persona !== 'admin') {
-                              setPersona('admin', { skipNavigation: true });
+                            if (persona !== targetPersona) {
+                              setPersona(targetPersona, { skipNavigation: true });
                             }
                             return;
                           }
                           e.preventDefault();
-                          setPersona('admin', { navigateTo: item.href });
+                          setPersona(targetPersona, { navigateTo: item.href });
                         }
                         : undefined
                     }

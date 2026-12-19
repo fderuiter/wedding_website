@@ -251,4 +251,89 @@ describe('ActiveDemoProvider themeTokens persistence and reset', () => {
     });
     expect(mockPush).toHaveBeenCalledWith('/');
   });
+
+  it('exits setup mode to guest without calling router.push when pathname changes', async () => {
+    const store = installStaticDemoFetchRouter();
+    store?.setPersona('setup');
+    mockPathname = '/heart';
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    // Initial mount on /heart keeps setup persona active
+    expect(screen.getByTestId('persona')).toHaveTextContent('setup');
+    expect(mockPush).not.toHaveBeenCalled();
+
+    // Navigating to a different route clears setup mode to guest without router.push
+    mockPathname = '/registry';
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona')).toHaveTextContent('guest');
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it('preserves setup mode on initial mount and same-URL reload when pathname does not change', async () => {
+    const store = installStaticDemoFetchRouter();
+    store?.setPersona('setup');
+    mockPathname = '/registry';
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    expect(screen.getByTestId('persona')).toHaveTextContent('setup');
+
+    // Simulate reloading on the same URL
+    unmount();
+
+    const freshQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={freshQueryClient}>
+        <ThemeProvider config={{ themePreset: 'classic', themeTokens: {} }}>
+          <ActiveDemoProvider context={DemoContext}>
+            <ThemeInspector />
+          </ActiveDemoProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('persona')).toHaveTextContent('setup');
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+  });
 });
