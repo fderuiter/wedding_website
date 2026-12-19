@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { createPageMetadata } from '@/app/metadata';
-import { isStaticExportBuild } from '@/core/auth/adminPageGuard';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';

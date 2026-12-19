@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { isIP } from 'node:net';
 import { NextRequest, NextResponse } from 'next/server';
 import type { Pool, QueryResultRow } from 'pg';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   verifyAdminToken,
   verifyCachedAdminCookieCandidate,
@@ -698,10 +699,6 @@ function hashAuthLockoutKey(rawKey: string): string {
   return crypto.createHmac('sha256', secret).update(rawKey).digest('hex');
 }
 
-function isStaticExportMode(): boolean {
-  return process.env.STATIC_EXPORT === 'true' || process.env.STATIC_EXPORT === '1';
-}
-
 function isMockedFunction(fn: unknown): boolean {
   return Boolean(
     fn &&
@@ -712,7 +709,7 @@ function isMockedFunction(fn: unknown): boolean {
 }
 
 function resolveActivePgPool(poolOverride?: Pool | null): Pool | undefined {
-  if (isStaticExportMode()) {
+  if (isStaticExportBuild()) {
     return undefined;
   }
   if (poolOverride !== undefined) {

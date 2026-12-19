@@ -7,6 +7,7 @@ import {
 } from '@/core/auth/guestSearch.server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   ADDRESS_COLLECTION_TAG,
   hasAddressCollectionTag,
@@ -1051,8 +1052,7 @@ export class BroadcastService {
     isPublicSubEvent: boolean;
     hasHouseholdMembers: boolean;
   }> {
-    const rawStaticExport = process.env.STATIC_EXPORT;
-    const excludeSampleGuests = rawStaticExport !== 'true' && rawStaticExport !== '1';
+    const excludeSampleGuests = !isStaticExportBuild();
     const hasHouseholdMembers =
       typeof (prisma as unknown as { householdMember?: { findMany?: unknown } }).householdMember
         ?.findMany === 'function';

@@ -31,6 +31,7 @@ import {
 } from './backupPersistence';
 import { stripPresetDefaultTokens } from './theme/presets';
 import { buildArchetypeSeedData } from './sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   clearAppConfigCache,
   clearInFlightAppConfigLoad,
@@ -877,14 +878,6 @@ function normalizeRawDbConfig(raw: Record<string, unknown>): Record<string, unkn
       ...rawModules,
     },
   };
-}
-
-function isStaticExportBuild(): boolean {
-  return (
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export'
-  );
 }
 
 function isAppConfigCacheEnabled(): boolean {

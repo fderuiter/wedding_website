@@ -17,20 +17,13 @@ import {
   buildGuestWorkspaceBootstrap,
   isBootstrapFlagEnabled,
 } from '@/lib/guestPortalBootstrap';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import type { GuestPortalSessionStatus } from '@/types/guestBootstrap';
 
 const PRIVATE_SESSION_HEADERS = {
   'Cache-Control': 'private, no-store',
   Vary: 'Cookie',
 } as const;
-
-function isStaticExportBuild(): boolean {
-  return (
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export'
-  );
-}
 
 async function hasActivePhotoQrSession(request: NextRequest): Promise<boolean> {
   if (typeof getActivePhotoUploadSession !== 'function') {

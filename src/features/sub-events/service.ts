@@ -26,7 +26,8 @@ import {
   deriveHouseholdMembersFromInvitation,
   type HouseholdMemberDTO,
 } from '@/features/registry';
-import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
+import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   SubEventRsvpSubmissionItem,
   SubEventMemberRsvpItem,

@@ -1,6 +1,7 @@
 import { ImageResponse } from 'next/og';
 import type { NextRequest } from 'next/server';
 import { getAppConfig, toUnauthenticatedAppConfig } from '@/lib/config';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
@@ -54,10 +55,7 @@ function getFontBuffers(): Promise<FontBuffers> {
 }
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
-  const isStaticExport =
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
 
   let isAuthenticated = isStaticExport;
   if (!isStaticExport) {

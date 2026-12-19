@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import { getAppConfig, toUnauthenticatedAppConfig } from '@/lib/config';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   getPortalBaseUrl,
   resolveAbsoluteUrl,
@@ -72,10 +73,7 @@ export async function generateViewport(): Promise<Viewport> {
 export async function generateMetadata(): Promise<Metadata> {
   const rawConfig = await getAppConfig();
 
-  const isStaticExport =
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
 
   let isAuthenticated = isStaticExport;
   if (!isStaticExport) {

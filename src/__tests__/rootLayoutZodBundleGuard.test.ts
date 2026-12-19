@@ -182,6 +182,7 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
       'src/features/registry/guestClaimClient.ts',
       'src/lib/modulesRuntime.ts',
       'src/lib/scene3dRuntime.ts',
+      'src/lib/staticExport.ts',
       'src/lib/theme/scene3d.ts',
       'src/utils/guestSignInRecovery.ts',
       'src/utils/rsvpPromptsRuntime.ts',

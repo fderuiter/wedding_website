@@ -12,7 +12,8 @@ import {
   isPrivateContentNode,
   type ContentNodeDTO,
 } from '@/features/content';
-import { buildArchetypeSeedData, isStaticExportBuild } from '@/lib/sampleData/builder';
+import { buildArchetypeSeedData } from '@/lib/sampleData/builder';
+import { isStaticExportBuild } from '@/lib/staticExport';
 
 const HOMEPAGE_CONTENT_NODES_CACHE_KEY = 'logistics:homepageContentNodes';
 const VISIBLE_FAQS_CACHE_KEY = 'logistics:visibleFaqs';

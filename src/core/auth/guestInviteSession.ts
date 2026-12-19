@@ -11,7 +11,8 @@ import {
 import type { GuestWorkspaceBootstrapSnapshot } from '@/types/guestBootstrap';
 import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { getSafeCallbackUrl, normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
-import { isStaticExportBuild, redirectWithSeeOther } from './adminPageGuard';
+import { isStaticExportBuild } from '@/lib/staticExport';
+import { redirectWithSeeOther } from './adminPageGuard';
 import { isAdminRequest } from './auth.server';
 import { isGuestRequest } from './guest.server';
 import { verifyGuestInternalHeaders } from './guestHeaderSignature';

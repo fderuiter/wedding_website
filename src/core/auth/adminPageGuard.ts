@@ -1,13 +1,6 @@
 import { redirect } from 'next/navigation';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { isAdminRequest } from './auth.server';
-
-export function isStaticExportBuild(): boolean {
-  return (
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export'
-  );
-}
 
 export function redirectWithSeeOther(url: string): never {
   try {

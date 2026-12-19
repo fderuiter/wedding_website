@@ -2,6 +2,7 @@ import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { geocodeBestMatch } from '@/lib/geocoding';
 import { logger } from '@/lib/logger';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 
 export interface VenueCoordinateBackfillInput {
@@ -40,7 +41,7 @@ function buildBackfillKey(
 export function scheduleVenueCoordinateBackfill(
   input: VenueCoordinateBackfillInput
 ): Promise<void> | null {
-  if (process.env.STATIC_EXPORT === 'true') {
+  if (isStaticExportBuild()) {
     return null;
   }
 

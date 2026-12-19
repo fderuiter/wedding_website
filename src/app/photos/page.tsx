@@ -9,6 +9,7 @@ import { withPageQuery } from '@/lib/query-wrapper';
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import {
@@ -90,10 +91,7 @@ function redirectToGuestLogin(clearPhotoSession = false): never {
  * @returns {Promise<JSX.Element>} The rendered photos page.
  */
 export default async function PhotosPage(props?: PhotosPageProps) {
-  const isStaticExport =
-    process.env.STATIC_EXPORT === 'true' ||
-    process.env.STATIC_EXPORT === '1' ||
-    process.env.npm_lifecycle_event === 'build:export';
+  const isStaticExport = isStaticExportBuild();
   const [config, resolvedSearchParams, { isAdmin, guestSession }] = await Promise.all([
     getAppConfig(),
     isStaticExport || !props?.searchParams
