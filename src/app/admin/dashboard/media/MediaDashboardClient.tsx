@@ -322,7 +322,7 @@ interface MediaCardProps {
   isPendingReview: boolean;
   isSelected: boolean;
   onToggleSelect: (id: string) => void;
-  onEdit: (media: MediaDTO) => void;
+  onEdit: (media: MediaDTO) => void | Promise<void>;
   onDelete: (id: string) => void;
 }
 
@@ -465,6 +465,7 @@ const MediaCard = memo(function MediaCard({
           size="sm"
           aria-label={m.altText ? `Edit media: ${m.altText}` : 'Edit unnamed item'}
           onClick={() => onEdit(m)}
+          data-testid={`edit-media-btn-${m.id}`}
           className="flex-1"
         >
           Edit
@@ -498,6 +499,45 @@ function extractActionErrorMessage(err: unknown, fallback: string): string {
     return err.trim();
   }
   return fallback;
+}
+
+interface MediaEditorSnapshot {
+  id: string;
+  url: string;
+  altText: string;
+  caption: string;
+  uploaderName: string;
+  isDecorative: boolean;
+  publishToGallery: boolean;
+}
+
+function buildMediaEditorSnapshot(media: Partial<MediaDTO>): MediaEditorSnapshot {
+  return {
+    id: media.id ?? '',
+    url: media.url ?? '',
+    altText: media.altText ?? '',
+    caption: media.caption ?? '',
+    uploaderName: media.uploaderName ?? '',
+    isDecorative: Boolean(media.isDecorative),
+    publishToGallery: Boolean(media.publishToGallery),
+  };
+}
+
+function isMediaEditorDirty(
+  current: Partial<MediaDTO>,
+  initial: MediaEditorSnapshot | null
+): boolean {
+  if (!initial) return false;
+  const now = buildMediaEditorSnapshot(current);
+  return (
+    now.id !== initial.id ||
+    now.url !== initial.url ||
+    now.altText !== initial.altText ||
+    now.caption !== initial.caption ||
+    now.uploaderName !== initial.uploaderName ||
+    now.isDecorative !== initial.isDecorative ||
+    now.publishToGallery !== initial.publishToGallery
+  );
 }
 
 interface MediaDashboardContentProps {
@@ -577,6 +617,19 @@ function MediaDashboardContent({
 }: MediaDashboardContentProps) {
   const [currentMedia, setCurrentMedia] = useState<Partial<MediaDTO>>({});
   const [isEditing, setIsEditing] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const isSavingRef = useRef(false);
+  const [initialMediaSnapshot, setInitialMediaSnapshot] = useState<MediaEditorSnapshot | null>(
+    null
+  );
+  const isEditingRef = useRef(isEditing);
+  const currentMediaRef = useRef(currentMedia);
+  const initialMediaSnapshotRef = useRef(initialMediaSnapshot);
+  useLayoutEffect(() => {
+    isEditingRef.current = isEditing;
+    currentMediaRef.current = currentMedia;
+    initialMediaSnapshotRef.current = initialMediaSnapshot;
+  }, [isEditing, currentMedia, initialMediaSnapshot]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
   const [selectedPendingMeta, setSelectedPendingMeta] = useState<
@@ -601,6 +654,44 @@ function MediaDashboardContent({
   const { confirm, addToast } = useToast();
   const { requestFocusHandoff } = useFocusHandoff();
   const moderationDrawerTriggerRef = useRef<HTMLButtonElement>(null);
+  const addMediaButtonRef = useRef<HTMLButtonElement>(null);
+  const editorUrlInputRef = useRef<HTMLInputElement>(null);
+  const editorOriginRef = useRef<{ type: 'add' } | { type: 'edit'; mediaId: string } | null>(null);
+  const prevPageButtonRef = useRef<HTMLButtonElement>(null);
+  const nextPageButtonRef = useRef<HTMLButtonElement>(null);
+  const pendingBoundaryHandoffRef = useRef<'prev' | 'next' | null>(null);
+
+  useEffect(() => {
+    if (loading) return;
+    const handoff = pendingBoundaryHandoffRef.current;
+    if (!handoff) return;
+    pendingBoundaryHandoffRef.current = null;
+    if (handoff === 'prev' && page >= totalPages && page > 1) {
+      requestFocusHandoff(() => prevPageButtonRef.current);
+    } else if (handoff === 'next' && page <= 1 && totalPages > 1) {
+      requestFocusHandoff(() => nextPageButtonRef.current);
+    }
+  }, [loading, page, totalPages, requestFocusHandoff]);
+
+  const restoreEditorFocus = useCallback(() => {
+    const origin = editorOriginRef.current;
+    editorOriginRef.current = null;
+    if (origin?.type === 'edit') {
+      requestFocusHandoff(`[data-testid="edit-media-btn-${origin.mediaId}"]`, {
+        fallback: () => addMediaButtonRef.current,
+        timeoutMs: 0,
+      });
+    } else {
+      requestFocusHandoff(() => addMediaButtonRef.current);
+    }
+  }, [requestFocusHandoff]);
+
+  const isEditorCurrentlyDirty = useCallback((): boolean => {
+    return (
+      isEditingRef.current &&
+      isMediaEditorDirty(currentMediaRef.current, initialMediaSnapshotRef.current)
+    );
+  }, []);
 
   const closeModerationDrawer = useCallback(() => {
     setDrawerOpen(false);
@@ -1237,6 +1328,9 @@ function MediaDashboardContent({
   };
 
   const handleSave = async () => {
+    if (isSavingRef.current) return;
+    isSavingRef.current = true;
+    setIsSaving(true);
     try {
       if (currentMedia.id) {
         await apiClient.put(`/api/media/${currentMedia.id}`, currentMedia);
@@ -1251,6 +1345,8 @@ function MediaDashboardContent({
         await apiClient.post('/api/media', createPayload);
       }
       setIsEditing(false);
+      setInitialMediaSnapshot(null);
+      restoreEditorFocus();
       announcePoliteStatus('Media item saved successfully.');
       fetchMedia(page, { background: true });
       if (currentMedia.id && currentMedia.publishToGallery === true) {
@@ -1277,17 +1373,81 @@ function MediaDashboardContent({
       announcePoliteStatus(
         `Media save failed (${detail}). Edit form remains open so you can review and retry.`
       );
+    } finally {
+      isSavingRef.current = false;
+      setIsSaving(false);
     }
   };
 
-  const handleEditMedia = useCallback((m: MediaDTO) => {
-    setCurrentMedia({
-      ...m,
-      caption: m.caption ?? '',
-      uploaderName: m.uploaderName ?? '',
-    });
+  const openCreateMediaForm = useCallback(() => {
+    const nextDraft: Partial<MediaDTO> = { url: '', altText: '', isDecorative: false };
+    setCurrentMedia(nextDraft);
+    setInitialMediaSnapshot(buildMediaEditorSnapshot(nextDraft));
+    editorOriginRef.current = { type: 'add' };
     setIsEditing(true);
-  }, []);
+    requestFocusHandoff(() => editorUrlInputRef.current);
+  }, [requestFocusHandoff]);
+
+  const handleOpenCreateMedia = useCallback(() => {
+    if (isSavingRef.current) return;
+    if (isEditorCurrentlyDirty()) {
+      void confirm('Discard unsaved media changes?').then((confirmed) => {
+        if (!confirmed || isSavingRef.current) return;
+        openCreateMediaForm();
+      });
+      return;
+    }
+    openCreateMediaForm();
+  }, [confirm, isEditorCurrentlyDirty, openCreateMediaForm]);
+
+  const openEditMediaForm = useCallback(
+    (m: MediaDTO) => {
+      const nextDraft: Partial<MediaDTO> = {
+        ...m,
+        caption: m.caption ?? '',
+        uploaderName: m.uploaderName ?? '',
+      };
+      setCurrentMedia(nextDraft);
+      setInitialMediaSnapshot(buildMediaEditorSnapshot(nextDraft));
+      editorOriginRef.current = { type: 'edit', mediaId: m.id };
+      setIsEditing(true);
+      requestFocusHandoff(() => editorUrlInputRef.current);
+    },
+    [requestFocusHandoff]
+  );
+
+  const handleEditMedia = useCallback(
+    (m: MediaDTO) => {
+      if (isSavingRef.current) return;
+      if (isEditorCurrentlyDirty()) {
+        void confirm('Discard unsaved media changes?').then((confirmed) => {
+          if (!confirmed || isSavingRef.current) return;
+          openEditMediaForm(m);
+        });
+        return;
+      }
+      openEditMediaForm(m);
+    },
+    [confirm, isEditorCurrentlyDirty, openEditMediaForm]
+  );
+
+  const closeEditorForm = useCallback(() => {
+    setIsEditing(false);
+    setInitialMediaSnapshot(null);
+    restoreEditorFocus();
+  }, [restoreEditorFocus]);
+
+  const handleCancelEdit = useCallback(() => {
+    if (isSavingRef.current) return;
+    if (isEditorCurrentlyDirty()) {
+      void confirm('Discard unsaved media changes?').then((confirmed) => {
+        if (!confirmed || isSavingRef.current) return;
+        closeEditorForm();
+      });
+      return;
+    }
+    closeEditorForm();
+  }, [closeEditorForm, confirm, isEditorCurrentlyDirty]);
 
   const handleDelete = useCallback(
     async (id: string) => {
@@ -1559,7 +1719,13 @@ function MediaDashboardContent({
             ) : null}
           </Button>
 
-          <Button onClick={() => { setCurrentMedia({ url: '', altText: '', isDecorative: false }); setIsEditing(true); }}>
+          <Button
+            ref={addMediaButtonRef}
+            data-testid="add-media-btn"
+            onClick={() => {
+              void handleOpenCreateMedia();
+            }}
+          >
             Add Media
           </Button>
         </div>
@@ -1852,6 +2018,7 @@ function MediaDashboardContent({
             <FormGroup>
               <Label>Image URL</Label>
               <Input
+                ref={editorUrlInputRef}
                 type="text"
                 placeholder="https://... or /uploads/..."
                 value={currentMedia.url || ''}
@@ -1911,8 +2078,32 @@ function MediaDashboardContent({
             </div>
           </div>
           <div className="flex gap-4 mt-6">
-            <Button onClick={handleSave} variant="primary">Save</Button>
-            <Button onClick={() => setIsEditing(false)} variant="ghost">Cancel</Button>
+            <Button
+              onClick={handleSave}
+              variant="primary"
+              disabled={isSaving}
+              busy={isSaving}
+              data-testid="media-editor-save-btn"
+            >
+              {isSaving ? (
+                <span className="inline-flex items-center gap-2">
+                  <Icon name="Loader2" className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  <span>Saving...</span>
+                </span>
+              ) : (
+                'Save'
+              )}
+            </Button>
+            <Button
+              onClick={() => {
+                void handleCancelEdit();
+              }}
+              variant="ghost"
+              disabled={isSaving}
+              data-testid="media-editor-cancel-btn"
+            >
+              Cancel
+            </Button>
           </div>
         </div>
       )}
@@ -1922,8 +2113,7 @@ function MediaDashboardContent({
           message="No media items available in the library."
           actionLabel="Add Media"
           onAction={() => {
-            setCurrentMedia({ url: '', altText: '', isDecorative: false });
-            setIsEditing(true);
+            void handleOpenCreateMedia();
           }}
         />
       ) : (
@@ -1953,7 +2143,7 @@ function MediaDashboardContent({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className={`grid grid-cols-2 md:grid-cols-4 gap-4 transition-opacity ${loading ? 'opacity-65' : ''}`}>
             {pageMediaEligibility.map(
               ({ media: m, exportEligible, exportBlockReason, isPendingReview }) => (
                 <MediaCard
@@ -1975,9 +2165,18 @@ function MediaDashboardContent({
 
       <div className="flex justify-between items-center mt-8 pt-4 border-t border-gray-200 dark:border-gray-700" data-testid="media-pagination-controls">
         <Button
+          ref={prevPageButtonRef}
           variant="secondary"
-          disabled={page <= 1 || loading}
-          onClick={() => setPage(p => Math.max(1, p - 1))}
+          disabled={page <= 1 && !loading}
+          aria-disabled={loading || undefined}
+          onClick={() => {
+            if (loading || page <= 1) return;
+            const targetPage = Math.max(1, page - 1);
+            if (targetPage <= 1 && document.activeElement === prevPageButtonRef.current) {
+              pendingBoundaryHandoffRef.current = 'next';
+            }
+            setPage(targetPage);
+          }}
           aria-label="Previous page"
         >
           Previous
@@ -1986,9 +2185,18 @@ function MediaDashboardContent({
           Page {page} of {totalPages || 1} ({total} items)
         </span>
         <Button
+          ref={nextPageButtonRef}
           variant="secondary"
-          disabled={page >= totalPages || totalPages === 0 || loading}
-          onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+          disabled={(page >= totalPages || totalPages === 0) && !loading}
+          aria-disabled={loading || undefined}
+          onClick={() => {
+            if (loading || page >= totalPages || totalPages === 0) return;
+            const targetPage = Math.min(totalPages, page + 1);
+            if (targetPage >= totalPages && document.activeElement === nextPageButtonRef.current) {
+              pendingBoundaryHandoffRef.current = 'prev';
+            }
+            setPage(targetPage);
+          }}
           aria-label="Next page"
         >
           Next
@@ -2327,6 +2535,10 @@ function MediaDashboardPageInner() {
   const { addToast } = useToast();
   const [media, setMedia] = useState<MediaDTO[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const hasLoadedRef = useRef(false);
+  const lastLoadedPageRef = useRef(1);
+  const skipNextPageFetchRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingPhotos, setPendingPhotos] = useState<PendingPhoto[]>([]);
   const [pendingPage, setPendingPage] = useState(1);
@@ -2560,7 +2772,9 @@ function MediaDashboardPageInner() {
     async (targetPage = page, options?: { background?: boolean }) => {
       if (!options?.background) {
         setLoading(true);
-        setError(null);
+        if (!hasLoadedRef.current) {
+          setError(null);
+        }
       }
       try {
         const snapshot = await requestMediaSnapshot(targetPage, limit);
@@ -2572,25 +2786,42 @@ function MediaDashboardPageInner() {
           setPage,
           setError,
         });
+        hasLoadedRef.current = true;
+        setHasLoaded(true);
+        lastLoadedPageRef.current = snapshot?.resolvedPage ?? targetPage;
       } catch (e: unknown) {
         console.error(e);
-        setError(formatMediaError(e));
+        const formattedError = formatMediaError(e);
+        if (hasLoadedRef.current) {
+          const refreshErrorMessage = `Failed to refresh media library: ${formattedError}`;
+          addToast(refreshErrorMessage, 'error');
+          announceAssertiveError(refreshErrorMessage);
+        } else {
+          setError(formattedError);
+        }
       } finally {
         if (!options?.background) {
           setLoading(false);
         }
       }
     },
-    [page, limit]
+    [page, limit, addToast, announceAssertiveError]
   );
 
   const handleSetPage: React.Dispatch<React.SetStateAction<number>> = useCallback((nextPage) => {
     setLoading(true);
-    setError(null);
+    if (!hasLoadedRef.current) {
+      setError(null);
+    }
     setPage(nextPage);
   }, []);
 
   useEffect(() => {
+    if (skipNextPageFetchRef.current) {
+      skipNextPageFetchRef.current = false;
+      return;
+    }
+
     let cancelled = false;
 
     void requestMediaSnapshot(page, limit)
@@ -2599,11 +2830,25 @@ function MediaDashboardPageInner() {
         applyMediaSnapshot(snapshot, {
           currentPage: page, setMedia, setTotal, setTotalPages, setPage, setError,
         });
+        hasLoadedRef.current = true;
+        setHasLoaded(true);
+        lastLoadedPageRef.current = snapshot?.resolvedPage ?? page;
       })
       .catch((e: unknown) => {
         if (cancelled) return;
         console.error(e);
-        setError(formatMediaError(e));
+        const formattedError = formatMediaError(e);
+        if (hasLoadedRef.current) {
+          const refreshErrorMessage = `Failed to load media page: ${formattedError}`;
+          addToast(refreshErrorMessage, 'error');
+          announceAssertiveError(refreshErrorMessage);
+          if (page !== lastLoadedPageRef.current) {
+            skipNextPageFetchRef.current = true;
+            setPage(lastLoadedPageRef.current);
+          }
+        } else {
+          setError(formattedError);
+        }
       })
       .finally(() => {
         if (!cancelled) {
@@ -2614,7 +2859,7 @@ function MediaDashboardPageInner() {
     return () => {
       cancelled = true;
     };
-  }, [page, limit]);
+  }, [page, limit, addToast, announceAssertiveError]);
 
   useEffect(() => {
     let cancelled = false;
@@ -2671,7 +2916,9 @@ function MediaDashboardPageInner() {
 
   return (
     <AdminViewState
-      isLoading={loading}
+      isLoading={loading && !hasLoaded}
+      isRefreshing={loading && hasLoaded}
+      refreshingMessage="Loading media page..."
       error={error}
       onRetry={handleRetry}
       loadingMessage="Loading media library..."

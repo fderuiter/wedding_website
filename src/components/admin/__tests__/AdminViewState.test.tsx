@@ -205,4 +205,52 @@ describe('AdminViewState Component', () => {
     expect(container.querySelector('.max-w-96')).toBeInTheDocument();
     expect(container.querySelector('.w-96')).toBeNull();
   });
+
+  it('keeps stateful children mounted with aria-busy and polite status during in-place refresh', () => {
+    function StatefulChild() {
+      const [count, setCount] = React.useState(0);
+      return (
+        <div>
+          <span data-testid="child-count">{count}</span>
+          <button type="button" onClick={() => setCount((c) => c + 1)}>
+            Increment
+          </button>
+        </div>
+      );
+    }
+
+    const { rerender } = render(
+      <AdminViewState isLoading={false} isRefreshing={false} refreshingMessage="Loading media page...">
+        <StatefulChild />
+      </AdminViewState>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Increment' }));
+    expect(screen.getByTestId('child-count')).toHaveTextContent('1');
+    expect(screen.queryByTestId('admin-view-refreshing-status')).not.toBeInTheDocument();
+
+    rerender(
+      <AdminViewState isLoading={false} isRefreshing={true} refreshingMessage="Loading media page...">
+        <StatefulChild />
+      </AdminViewState>
+    );
+
+    // Child state is preserved (not unmounted)
+    expect(screen.getByTestId('child-count')).toHaveTextContent('1');
+    const statusRegion = screen.getByTestId('admin-view-refreshing-status');
+    expect(statusRegion).toHaveAttribute('role', 'status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveTextContent('Loading media page...');
+    expect(statusRegion.parentElement).toHaveAttribute('aria-busy', 'true');
+
+    rerender(
+      <AdminViewState isLoading={false} isRefreshing={false} refreshingMessage="Loading media page...">
+        <StatefulChild />
+      </AdminViewState>
+    );
+
+    expect(screen.getByTestId('child-count')).toHaveTextContent('1');
+    expect(screen.queryByTestId('admin-view-refreshing-status')).not.toBeInTheDocument();
+    expect(screen.getByTestId('child-count').closest('[aria-busy="true"]')).toBeNull();
+  });
 });
