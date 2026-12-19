@@ -391,8 +391,15 @@ function runCli(argv: string[]): number {
       dryRun,
     });
     const modeLabel = dryRun ? 'Dry-run prepared' : 'Prepared';
+    const tagName = `v${result.version}`;
     console.log(
       `✅ ${modeLabel} release ${result.version} (${result.date}). Files: ${result.updatedFiles.join(', ')}`
+    );
+    console.log('Next steps after merging to origin/main:');
+    console.log(`  git tag -a ${tagName} -m "Release ${tagName}"`);
+    console.log(`  git push origin ${tagName}`);
+    console.log(
+      'Wait for .github/workflows/publish-artifact.yml and .github/workflows/release.yml to finish publishing GHCR images and the GitHub Release.'
     );
     return 0;
   } catch (err) {

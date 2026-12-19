@@ -5591,4 +5591,251 @@ process.exit(1);
       fs.rmSync(tempRepo, { recursive: true, force: true });
     }
   });
+
+  it('audits live GitHub Release and anonymous multi-platform GHCR parity via scripts/verify-ghcr-release-parity.sh on schedule and workflow_dispatch only', async () => {
+    const readmeMaintenanceWorkflow = readWorkflow('readme-maintenance.yml');
+    const readmeJobs = parseWorkflowJobs(readmeMaintenanceWorkflow);
+    const checkRepoMetadataJob = readmeJobs['check-repo-metadata'];
+    expect(checkRepoMetadataJob).toBeDefined();
+    expect(checkRepoMetadataJob?.permissions).toEqual({ contents: 'read' });
+
+    const parityStep = checkRepoMetadataJob?.steps?.find((step) =>
+      step.run?.includes('./scripts/verify-ghcr-release-parity.sh')
+    );
+    expect(parityStep).toBeDefined();
+    expect(parityStep?.if).toContain("github.event_name == 'schedule'");
+    expect(parityStep?.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(parityStep?.if).not.toContain('pull_request');
+    expect(parityStep?.if).not.toContain("'push'");
+    expect(ciWorkflow).not.toContain('verify-ghcr-release-parity.sh');
+
+    const parityScriptPath = path.join(process.cwd(), 'scripts', 'verify-ghcr-release-parity.sh');
+    expect(fs.existsSync(parityScriptPath)).toBe(true);
+    expect((fs.statSync(parityScriptPath).mode & 0o111) !== 0).toBe(true);
+
+    interface MockRelease {
+      tag_name: string;
+      draft?: boolean;
+      prerelease?: boolean;
+      assets?: Array<{ name: string }>;
+    }
+
+    interface MockManifestResponse {
+      status: number;
+      body: Record<string, unknown>;
+    }
+
+    let releasesResponse: { status: number; body: MockRelease[] } = {
+      status: 200,
+      body: [],
+    };
+    let tokenResponse: { status: number; body: Record<string, unknown> } = {
+      status: 200,
+      body: { token: 'anon-test-token' },
+    };
+    let manifestResponses: Record<string, MockManifestResponse> = {};
+
+    const multiPlatformIndex = {
+      schemaVersion: 2,
+      mediaType: 'application/vnd.oci.image.index.v1+json',
+      manifests: [
+        {
+          mediaType: 'application/vnd.oci.image.manifest.v1+json',
+          digest: `sha256:${'1'.repeat(64)}`,
+          size: 1024,
+          platform: { os: 'linux', architecture: 'amd64' },
+        },
+        {
+          mediaType: 'application/vnd.oci.image.manifest.v1+json',
+          digest: `sha256:${'2'.repeat(64)}`,
+          size: 1024,
+          platform: { os: 'linux', architecture: 'arm64' },
+        },
+      ],
+    };
+
+    const singleArchIndex = {
+      schemaVersion: 2,
+      mediaType: 'application/vnd.oci.image.index.v1+json',
+      manifests: [
+        {
+          mediaType: 'application/vnd.oci.image.manifest.v1+json',
+          digest: `sha256:${'1'.repeat(64)}`,
+          size: 1024,
+          platform: { os: 'linux', architecture: 'amd64' },
+        },
+      ],
+    };
+
+    const mockServer = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+
+      if (reqUrl.pathname === '/repos/fderuiter/wedding_website/releases') {
+        res.writeHead(releasesResponse.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(releasesResponse.body));
+        return;
+      }
+
+      if (reqUrl.pathname === '/token') {
+        if (reqUrl.searchParams.get('scope') !== 'repository:fderuiter/wedding_website:pull') {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'unexpected scope' }));
+          return;
+        }
+        res.writeHead(tokenResponse.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(tokenResponse.body));
+        return;
+      }
+
+      const manifestMatch = reqUrl.pathname.match(
+        /^\/v2\/fderuiter\/wedding_website\/manifests\/(.+)$/
+      );
+      if (manifestMatch) {
+        if (req.headers.authorization !== 'Bearer anon-test-token') {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ errors: [{ code: 'UNAUTHORIZED' }] }));
+          return;
+        }
+        const tag = manifestMatch[1];
+        const mockResp = manifestResponses[tag] ?? {
+          status: 404,
+          body: { errors: [{ code: 'MANIFEST_UNKNOWN' }] },
+        };
+        res.writeHead(mockResp.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(mockResp.body));
+        return;
+      }
+
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const address = mockServer.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ghcr-parity-fixture-'));
+    try {
+      fs.writeFileSync(
+        path.join(fixtureDir, 'package.json'),
+        `${JSON.stringify({ name: 'wedding_website', version: '2.1.0' }, null, 2)}\n`,
+        'utf8'
+      );
+      fs.copyFileSync(
+        path.join(process.cwd(), 'docker-compose.ghcr.yml'),
+        path.join(fixtureDir, 'docker-compose.ghcr.yml')
+      );
+
+      const runParity = () =>
+        runBashAsync(`"${parityScriptPath}"`, {
+          cwd: process.cwd(),
+          env: {
+            NODE_ENV: process.env.NODE_ENV,
+            PATH: process.env.PATH,
+            PARITY_REPO_ROOT: fixtureDir,
+            GITHUB_API_URL: baseUrl,
+            GHCR_TOKEN_BASE_URL: baseUrl,
+            GHCR_REGISTRY_BASE_URL: baseUrl,
+          },
+        });
+
+      // 1. Missing release tag (latest release lags at v0.3.0.2)
+      releasesResponse = {
+        status: 200,
+        body: [{ tag_name: 'v0.3.0.2', draft: false, prerelease: false, assets: [] }],
+      };
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: multiPlatformIndex },
+        latest: { status: 200, body: multiPlatformIndex },
+      };
+      const staleReleaseResult = await runParity();
+      expect(staleReleaseResult.status).not.toBe(0);
+      expect(staleReleaseResult.stderr).toContain("is 'v0.3.0.2', expected 'v2.1.0'");
+
+      // 2. Release tag v2.1.0 exists, but docker-compose.ghcr.yml asset is missing
+      releasesResponse = {
+        status: 200,
+        body: [
+          {
+            tag_name: 'v2.1.0',
+            draft: false,
+            prerelease: false,
+            assets: [{ name: 'SHA256SUMS' }],
+          },
+        ],
+      };
+      const missingAssetResult = await runParity();
+      expect(missingAssetResult.status).not.toBe(0);
+      expect(missingAssetResult.stderr).toContain(
+        "missing the required 'docker-compose.ghcr.yml' release asset"
+      );
+
+      // 3. Release OK, but :v2.1.0 manifest returns HTTP 404
+      releasesResponse = {
+        status: 200,
+        body: [
+          {
+            tag_name: 'v2.1.0',
+            draft: false,
+            prerelease: false,
+            assets: [{ name: 'docker-compose.ghcr.yml' }],
+          },
+        ],
+      };
+      manifestResponses = {
+        'v2.1.0': { status: 404, body: { errors: [{ code: 'MANIFEST_UNKNOWN' }] } },
+        latest: { status: 200, body: multiPlatformIndex },
+      };
+      const missingVersionManifest = await runParity();
+      expect(missingVersionManifest.status).not.toBe(0);
+      expect(missingVersionManifest.stderr).toContain(
+        "ghcr.io/fderuiter/wedding_website:v2.1.0' returned HTTP 404"
+      );
+
+      // 4. Release OK and :v2.1.0 OK, but :latest manifest returns HTTP 404
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: multiPlatformIndex },
+        latest: { status: 404, body: { errors: [{ code: 'MANIFEST_UNKNOWN' }] } },
+      };
+      const missingLatestManifest = await runParity();
+      expect(missingLatestManifest.status).not.toBe(0);
+      expect(missingLatestManifest.stderr).toContain(
+        "ghcr.io/fderuiter/wedding_website:latest' returned HTTP 404"
+      );
+
+      // 5. Single-arch manifest index fails multi-platform requirement
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: singleArchIndex },
+        latest: { status: 200, body: multiPlatformIndex },
+      };
+      const singleArchResult = await runParity();
+      expect(singleArchResult.status).not.toBe(0);
+      expect(singleArchResult.stderr).toContain(
+        'not a valid linux/amd64 + linux/arm64 multi-platform OCI index'
+      );
+
+      // 6. Valid latest release with docker-compose.ghcr.yml and multi-platform :v2.1.0 + :latest passes
+      tokenResponse = { status: 200, body: { token: 'anon-test-token' } };
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: multiPlatformIndex },
+        latest: { status: 200, body: multiPlatformIndex },
+      };
+      const validResult = await runParity();
+      expect(validResult.status).toBe(0);
+      expect(validResult.stdout).toContain('Verified GitHub Release v2.1.0');
+      expect(validResult.stdout).toContain(
+        'Verified anonymous pullability for ghcr.io/fderuiter/wedding_website:v2.1.0'
+      );
+      expect(validResult.stdout).toContain(
+        'Verified anonymous pullability for ghcr.io/fderuiter/wedding_website:latest'
+      );
+      expect(validResult.stdout).toContain(
+        'GHCR and GitHub Release parity verified for fderuiter/wedding_website (v2.1.0 and latest).'
+      );
+    } finally {
+      fs.rmSync(fixtureDir, { recursive: true, force: true });
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  });
 });
