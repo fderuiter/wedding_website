@@ -44,7 +44,10 @@ const SEAT_DELTA_ACTIONS = new Set([
 ]);
 
 interface ForeignKeyDelegate {
-  findUnique?: (_args: { where: { id: string } }) => Promise<unknown>;
+  findUnique?: (_args: {
+    where: { id: string };
+    select: { id: true };
+  }) => Promise<unknown>;
 }
 
 interface SnapshotPayload extends Record<string, unknown> {
@@ -151,7 +154,10 @@ async function resolveForeignKeyId<T>(
     rawId.length > 0 &&
     typeof delegate?.findUnique === 'function'
   ) {
-    const existing = await delegate.findUnique({ where: { id: rawId } });
+    const existing = await delegate.findUnique({
+      where: { id: rawId },
+      select: { id: true },
+    });
     if (existing === null) {
       return null;
     }
@@ -169,6 +175,53 @@ function isFeatureToggleDelta(snapshotData: Record<string, unknown>): boolean {
   );
 }
 
+async function executeHouseholdMemberWrites(
+  ops: Array<Promise<unknown>>,
+): Promise<void> {
+  if (ops.length === 0) {
+    return;
+  }
+  if (ops.length === 1) {
+    await ops[0];
+    return;
+  }
+  const transaction = (
+    prisma as unknown as {
+      $transaction?: (_operations: Array<Promise<unknown>>) => Promise<unknown>;
+    }
+  ).$transaction;
+  if (typeof transaction === 'function') {
+    await transaction.call(prisma, ops);
+    return;
+  }
+  await Promise.all(ops);
+}
+
+function buildSeatNumberUpdateOps(
+  members: Array<{ id: string; seatNumber?: number | null }>,
+  seatSequence: Array<number | null>,
+  updateFn: (_args: {
+    where: { id: string };
+    data: Record<string, unknown>;
+  }) => Promise<unknown>,
+  delegateThis: unknown,
+): Array<Promise<unknown>> {
+  const ops: Array<Promise<unknown>> = [];
+  for (let idx = 0; idx < members.length; idx++) {
+    const member = members[idx];
+    const desiredSeat = seatSequence[idx] ?? null;
+    if ((member.seatNumber ?? null) !== desiredSeat) {
+      ops.push(
+        updateFn.call(delegateThis, {
+          where: { id: member.id },
+          data: { seatNumber: desiredSeat },
+        }),
+      );
+    }
+  }
+  return ops;
+}
+
 async function syncRestoredHouseholdMembers(options: {
   invitationCodeId: string;
   resolvedTableId: string | null;
@@ -183,6 +236,7 @@ async function syncRestoredHouseholdMembers(options: {
         findMany?: (_args: {
           where: { invitationCodeId: string };
           orderBy: { displayOrder: 'asc' };
+          select: { id: true; seatNumber: true };
         }) => Promise<Array<{ id: string; seatNumber?: number | null }>>;
         update?: (_args: {
           where: { id: string };
@@ -194,6 +248,9 @@ async function syncRestoredHouseholdMembers(options: {
         }) => Promise<unknown>;
         create?: (_args: {
           data: Record<string, unknown>;
+        }) => Promise<unknown>;
+        createMany?: (_args: {
+          data: Array<Record<string, unknown>>;
         }) => Promise<unknown>;
         upsert?: (_args: {
           where: { id: string };
@@ -226,11 +283,13 @@ async function syncRestoredHouseholdMembers(options: {
         ? await hmDelegate.findMany({
           where: { invitationCodeId },
           orderBy: { displayOrder: 'asc' },
+          select: { id: true, seatNumber: true },
         })
         : [];
     const existingMembers = Array.isArray(rawExisting) ? rawExisting : [];
 
     if (Array.isArray(snapshotData.members) && snapshotData.members.length > 0) {
+      const ops: Array<Promise<unknown>> = [];
       for (let idx = 0; idx < snapshotData.members.length; idx++) {
         const rawMember = snapshotData.members[idx];
         if (!rawMember || typeof rawMember !== 'object') continue;
@@ -279,26 +338,37 @@ async function syncRestoredHouseholdMembers(options: {
         };
 
         if (memberId && typeof hmDelegate.upsert === 'function') {
-          await hmDelegate.upsert({
-            where: { id: memberId },
-            update: memberPayload,
-            create: { id: memberId, ...memberPayload },
-          });
+          ops.push(
+            hmDelegate.upsert({
+              where: { id: memberId },
+              update: memberPayload,
+              create: { id: memberId, ...memberPayload },
+            }),
+          );
         } else if (existingMembers[idx]?.id && typeof hmDelegate.update === 'function') {
-          await hmDelegate.update({
-            where: { id: existingMembers[idx].id },
-            data: memberPayload,
-          });
+          ops.push(
+            hmDelegate.update({
+              where: { id: existingMembers[idx].id },
+              data: memberPayload,
+            }),
+          );
         } else if (typeof hmDelegate.create === 'function') {
-          await hmDelegate.create({
-            data: memberId ? { id: memberId, ...memberPayload } : memberPayload,
-          });
+          ops.push(
+            hmDelegate.create({
+              data: memberId ? { id: memberId, ...memberPayload } : memberPayload,
+            }),
+          );
         }
       }
+      await executeHouseholdMemberWrites(ops);
       return;
     }
 
-    if (existingMembers.length === 0 && typeof hmDelegate.create === 'function') {
+    if (
+      existingMembers.length === 0 &&
+      (typeof hmDelegate.createMany === 'function' ||
+        typeof hmDelegate.create === 'function')
+    ) {
       const derivedMembers = deriveHouseholdMembersFromInvitation({
         guestName: snapshotData.guestName ?? '',
         email: snapshotData.email ?? null,
@@ -317,25 +387,32 @@ async function syncRestoredHouseholdMembers(options: {
         extraFields: snapshotData.extraFields,
       });
 
-      for (let idx = 0; idx < derivedMembers.length; idx++) {
-        const m = derivedMembers[idx];
-        await hmDelegate.create({
-          data: {
-            invitationCodeId,
-            fullName: m.fullName,
-            firstName: m.firstName ?? null,
-            lastName: m.lastName ?? null,
-            role: m.role,
-            email: m.email ?? null,
-            phone: m.phone ?? null,
-            dietaryNotes: m.dietaryNotes ?? null,
-            tags: m.tags,
-            displayOrder: idx,
-            seatNumber: resolvedTableId
-              ? (m.seatNumber ?? seatSequence[idx] ?? null)
-              : null,
-          },
-        });
+      const derivedPayloads = derivedMembers.map((m, idx) => ({
+        invitationCodeId,
+        fullName: m.fullName,
+        firstName: m.firstName ?? null,
+        lastName: m.lastName ?? null,
+        role: m.role,
+        email: m.email ?? null,
+        phone: m.phone ?? null,
+        dietaryNotes: m.dietaryNotes ?? null,
+        tags: m.tags,
+        displayOrder: idx,
+        seatNumber: resolvedTableId
+          ? (m.seatNumber ?? seatSequence[idx] ?? null)
+          : null,
+      }));
+
+      if (derivedPayloads.length > 0) {
+        if (typeof hmDelegate.createMany === 'function') {
+          await hmDelegate.createMany({ data: derivedPayloads });
+        } else if (typeof hmDelegate.create === 'function') {
+          const createMember = hmDelegate.create;
+          const ops = derivedPayloads.map((data) =>
+            createMember.call(hmDelegate, { data }),
+          );
+          await executeHouseholdMemberWrites(ops);
+        }
       }
       return;
     }
@@ -349,16 +426,13 @@ async function syncRestoredHouseholdMembers(options: {
         return;
       }
       if (typeof hmDelegate.update === 'function') {
-        for (let idx = 0; idx < existingMembers.length; idx++) {
-          const member = existingMembers[idx];
-          const desiredSeat = seatSequence[idx] ?? null;
-          if ((member.seatNumber ?? null) !== desiredSeat) {
-            await hmDelegate.update({
-              where: { id: member.id },
-              data: { seatNumber: desiredSeat },
-            });
-          }
-        }
+        const ops = buildSeatNumberUpdateOps(
+          existingMembers,
+          seatSequence,
+          hmDelegate.update,
+          hmDelegate,
+        );
+        await executeHouseholdMemberWrites(ops);
       }
       return;
     }
@@ -381,18 +455,16 @@ async function syncRestoredHouseholdMembers(options: {
     const existing = await hmDelegate.findMany({
       where: { invitationCodeId },
       orderBy: { displayOrder: 'asc' },
+      select: { id: true, seatNumber: true },
     });
     if (Array.isArray(existing)) {
-      for (let idx = 0; idx < existing.length; idx++) {
-        const member = existing[idx];
-        const desiredSeat = seatSequence[idx] ?? null;
-        if ((member.seatNumber ?? null) !== desiredSeat) {
-          await hmDelegate.update({
-            where: { id: member.id },
-            data: { seatNumber: desiredSeat },
-          });
-        }
-      }
+      const ops = buildSeatNumberUpdateOps(
+        existing,
+        seatSequence,
+        hmDelegate.update,
+        hmDelegate,
+      );
+      await executeHouseholdMemberWrites(ops);
     }
   }
 }
@@ -832,14 +904,17 @@ export const POST = withApiMiddleware(
         create: { id: version.entityId, ...translated },
       });
     } else if (version.entityType === 'Contributor') {
-      const resolvedInvitationCodeId = await resolveForeignKeyId(
-        snapshotData.invitationCodeId,
-        prisma.invitationCode,
-      );
-      const resolvedRegistryItemId = await resolveForeignKeyId(
-        snapshotData.registryItemId,
-        prisma.registryItem,
-      );
+      const [resolvedInvitationCodeId, resolvedRegistryItemId] =
+        await Promise.all([
+          resolveForeignKeyId(
+            snapshotData.invitationCodeId,
+            prisma.invitationCode,
+          ),
+          resolveForeignKeyId(
+            snapshotData.registryItemId,
+            prisma.registryItem,
+          ),
+        ]);
 
       const translatedContributor = translateContributorSnapshot(snapshotData, {
         entityId: version.entityId,
