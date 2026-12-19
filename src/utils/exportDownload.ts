@@ -13,6 +13,96 @@ interface NativeExportDownloadOptions {
   payload?: NativeExportDownloadPayload;
 }
 
+interface AnchorDownloadOptions {
+  ariaLabel?: string;
+  staticDemoBypass?: boolean;
+}
+
+interface BlobDownloadOptions extends AnchorDownloadOptions {
+  revokeDelayMs?: number;
+}
+
+function safeRevokeObjectUrl(objectUrl: string): void {
+  if (typeof URL === 'undefined' || typeof URL.revokeObjectURL !== 'function') {
+    return;
+  }
+  try {
+    URL.revokeObjectURL(objectUrl);
+  } catch {
+    // Ignore object URL revocation errors in test runners
+  }
+}
+
+/**
+ * Triggers a synthetic hidden anchor download and ensures DOM cleanup in a `finally` block.
+ * Marks the anchor with `data-static-demo-bypass="true"` by default so the static demo
+ * document click interceptor does not hijack blob or data-URL downloads.
+ */
+export function triggerAnchorDownload(
+  href: string,
+  filename: string,
+  options?: AnchorDownloadOptions
+): void {
+  if (typeof document === 'undefined' || !document.body) {
+    return;
+  }
+
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filename;
+  if (options?.staticDemoBypass !== false) {
+    link.dataset.staticDemoBypass = 'true';
+  }
+  if (options?.ariaLabel) {
+    link.setAttribute('aria-label', options.ariaLabel);
+  }
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    if (link.parentNode === document.body) {
+      document.body.removeChild(link);
+    } else if (link.parentNode) {
+      link.parentNode.removeChild(link);
+    }
+  }
+}
+
+/**
+ * Creates a temporary object URL for a Blob, triggers a hidden anchor download,
+ * and revokes the object URL in a `finally` block (optionally delayed by `revokeDelayMs`).
+ */
+export function downloadBlob(
+  blob: Blob,
+  filename: string,
+  options?: BlobDownloadOptions
+): boolean {
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return false;
+  }
+
+  let objectUrl: string | null = null;
+  try {
+    objectUrl = URL.createObjectURL(blob);
+    triggerAnchorDownload(objectUrl, filename, options);
+    return true;
+  } finally {
+    if (objectUrl) {
+      const urlToRevoke = objectUrl;
+      const delayMs = options?.revokeDelayMs;
+      if (typeof delayMs === 'number' && delayMs > 0) {
+        setTimeout(() => safeRevokeObjectUrl(urlToRevoke), delayMs);
+      } else {
+        safeRevokeObjectUrl(urlToRevoke);
+      }
+    }
+  }
+}
+
 async function extractExportErrorMessage(res: Response, fallback: string): Promise<string> {
   let errorMessage = fallback;
   try {
@@ -138,19 +228,12 @@ export async function triggerNativeExportDownload({
   const downloadUrl = new URL(parsedUrl.toString());
   downloadUrl.searchParams.set('filename', filename);
 
-  const link = document.createElement('a');
-  link.href = `${downloadUrl.pathname}${downloadUrl.search}`;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  try {
-    link.click();
-  } finally {
-    document.body.removeChild(link);
-  }
+  triggerAnchorDownload(`${downloadUrl.pathname}${downloadUrl.search}`, filename, {
+    staticDemoBypass: false,
+  });
 }
 
-function parseDispositionFilename(headerValue: string | null | undefined): string | null {
+export function parseDispositionFilename(headerValue: string | null | undefined): string | null {
   if (!headerValue) return null;
   const utf8Match = /filename\*=UTF-8''([^;\r\n]+)/i.exec(headerValue);
   if (utf8Match?.[1]) {
@@ -204,24 +287,7 @@ export async function downloadExportBlob(
   const headerFilename = parseDispositionFilename(res.headers?.get?.('content-disposition'));
   const filename = headerFilename || fallbackFilename;
 
-  const objectUrl =
-    typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-      ? URL.createObjectURL(blob)
-      : 'blob:download';
-  const link = document.createElement('a');
-  link.href = objectUrl;
-  link.download = filename;
-  link.dataset.staticDemoBypass = 'true';
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  try {
-    link.click();
-  } finally {
-    document.body.removeChild(link);
-    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      URL.revokeObjectURL(objectUrl);
-    }
-  }
+  downloadBlob(blob, filename);
 
   return { filename, blob };
 }

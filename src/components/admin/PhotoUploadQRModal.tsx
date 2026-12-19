@@ -9,6 +9,7 @@ import { StickyBar } from '@/components/ui/useStickyOffset';
 import { useToast } from '@/components/ui/ToastProvider';
 import { ThemedQRCode } from '@/components/ui/ThemedQRCode';
 import { resolveDualOriginQrUrls } from '@/utils/qrOrigin';
+import { exportQrCanvasToPng } from '@/utils/qrCanvasExport';
 
 type PhotoPrintTemplateType = 'table_cards' | 'avery_5163' | 'avery_5160';
 
@@ -133,28 +134,10 @@ export const PhotoUploadQRModal: React.FC<PhotoUploadQRModalProps> = ({
         return;
       }
 
-      const exportCanvas = document.createElement('canvas');
-      exportCanvas.width = 512;
-      exportCanvas.height = 512;
-      const ctx = exportCanvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Canvas 2D context unavailable');
-      }
+      const filename = `guest-photo-upload-qr-v${tokenVersion}.png`;
+      exportQrCanvasToPng(sourceCanvas, filename);
 
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, 512, 512);
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(sourceCanvas, 0, 0, 512, 512);
-
-      const dataUrl = exportCanvas.toDataURL('image/png');
-      const downloadLink = document.createElement('a');
-      downloadLink.href = dataUrl;
-      downloadLink.download = `guest-photo-upload-qr-v${tokenVersion}.png`;
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      document.body.removeChild(downloadLink);
-
-      addToast(`Downloaded guest-photo-upload-qr-v${tokenVersion}.png`, 'success');
+      addToast(`Downloaded ${filename}`, 'success');
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Failed to download QR code image.';
       addToast(message, 'error');
