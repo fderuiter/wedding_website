@@ -2682,4 +2682,478 @@ describe('MediaDashboardPage', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('preserves cross-page ZIP selections, moderation drafts, open editor form, and focus during pagination refresh', async () => {
+    let resolvePage2!: (value: unknown) => void;
+    let page2CallCount = 0;
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return Promise.resolve({
+          photos: [
+            {
+              id: 'pending-keep-1',
+              url: '/uploads/pending-keep-1.jpg',
+              caption: 'Original pending caption',
+              createdAt: '2026-06-20T22:00:00.000Z',
+            },
+          ],
+          pendingCount: 1,
+          pagination: { page: 1, limit: 50, total: 1, totalPages: 1 },
+        });
+      }
+      if (url === '/api/admin/photos/qr') {
+        return Promise.resolve({
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        });
+      }
+      if (url.includes('page=2')) {
+        page2CallCount += 1;
+        return new Promise((resolve) => {
+          resolvePage2 = resolve;
+        });
+      }
+      return Promise.resolve({
+        data: [
+          {
+            id: 'media-p1-1',
+            url: '/uploads/p1-1.jpg',
+            altText: 'Page 1 Photo',
+            isDecorative: false,
+            publishToGallery: true,
+            moderationStatus: 'APPROVED',
+          },
+        ],
+        total: 3,
+        totalPages: 3,
+        page: 1,
+      });
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('media-checkbox-media-p1-1')).toBeInTheDocument();
+    });
+
+    // 1. Select an item for ZIP export
+    fireEvent.click(screen.getByTestId('media-checkbox-media-p1-1'));
+    expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+      'Export Eligible (1) (.zip)'
+    );
+
+    // 2. Open moderation drawer and create a draft edit
+    fireEvent.click(screen.getByTestId('toggle-moderation-drawer'));
+    const pendingCaptionInput = screen.getByTestId(
+      'pending-caption-input-pending-keep-1'
+    ) as HTMLInputElement;
+    fireEvent.change(pendingCaptionInput, { target: { value: 'Unsaved moderation draft' } });
+    expect(pendingCaptionInput.value).toBe('Unsaved moderation draft');
+
+    // 3. Open inline editor and enter unsaved text
+    fireEvent.click(screen.getByTestId('edit-media-btn-media-p1-1'));
+    const captionInput = screen.getByTestId('media-caption-input') as HTMLInputElement;
+    fireEvent.change(captionInput, { target: { value: 'Unsaved inline editor caption' } });
+
+    // 4. Focus Next and click to start Page 2 refresh
+    const nextBtn = screen.getByRole('button', { name: 'Next page' });
+    nextBtn.focus();
+    expect(document.activeElement).toBe(nextBtn);
+
+    fireEvent.click(nextBtn);
+
+    // While refreshing: AdminViewState keeps children mounted, shows aria-busy + polite status, and Next keeps focus via aria-disabled
+    await waitFor(() => {
+      const status = screen.getByTestId('admin-view-refreshing-status');
+      expect(status).toHaveAttribute('role', 'status');
+      expect(status).toHaveAttribute('aria-live', 'polite');
+      expect(status).toHaveTextContent('Loading media page...');
+      expect(status.parentElement).toHaveAttribute('aria-busy', 'true');
+    });
+
+    expect(nextBtn).not.toBeDisabled();
+    expect(nextBtn).toHaveAttribute('aria-disabled', 'true');
+    expect(document.activeElement).toBe(nextBtn);
+
+    // Clicking Next again while loading is ignored
+    fireEvent.click(nextBtn);
+    expect(page2CallCount).toBe(1);
+
+    // Selections, moderation draft, and open editor stay mounted during refresh
+    expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+      'Export Eligible (1) (.zip)'
+    );
+    expect(
+      (screen.getByTestId('pending-caption-input-pending-keep-1') as HTMLInputElement).value
+    ).toBe('Unsaved moderation draft');
+    expect((screen.getByTestId('media-caption-input') as HTMLInputElement).value).toBe(
+      'Unsaved inline editor caption'
+    );
+
+    // Resolve Page 2
+    resolvePage2({
+      data: [
+        {
+          id: 'media-p2-1',
+          url: '/uploads/p2-1.jpg',
+          altText: 'Page 2 Photo',
+          isDecorative: false,
+          publishToGallery: true,
+          moderationStatus: 'APPROVED',
+        },
+      ],
+      total: 3,
+      totalPages: 3,
+      page: 2,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('media-checkbox-media-p2-1')).toBeInTheDocument();
+      expect(screen.queryByTestId('admin-view-refreshing-status')).not.toBeInTheDocument();
+    });
+
+    // Everything is still intact and Next still has focus on Page 2 of 3
+    expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+      'Export Eligible (1) (.zip)'
+    );
+    expect(
+      (screen.getByTestId('pending-caption-input-pending-keep-1') as HTMLInputElement).value
+    ).toBe('Unsaved moderation draft');
+    expect((screen.getByTestId('media-caption-input') as HTMLInputElement).value).toBe(
+      'Unsaved inline editor caption'
+    );
+    expect(document.activeElement).toBe(nextBtn);
+  });
+
+  it('hands off focus to the opposite pagination button when reaching boundary pages', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return Promise.resolve({ photos: [], pendingCount: 0, pagination: { page: 1, limit: 50, total: 0, totalPages: 0 } });
+      }
+      if (url === '/api/admin/photos/qr') {
+        return Promise.resolve({
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        });
+      }
+      if (url.includes('page=2')) {
+        return Promise.resolve({
+          data: [{ id: 'b-2', url: '/uploads/b2.jpg', altText: 'Boundary 2', isDecorative: false }],
+          total: 2,
+          totalPages: 2,
+          page: 2,
+        });
+      }
+      return Promise.resolve({
+        data: [{ id: 'b-1', url: '/uploads/b1.jpg', altText: 'Boundary 1', isDecorative: false }],
+        total: 2,
+        totalPages: 2,
+        page: 1,
+      });
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-media-btn-b-1')).toBeInTheDocument();
+    });
+
+    const prevBtn = screen.getByRole('button', { name: 'Previous page' });
+    const nextBtn = screen.getByRole('button', { name: 'Next page' });
+
+    expect(prevBtn).toBeDisabled();
+    expect(nextBtn).not.toBeDisabled();
+
+    // Focus Next and advance to Page 2 (last page) -> focus hands off to Previous
+    nextBtn.focus();
+    fireEvent.click(nextBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-media-btn-b-2')).toBeInTheDocument();
+      expect(nextBtn).toBeDisabled();
+      expect(document.activeElement).toBe(prevBtn);
+    });
+
+    // Now click Previous to return to Page 1 (first page) -> focus hands off to Next
+    fireEvent.click(prevBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-media-btn-b-1')).toBeInTheDocument();
+      expect(prevBtn).toBeDisabled();
+      expect(document.activeElement).toBe(nextBtn);
+    });
+  });
+
+  it('preserves previous page and selections when a pagination refresh fails after initial load', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    let failPage2 = true;
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return Promise.resolve({ photos: [], pendingCount: 0, pagination: { page: 1, limit: 50, total: 0, totalPages: 0 } });
+      }
+      if (url === '/api/admin/photos/qr') {
+        return Promise.resolve({
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        });
+      }
+      if (url.includes('page=2')) {
+        if (failPage2) {
+          return Promise.reject(new Error('Page 2 network timeout'));
+        }
+        return Promise.resolve({
+          data: [{ id: 'fail-p2', url: '/uploads/fail-p2.jpg', altText: 'Recovered Page 2', isDecorative: false }],
+          total: 2,
+          totalPages: 2,
+          page: 2,
+        });
+      }
+      return Promise.resolve({
+        data: [
+          {
+            id: 'fail-p1',
+            url: '/uploads/fail-p1.jpg',
+            altText: 'Page 1 Stay Mounted',
+            isDecorative: false,
+            publishToGallery: true,
+            moderationStatus: 'APPROVED',
+          },
+        ],
+        total: 2,
+        totalPages: 2,
+        page: 1,
+      });
+    });
+
+    try {
+      render(<MediaDashboardPage />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('media-checkbox-fail-p1')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId('media-checkbox-fail-p1'));
+      expect(screen.getByTestId('export-selected-admin-btn')).toHaveTextContent(
+        'Export Eligible (1) (.zip)'
+      );
+
+      const nextBtn = screen.getByRole('button', { name: 'Next page' });
+      fireEvent.click(nextBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('media-error-announcer')).toHaveTextContent(
+          'Failed to load media page: Page 2 network timeout'
+        );
+      });
+
+      // Previous page and selections remain mounted (no AdminErrorCard)
+      expect(screen.queryByRole('heading', { name: 'Something went wrong' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('media-checkbox-fail-p1')).toBeChecked();
+      expect(screen.getByTestId('media-pagination-controls')).toHaveTextContent('Page 1 of 2');
+
+      // Retrying Next succeeds
+      failPage2 = false;
+      fireEvent.click(nextBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('edit-media-btn-fail-p2')).toBeInTheDocument();
+        expect(screen.getByTestId('media-pagination-controls')).toHaveTextContent('Page 2 of 2');
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('locks Save and Cancel during in-flight save, prevents duplicates, and unlocks on error', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return Promise.resolve({ photos: [], pendingCount: 0, pagination: { page: 1, limit: 50, total: 0, totalPages: 0 } });
+      }
+      if (url === '/api/admin/photos/qr') {
+        return Promise.resolve({
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        });
+      }
+      return Promise.resolve({
+        data: [
+          {
+            id: 'save-lock-1',
+            url: '/uploads/save-lock-1.jpg',
+            altText: 'Save Lock Photo',
+            isDecorative: false,
+          },
+        ],
+        total: 1,
+        totalPages: 1,
+        page: 1,
+      });
+    });
+
+    let rejectFirstPut!: (err: Error) => void;
+    mockPut
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirstPut = reject;
+          })
+      )
+      .mockResolvedValueOnce({ id: 'save-lock-1' });
+
+    try {
+      render(<MediaDashboardPage />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('edit-media-btn-save-lock-1')).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByTestId('edit-media-btn-save-lock-1'));
+      const saveBtn = screen.getByTestId('media-editor-save-btn');
+      const cancelBtn = screen.getByTestId('media-editor-cancel-btn');
+
+      // Double-click Save rapidly -> only one PUT fired
+      fireEvent.click(saveBtn);
+      fireEvent.click(saveBtn);
+      expect(mockPut).toHaveBeenCalledTimes(1);
+
+      await waitFor(() => {
+        expect(saveBtn).toBeDisabled();
+        expect(saveBtn).toHaveAttribute('aria-busy', 'true');
+        expect(saveBtn).toHaveTextContent('Saving...');
+        expect(cancelBtn).toBeDisabled();
+      });
+
+      // Reject first save -> lock releases and editor remains open
+      rejectFirstPut(new Error('Database busy'));
+
+      await waitFor(() => {
+        expect(saveBtn).not.toBeDisabled();
+        expect(saveBtn).toHaveTextContent('Save');
+        expect(cancelBtn).not.toBeDisabled();
+      });
+
+      // Retry succeeds -> editor closes and focus returns to originating Edit button
+      fireEvent.click(saveBtn);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId('media-editor-save-btn')).not.toBeInTheDocument();
+        expect(document.activeElement).toBe(screen.getByTestId('edit-media-btn-save-lock-1'));
+      });
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('guards unsaved inline editor changes with confirm and handles focus handoff including off-page fallback', async () => {
+    mockGet.mockImplementation((url: string) => {
+      if (url.startsWith('/api/admin/photos/moderation')) {
+        return Promise.resolve({ photos: [], pendingCount: 0, pagination: { page: 1, limit: 50, total: 0, totalPages: 0 } });
+      }
+      if (url === '/api/admin/photos/qr') {
+        return Promise.resolve({
+          success: true,
+          uploadUrl: 'https://wedding.example.com/photos?qr=v1',
+          tokenVersion: 1,
+          autoApproveGuestPhotos: false,
+        });
+      }
+      if (url.includes('page=2')) {
+        return Promise.resolve({
+          data: [
+            { id: 'focus-p2-1', url: '/uploads/focus-p2-1.jpg', altText: 'Page 2 Card', isDecorative: false },
+          ],
+          total: 3,
+          totalPages: 2,
+          page: 2,
+        });
+      }
+      return Promise.resolve({
+        data: [
+          { id: 'focus-p1-1', url: '/uploads/focus-p1-1.jpg', altText: 'Card One', isDecorative: false },
+          { id: 'focus-p1-2', url: '/uploads/focus-p1-2.jpg', altText: 'Card Two', isDecorative: false },
+        ],
+        total: 3,
+        totalPages: 2,
+        page: 1,
+      });
+    });
+
+    render(<MediaDashboardPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-media-btn-focus-p1-1')).toBeInTheDocument();
+    });
+
+    // Opening Edit moves focus into Image URL input
+    fireEvent.click(screen.getByTestId('edit-media-btn-focus-p1-1'));
+    const urlInput = screen.getByLabelText('Image URL') as HTMLInputElement;
+    expect(document.activeElement).toBe(urlInput);
+
+    // Clean cancel closes immediately without confirmation and restores focus to Card One Edit button
+    fireEvent.click(screen.getByTestId('media-editor-cancel-btn'));
+    expect(screen.queryByText('Edit Media')).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(screen.getByTestId('edit-media-btn-focus-p1-1'));
+
+    // Dirty edit -> Cancel triggers confirm; rejecting confirm keeps unsaved text
+    fireEvent.click(screen.getByTestId('edit-media-btn-focus-p1-1'));
+    fireEvent.change(screen.getByTestId('media-caption-input'), {
+      target: { value: 'Dirty unsaved caption' },
+    });
+    fireEvent.click(screen.getByTestId('media-editor-cancel-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByText('Discard unsaved media changes?')).toBeInTheDocument();
+    });
+
+    // Click Cancel in confirmation dialog (keep editing)
+    const dialogCancelButtons = screen.getAllByRole('button', { name: 'Cancel' });
+    fireEvent.click(dialogCancelButtons[dialogCancelButtons.length - 1]);
+
+    await waitFor(() => {
+      expect(screen.queryByText('Discard unsaved media changes?')).not.toBeInTheDocument();
+    });
+    expect((screen.getByTestId('media-caption-input') as HTMLInputElement).value).toBe(
+      'Dirty unsaved caption'
+    );
+
+    // Switching to Card Two while dirty triggers confirm; confirming loads Card Two and focuses URL input
+    fireEvent.click(screen.getByTestId('edit-media-btn-focus-p1-2'));
+    await waitFor(() => {
+      expect(screen.getByText('Discard unsaved media changes?')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+
+    await waitFor(() => {
+      expect((screen.getByLabelText('Image URL') as HTMLInputElement).value).toBe(
+        '/uploads/focus-p1-2.jpg'
+      );
+      expect(document.activeElement).toBe(screen.getByLabelText('Image URL'));
+    });
+
+    // Paginate to Page 2 while editing Card Two (Card Two is no longer on Page 2)
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('edit-media-btn-focus-p2-1')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('edit-media-btn-focus-p1-2')).not.toBeInTheDocument();
+
+    // Closing editor falls back focus to Add Media button since originating card is off-page
+    fireEvent.click(screen.getByTestId('media-editor-cancel-btn'));
+    await waitFor(() => {
+      expect(screen.queryByText('Edit Media')).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(screen.getByTestId('add-media-btn'));
+    });
+  });
 });

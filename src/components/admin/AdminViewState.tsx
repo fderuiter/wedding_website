@@ -16,6 +16,15 @@ export interface AdminViewStateProps {
    */
   isLoading?: boolean;
   /**
+   * Whether the view is refreshing data in-place without unmounting children.
+   */
+  isRefreshing?: boolean;
+  /**
+   * Accessible text announced by polite live regions during an in-place refresh.
+   * Defaults to 'Refreshing...'.
+   */
+  refreshingMessage?: string;
+  /**
    * The error object or error message encountered during query execution.
    */
   error?: Error | string | { message?: string } | null;
@@ -216,6 +225,8 @@ function AdminErrorCard({
 
 export function AdminViewState({
   isLoading = false,
+  isRefreshing = false,
+  refreshingMessage = 'Refreshing...',
   error = null,
   onRetry,
   isRetrying,
@@ -272,6 +283,34 @@ export function AdminViewState({
     );
   }
 
+  const content = (
+    <div
+      className={cn('w-full', className)}
+      aria-busy={isRefreshing ? true : undefined}
+    >
+      {isRefreshing ? (
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="admin-view-refreshing-status"
+          className="w-full max-w-7xl mx-auto px-4 sm:px-6 pt-4 space-y-1.5"
+        >
+          <div
+            aria-hidden="true"
+            className="w-full h-1 bg-stone-200 dark:bg-stone-700 rounded-full overflow-hidden"
+          >
+            <div className="h-full w-1/3 bg-primary rounded-full animate-pulse" />
+          </div>
+          <p className="text-xs font-medium text-stone-600 dark:text-stone-300">
+            {refreshingMessage}
+          </p>
+        </div>
+      ) : null}
+      {children}
+    </div>
+  );
+
   if (enableErrorBoundary) {
     return (
       <ErrorBoundary
@@ -290,10 +329,10 @@ export function AdminViewState({
           />
         )}
       >
-        {children}
+        {content}
       </ErrorBoundary>
     );
   }
 
-  return <>{children}</>;
+  return content;
 }
