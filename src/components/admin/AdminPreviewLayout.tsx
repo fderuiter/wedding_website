@@ -5,6 +5,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { Icon } from '@/components/ui/Icon';
 import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
+import { DRAFT_UPDATE, type DraftPreviewType } from '@/hooks/useDraftPreviewListener';
 import { formatDate } from '@/utils/intl';
 import { apiClient } from '@/features/admin';
 import { withBasePath } from '@/lib/basePath';
@@ -33,7 +34,7 @@ interface AdminPreviewLayoutProps {
   mobilePane?: 'editor' | 'preview';
   onMobilePaneChange?: (pane: 'editor' | 'preview') => void;
   draftData: any; // The current form state
-  draftType: 'config' | 'content' | 'wedding-party' | 'attractions';
+  draftType: DraftPreviewType;
   entityId?: string; // e.g. 'global' or content node id
   onRestore?: () => void;
 }
@@ -243,7 +244,7 @@ export default function AdminPreviewLayout({
     }
     iframeRef.current.contentWindow.postMessage(
       {
-        type: 'DRAFT_UPDATE',
+        type: DRAFT_UPDATE,
         draftType,
         draftData: payloadData,
       },

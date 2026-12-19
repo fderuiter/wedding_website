@@ -189,6 +189,27 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
       act(() => {
         window.dispatchEvent(
           new MessageEvent('message', {
+            origin: 'https://evil.example.com',
+            data: {
+              type: 'DRAFT_UPDATE',
+              draftType: 'config',
+              draftData: {
+                themePreset: 'classic',
+                themeTokens: {
+                  '--3d-extrusion-depth': '2.8',
+                },
+              },
+            },
+          })
+        );
+      });
+
+      expect(el.getAttribute('data-extrusion-depth')).toBe('1.3');
+
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent('message', {
+            origin: window.location.origin,
             data: {
               type: 'DRAFT_UPDATE',
               draftType: 'config',
@@ -215,6 +236,7 @@ describe('ThemeProvider 3D Physics and Canvas Material Token Parsing', () => {
       act(() => {
         window.dispatchEvent(
           new MessageEvent('message', {
+            origin: window.location.origin,
             data: {
               type: 'DRAFT_UPDATE',
               draftType: 'config',

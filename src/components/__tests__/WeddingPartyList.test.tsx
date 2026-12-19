@@ -177,6 +177,7 @@ describe('WeddingPartyList', () => {
     // Simulate verified admin update postMessage event
     act(() => {
       const messageEvent = new MessageEvent('message', {
+        origin: window.location.origin,
         data: {
           type: 'DRAFT_UPDATE',
           draftType: 'wedding-party',
@@ -197,9 +198,24 @@ describe('WeddingPartyList', () => {
 
     expect(screen.getByText('John Doe')).toBeInTheDocument();
 
+    // Cross-origin event with valid payload must be rejected
+    act(() => {
+      const crossOriginEvent = new MessageEvent('message', {
+        origin: 'https://evil.example.com',
+        data: {
+          type: 'DRAFT_UPDATE',
+          draftType: 'wedding-party',
+          draftData: [],
+        },
+      });
+      window.dispatchEvent(crossOriginEvent);
+    });
+    expect(screen.getByText('John Doe')).toBeInTheDocument();
+
     // Event with incorrect type
     act(() => {
       const wrongTypeEvent = new MessageEvent('message', {
+        origin: window.location.origin,
         data: {
           type: 'OTHER_UPDATE',
           draftType: 'wedding-party',
@@ -213,6 +229,7 @@ describe('WeddingPartyList', () => {
     // Event with incorrect draftType
     act(() => {
       const wrongDraftTypeEvent = new MessageEvent('message', {
+        origin: window.location.origin,
         data: {
           type: 'DRAFT_UPDATE',
           draftType: 'attractions',
@@ -226,6 +243,7 @@ describe('WeddingPartyList', () => {
     // Event with malformed data
     act(() => {
       const malformedEvent = new MessageEvent('message', {
+        origin: window.location.origin,
         data: null,
       });
       window.dispatchEvent(malformedEvent);

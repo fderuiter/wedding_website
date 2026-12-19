@@ -27,6 +27,7 @@ import {
 import { useStickyOffset } from '@/components/ui/useStickyOffset';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useTheme } from '@/components/ThemeProvider';
+import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 import type { ThemePreset } from '@/lib/theme/presets';
 import type { ContentNodeDTO } from '@/features/content';
 import type { StaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
@@ -148,29 +149,18 @@ function RootLayoutInner({
   const headerRef = useRef<HTMLElement>(null);
   const [mainPaddingTop, setMainPaddingTop] = useState(64);
 
-  useEffect(() => {
-    if (!isPreview || typeof window === 'undefined') return;
-
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (
-        event.data?.type === 'DRAFT_UPDATE' &&
-        event.data.draftType === 'config' &&
-        event.data.draftData &&
-        typeof event.data.draftData === 'object'
-      ) {
+  useDraftPreviewListener(
+    'config',
+    (draftData) => {
+      if (draftData && typeof draftData === 'object' && !Array.isArray(draftData)) {
         setPreviewDraftConfig((prev) => ({
           ...(prev ?? {}),
-          ...(event.data.draftData as Partial<PublicAppConfig>),
+          ...(draftData as Partial<PublicAppConfig>),
         }));
       }
-    };
-
-    window.addEventListener('message', handleMessage);
-    return () => {
-      window.removeEventListener('message', handleMessage);
-    };
-  }, [isPreview]);
+    },
+    { enabled: isPreview }
+  );
 
   useEffect(() => {
     if (isDemoMode || isPreview || !effectiveDemoOverrides || typeof setPreviewConfig !== 'function') return;

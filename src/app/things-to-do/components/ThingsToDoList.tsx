@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { AccommodationsShowcase } from './AccommodationsShowcase';
 import ThingsToDoCard from './ThingsToDoCard';
@@ -8,6 +8,7 @@ import type { MapSelectionRequest, VenueMapPin } from './ThingsToDoMap';
 import type { AttractionDTO } from '@/features/attractions';
 import { useFilter } from '@/hooks/useFilter';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 import { CategoryFilter } from '@/components/ui/CategoryFilter';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import EmptyState from '@/components/EmptyState';
@@ -105,24 +106,11 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
     [hotelAttractions, filteredLocalAttractions]
   );
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window !== window.parent) {
-      const handleMessage = (event: MessageEvent) => {
-        if (event.origin && event.origin !== window.location.origin) {
-          return;
-        }
-        if (
-          event.data?.type === 'DRAFT_UPDATE' &&
-          event.data.draftType === 'attractions' &&
-          Array.isArray(event.data.draftData)
-        ) {
-          setDraftAttractions(event.data.draftData);
-        }
-      };
-      window.addEventListener('message', handleMessage);
-      return () => window.removeEventListener('message', handleMessage);
+  useDraftPreviewListener('attractions', (draftData) => {
+    if (Array.isArray(draftData)) {
+      setDraftAttractions(draftData as AttractionDTO[]);
     }
-  }, []);
+  });
 
   const defaultCenterLat = defaultCenter?.[0];
   const defaultCenterLng = defaultCenter?.[1];

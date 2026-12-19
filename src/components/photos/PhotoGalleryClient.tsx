@@ -13,6 +13,7 @@ import { SegmentedTabs } from '@/components/ui/SegmentedTabs';
 import { VisibilitySentinel } from '@/components/VisibilitySentinel';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
+import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 import { triggerNativeExportDownload } from '@/utils/exportDownload';
 import {
   PHOTOS_INITIAL_PAGE_LIMIT,
@@ -1047,37 +1048,23 @@ export function PhotoGalleryClient({
     };
   }, [demoOverrides, hasDraftOverride, isDemoMode, lightboxStore, requestFocusHandoff, resolveFallbackGalleryControl]);
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const isIframe = window !== window.parent;
-    const isPreviewQuery = new URLSearchParams(window.location.search).get('preview') === 'true';
-    if (!isIframe && !isPreviewQuery) return;
-
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (
-        event.data?.type === 'DRAFT_UPDATE' &&
-        event.data.draftType === 'content' &&
-        Array.isArray(event.data.draftData)
-      ) {
-        const nextPhotos = mapDraftContentNodesToPhotos(event.data.draftData);
-        setHasDraftOverride(true);
-        setPhotos(nextPhotos);
-        const hasCurated = nextPhotos.some((p) => p.category === 'curated');
-        const hasGuest = nextPhotos.some((p) => p.category === 'guest');
-        const prevTab = activeTabRef.current;
-        if (prevTab === 'curated' && !hasCurated && hasGuest) {
-          setHasActivatedGuestTab(true);
-          setActiveTab('guest');
-        } else if (prevTab === 'guest' && !hasGuest && hasCurated) {
-          setActiveTab('curated');
-        }
-      }
-    };
-
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, []);
+  useDraftPreviewListener('content', (draftData) => {
+    if (!Array.isArray(draftData)) {
+      return;
+    }
+    const nextPhotos = mapDraftContentNodesToPhotos(draftData);
+    setHasDraftOverride(true);
+    setPhotos(nextPhotos);
+    const hasCurated = nextPhotos.some((p) => p.category === 'curated');
+    const hasGuest = nextPhotos.some((p) => p.category === 'guest');
+    const prevTab = activeTabRef.current;
+    if (prevTab === 'curated' && !hasCurated && hasGuest) {
+      setHasActivatedGuestTab(true);
+      setActiveTab('guest');
+    } else if (prevTab === 'guest' && !hasGuest && hasCurated) {
+      setActiveTab('curated');
+    }
+  });
 
   const curatedPhotos = useMemo(
     () => photos.filter((p) => p.category === 'curated'),

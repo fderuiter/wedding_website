@@ -30,6 +30,7 @@ import {
   sanitizeTokenValue,
   generateThemeStylesheet,
 } from '@/lib/theme/stylesheet';
+import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type ResolvedTheme = 'light' | 'dark';
@@ -553,25 +554,19 @@ export function ThemeProvider({
     applyResolvedTheme(resolved);
   };
 
-  useEffect(() => {
-    // Only listen for messages if inside an iframe
-    if (typeof window !== 'undefined' && window !== window.parent) {
-      const handleMessage = (event: MessageEvent) => {
-        if (event.data?.type === 'DRAFT_UPDATE' && event.data.draftType === 'config') {
-          const draftData = event.data.draftData || {};
-          setDraftConfigOverride((prev) => {
-            const current = prev && prev.base === baseConfig ? prev.value : baseConfig;
-            return {
-              base: baseConfig,
-              value: normalizeThemeConfig(mergeCalendarPreviewConfig(current, draftData)),
-            };
-          });
-        }
+  useDraftPreviewListener('config', (draftData) => {
+    const draftPatch =
+      draftData && typeof draftData === 'object' && !Array.isArray(draftData)
+        ? (draftData as Partial<NonNullable<ThemeProviderProps['config']>>)
+        : {};
+    setDraftConfigOverride((prev) => {
+      const current = prev && prev.base === baseConfig ? prev.value : baseConfig;
+      return {
+        base: baseConfig,
+        value: normalizeThemeConfig(mergeCalendarPreviewConfig(current, draftPatch)),
       };
-      window.addEventListener('message', handleMessage);
-      return () => window.removeEventListener('message', handleMessage);
-    }
-  }, [baseConfig]);
+    });
+  });
 
   const theme = useMemo(() => {
     let primary = '#B91C1C';
