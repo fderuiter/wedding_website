@@ -841,6 +841,7 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       act(() => {
         window.dispatchEvent(
           new MessageEvent('message', {
+            origin: window.location.origin,
             data: {
               type: 'DRAFT_UPDATE',
               draftType: 'config',
@@ -868,6 +869,7 @@ describe('SceneCustomizerDrawer & Live /heart Personalization', () => {
       act(() => {
         window.dispatchEvent(
           new MessageEvent('message', {
+            origin: window.location.origin,
             data: {
               type: 'DRAFT_UPDATE',
               draftType: 'config',

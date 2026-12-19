@@ -203,10 +203,26 @@ describe('ThingsToDoList', () => {
     // Verify food attraction is displayed
     expect(screen.getByText('Test Food Place')).toBeInTheDocument();
 
+    // Cross-origin DRAFT_UPDATE messages must be ignored
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'https://evil.example.com',
+          data: {
+            type: 'DRAFT_UPDATE',
+            draftType: 'attractions',
+            draftData: [],
+          },
+        })
+      );
+    });
+    expect(screen.getByText('Test Food Place')).toBeInTheDocument();
+
     // Simulate draft update where attractions only contains 'activity' category
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'DRAFT_UPDATE',
             draftType: 'attractions',
@@ -297,6 +313,7 @@ describe('ThingsToDoList', () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'DRAFT_UPDATE',
             draftType: 'attractions',
@@ -306,6 +323,7 @@ describe('ThingsToDoList', () => {
       );
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'DRAFT_UPDATE',
             draftType: 'attractions',

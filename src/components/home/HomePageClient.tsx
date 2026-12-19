@@ -46,6 +46,7 @@ import {
 
 import { isFeatureEnabled } from '@/lib/modulesRuntime';
 import { useTheme } from '@/components/ThemeProvider';
+import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 import { DEFAULT_SCENE_3D } from '@/lib/theme/scene3d';
 import { AssetFallbackSvg } from '@/app/heart/components/AssetFallbackSvg';
 import { BACKDROP_REGISTRY, getAssetMetadata } from '@/app/heart/registry';
@@ -290,27 +291,15 @@ export default function HomePageClient({
     }),
   };
 
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const isIframe = window !== window.parent;
-    const isPreviewQuery = new URLSearchParams(window.location.search).get('preview') === 'true';
-    if (!isIframe && !isPreviewQuery) return;
-
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (event.data?.type === 'DRAFT_UPDATE') {
-        if (event.data.draftType === 'config' && event.data.draftData) {
-          setDraftConfig((prev) => ({ ...(prev ?? {}), ...event.data.draftData }));
-        } else if (event.data.draftType === 'content' && Array.isArray(event.data.draftData)) {
-          setDraftContentNodes(event.data.draftData);
-        } else if (event.data.draftType === 'attractions' && Array.isArray(event.data.draftData)) {
-          setDraftAttractions(event.data.draftData);
-        }
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, []);
+  useDraftPreviewListener((draftType, draftData) => {
+    if (draftType === 'config' && draftData && typeof draftData === 'object' && !Array.isArray(draftData)) {
+      setDraftConfig((prev) => ({ ...(prev ?? {}), ...(draftData as Partial<PublicAppConfig>) }));
+    } else if (draftType === 'content' && Array.isArray(draftData)) {
+      setDraftContentNodes(draftData as ContentNodeDTO[]);
+    } else if (draftType === 'attractions' && Array.isArray(draftData)) {
+      setDraftAttractions(draftData as AttractionDTO[]);
+    }
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined' || window.location.hash !== '#schedule') return;

@@ -154,6 +154,7 @@ describe('ThemeProvider Sanitization', () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'DRAFT_UPDATE',
             draftType: 'config',
@@ -187,6 +188,26 @@ describe('ThemeProvider Sanitization', () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: 'https://evil.example.com',
+          data: {
+            type: 'DRAFT_UPDATE',
+            draftType: 'config',
+            draftData: {
+              colorPrimary: '#999999',
+              colorSecondary: '#888888',
+            },
+          },
+        })
+      );
+    });
+
+    expect(getByTestId('theme-primary')).toHaveTextContent('#B91C1C');
+    expect(getByTestId('theme-secondary')).toHaveTextContent('#B45309');
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'DRAFT_UPDATE',
             draftType: 'config',
@@ -508,6 +529,7 @@ describe('ThemeProvider Theme Presets', () => {
     act(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
+          origin: window.location.origin,
           data: {
             type: 'DRAFT_UPDATE',
             draftType: 'config',

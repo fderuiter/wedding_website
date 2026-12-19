@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import WeddingPartyCard from './WeddingPartyCard';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
 import { useOptionalDemo } from '@/components/demo/DemoContext';
 import { cn } from '@/utils/cn';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
+import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 
 interface WeddingPartyListProps {
   members: WeddingPartyMemberDTO[];
@@ -35,24 +36,14 @@ const WeddingPartyList: React.FC<WeddingPartyListProps> = ({
       ? draftOverride.members
       : baseMembers;
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && window !== window.parent) {
-      const handleMessage = (event: MessageEvent) => {
-        if (
-          event.data?.type === 'DRAFT_UPDATE' &&
-          event.data.draftType === 'wedding-party' &&
-          Array.isArray(event.data.draftData)
-        ) {
-          setDraftOverride({
-            base: initialMembers,
-            members: event.data.draftData,
-          });
-        }
-      };
-      window.addEventListener('message', handleMessage);
-      return () => window.removeEventListener('message', handleMessage);
+  useDraftPreviewListener('wedding-party', (draftData) => {
+    if (Array.isArray(draftData)) {
+      setDraftOverride({
+        base: initialMembers,
+        members: draftData as WeddingPartyMemberDTO[],
+      });
     }
-  }, [initialMembers]);
+  });
 
   const effectivePartner1Name = demo?.isDemoMode
     ? demo.configOverrides.partner1Name || partner1Name
