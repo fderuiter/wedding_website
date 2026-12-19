@@ -7,6 +7,17 @@
 
 export const MAX_RSVP_PLUS_ONE_COUNT = 20;
 
+export const DIETARY_TAG_OPTIONS = [
+  'gluten-free',
+  'vegetarian',
+  'vegan',
+  'dairy-free',
+  'nut-free',
+  'halal',
+  'kosher',
+  'kids',
+] as const;
+
 const PLACEHOLDER_PLUS_ONE_NAME_PATTERN =
   /^(?:open\s+plus[- ]?one(?:\s+slot)?|unnamed\s+plus[- ]?one|plus[- ]?one(?:\s*#?\s*\d+)?|guest(?:\s*[+#]?\s*\d+)?)$/i;
 

@@ -24,6 +24,12 @@ export {
   validateOptionalContactEmail,
   validateOptionalContactPhone,
 } from './contactValidation';
+/** @public Backwards-compatible re-exports from `src/utils/uploadValidation.ts`. */
+export {
+  MAX_UPLOAD_SIZE,
+  ACCEPTED_IMAGE_TYPES,
+  ALLOWED_EXTENSIONS,
+} from './uploadValidation';
 
 export function formatZodError(error: z.ZodError): string {
   return error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
@@ -53,12 +59,6 @@ export const coordinateSchema = z.union([z.number(), z.string()]).superRefine((v
   const parsed = parseFloat(val);
   return isNaN(parsed) ? 0 : parsed;
 });
-
-export const MAX_UPLOAD_SIZE = 5 * 1024 * 1024;
-
-export const ACCEPTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/x-icon', 'image/vnd.microsoft.icon'];
-
-export const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.ico'];
 
 export const MIME_TO_EXTENSIONS: Record<string, string[]> = {
   'image/jpeg': ['.jpg', '.jpeg'],

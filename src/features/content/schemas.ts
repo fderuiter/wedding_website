@@ -41,10 +41,9 @@ export const layoutTokenSchema = z
     message: 'Invalid CSS length unit format.',
   });
 
-export const cssTokenKeyRegex = /^--[a-zA-Z0-9_-]+$/;
-
-const DISALLOWED_CSS_FUNCTION_OR_AT_RULE_REGEX =
-  /(?:^|[^a-zA-Z0-9_-])(?:url|expression)\s*\(|@import/i;
+import { cssTokenKeyRegex, isValidCssTokenValue } from '@/utils/cssTokenValidation';
+/** @public Backwards-compatible re-exports from `src/utils/cssTokenValidation.ts`. */
+export { cssTokenKeyRegex, isValidCssTokenValue };
 
 export function isSafeHttpBaseUrl(val: string): boolean {
   if (val === '') return true;
@@ -64,14 +63,6 @@ export function isSafeHttpBaseUrl(val: string): boolean {
   } catch {
     return false;
   }
-}
-
-export function isValidCssTokenValue(val: string): boolean {
-  if (typeof val !== 'string') return false;
-  // Disallow CSS code injection characters, escape backslashes, external resource loads, and legacy script expressions
-  if (/[;{}<>\\\r\n]|\/\*|\*\//.test(val)) return false;
-  if (DISALLOWED_CSS_FUNCTION_OR_AT_RULE_REGEX.test(val)) return false;
-  return true;
 }
 
 export const ThemeTokensSchema = z

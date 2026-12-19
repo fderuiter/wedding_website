@@ -5,7 +5,7 @@ import { FormGroup, Label, Input } from '@/components/ui/forms';
 import { Button } from '@/components/ui/Button';
 import { ThemeConfigurationPanel } from '@/components/admin/ThemeConfigurationPanel';
 import { Scene3DCustomizationPanel } from '@/components/admin/Scene3DCustomizationPanel';
-import { FEATURE_METADATA, FeatureId, resolveModuleConfig } from '@/lib/modules';
+import { FEATURE_METADATA, FeatureId, resolveModuleConfig } from '@/lib/modulesRuntime';
 import type { Scene3dConfig } from '@/lib/scene3d';
 import type { ThemePreset } from '@/lib/theme/presets';
 import { validateThemeOverrideRow, type ThemeOverrideRow } from './types';

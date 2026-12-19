@@ -3,12 +3,7 @@
 import { useState, useCallback } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { apiClient } from '@/features/admin';
-import {
-  DatabaseBackupSchema,
-  formatZodIssues,
-  reviveDates,
-  PathDiagnostic,
-} from '@/utils/backupValidation';
+import type { PathDiagnostic } from '@/utils/backupValidation';
 import { formatBackupDiagnosticPath } from '@/utils/adminLabels';
 import { downloadExportBlob } from '@/utils/exportDownload';
 
@@ -123,6 +118,9 @@ export function useAdminMaintenance() {
       // Yield execution so UI updates to validating_schema
       await new Promise((resolve) => setTimeout(resolve, 0));
 
+      const { DatabaseBackupSchema, formatZodIssues, reviveDates } = await import(
+        '@/utils/backupValidation'
+      );
       const revived = reviveDates(rawJson);
       const result = DatabaseBackupSchema.safeParse(revived);
 
@@ -218,6 +216,9 @@ export function useAdminMaintenance() {
       setImportStage('validating_schema');
       await new Promise((resolve) => setTimeout(resolve, 50));
 
+      const { DatabaseBackupSchema, formatZodIssues, reviveDates } = await import(
+        '@/utils/backupValidation'
+      );
       const revived = reviveDates(rawJson);
       const result = DatabaseBackupSchema.safeParse(revived);
 

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { QueryClientContext } from '@tanstack/react-query';
 import { OnboardingChecklist } from '@/components/admin/OnboardingChecklist';
 import { Icon, type IconName } from '@/components/ui/Icon';
-import { FeatureId, isFeatureEnabled } from '@/lib/modules';
+import { FeatureId, isFeatureEnabled } from '@/lib/modulesRuntime';
 import { withBasePath } from '@/lib/basePath';
 import { formatCurrency } from '@/utils/intl';
 import {

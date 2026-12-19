@@ -17,7 +17,7 @@ import { ToastContext, ToastProvider } from '@/components/ui/ToastProvider';
 import { useAdminWeddingParty } from '@/hooks/admin/useAdminWeddingParty';
 import { useAdminAttractions } from '@/hooks/admin/useAdminAttractions';
 import { useAdminInvitationCodes } from '@/hooks/admin/useAdminInvitationCodes';
-import { hasAddressCollectionTag } from '@/features/registry';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   SETUP_WIZARD_STORAGE_KEY,
   detectBrowserTimezone,
@@ -34,7 +34,7 @@ import {
   FEATURE_METADATA,
   resolveModuleConfig,
   type FeatureId,
-} from '@/lib/modules';
+} from '@/lib/modulesRuntime';
 import dynamic from 'next/dynamic';
 import { WeddingPartyManagerModal } from './WeddingPartyManagerModal';
 import { AttractionsManagerModal } from './AttractionsManagerModal';
@@ -54,7 +54,7 @@ import {
   stripAll3DThemeTokens,
   type Scene3dConfig,
 } from '@/lib/scene3dRuntime';
-import { ARCHETYPE_PRESETS, ArchetypeId } from '@/lib/sampleData/archetypes';
+import { ARCHETYPE_METADATA, type ArchetypeId } from '@/lib/sampleData/archetypeMetadata';
 import { Icon } from '@/components/ui/Icon';
 import Countdown from '@/components/Countdown';
 import {
@@ -1906,8 +1906,8 @@ function SetupWizardContent({
                     setSampleArchetype(key);
                   }}
                   className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-transparent dark:bg-transparent p-0 border-0 rounded-none"
-                  options={(Object.keys(ARCHETYPE_PRESETS) as ArchetypeId[]).map((key) => {
-                    const preset = ARCHETYPE_PRESETS[key];
+                  options={(Object.keys(ARCHETYPE_METADATA) as ArchetypeId[]).map((key) => {
+                    const preset = ARCHETYPE_METADATA[key];
                     return {
                       value: key,
                       label: preset.name,

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import { type ThemePreset } from '@/lib/theme/presets';
-import { stripAll3DThemeTokens, type Scene3dConfig } from '@/lib/scene3d';
+import { stripAll3DThemeTokens, type Scene3dConfig } from '@/lib/scene3dRuntime';
 import {
   SCENE_3D_CONTROL_GROUPS,
   SCENE_3D_PRESETS,

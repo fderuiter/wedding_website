@@ -1,6 +1,6 @@
 import type React from 'react';
-import { cssTokenKeyRegex, isValidCssTokenValue } from '@/features/content';
-import { resolveModuleConfig } from '@/lib/modules';
+import { cssTokenKeyRegex, isValidCssTokenValue } from '@/utils/cssTokenValidation';
+import type { resolveModuleConfig } from '@/lib/modulesRuntime';
 import type { ThemePreset } from '@/lib/theme/presets';
 
 export interface ThemeOverrideRow {

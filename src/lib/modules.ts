@@ -1,4 +1,5 @@
 import { z } from 'zod';
+/** @public Backwards-compatible re-exports from `src/lib/modulesRuntime.ts`. */
 export {
   DEFAULT_MODULE_CONFIG,
   FEATURE_METADATA,

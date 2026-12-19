@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { RegistryItem } from '../types';
@@ -9,10 +9,7 @@ import { useAdminRegistry, useAdminRegistryItem } from '@/hooks/admin/useAdminRe
 import { AdminEditorContainer } from '@/components/admin/AdminEditorContainer';
 import { AdminViewState } from '@/components/admin/AdminViewState';
 import { useToast } from '@/components/ui/ToastProvider';
-import {
-  REGISTRY_EDIT_FALLBACK_ID,
-  findSeededRegistryItemById,
-} from '@/lib/sampleData/builder';
+import { REGISTRY_EDIT_FALLBACK_ID } from '@/lib/sampleData/registryEditHref';
 
 const subscribeLocationNoop = () => () => {};
 
@@ -115,7 +112,7 @@ export default function EditRegistryItemPage() {
     refetch,
   } = useAdminRegistryItem(itemId || undefined);
 
-  const resolvedItemData = useMemo<RegistryItem | null>(() => {
+  const syncResolvedItemData = useMemo<RegistryItem | null>(() => {
     if (itemData) {
       return itemData;
     }
@@ -129,13 +126,6 @@ export default function EditRegistryItemPage() {
       if (cached) {
         return cached;
       }
-
-      const seeded = findSeededRegistryItemById(itemId, {
-        includeContributors: true,
-      });
-      if (seeded) {
-        return seeded;
-      }
     }
 
     if (isFallbackRoute && !itemId) {
@@ -143,16 +133,51 @@ export default function EditRegistryItemPage() {
       if (Array.isArray(adminCatalog) && adminCatalog.length > 0) {
         return adminCatalog[0];
       }
-      const defaultSeeded = findSeededRegistryItemById('1', {
-        includeContributors: true,
-      });
-      if (defaultSeeded) {
-        return defaultSeeded;
-      }
     }
 
     return null;
   }, [isFallbackRoute, itemData, itemId, itemLoading, queryClient]);
+
+  const fallbackLookupId =
+    !syncResolvedItemData && !itemLoading
+      ? itemId || (isFallbackRoute ? '1' : '')
+      : '';
+
+  const [seededFallback, setSeededFallback] = useState<{
+    lookupId: string;
+    item: RegistryItem | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!fallbackLookupId) {
+      return;
+    }
+
+    let cancelled = false;
+    void import('@/lib/sampleData/builder')
+      .then(({ findSeededRegistryItemById }) => {
+        if (cancelled) return;
+        const seeded = findSeededRegistryItemById(fallbackLookupId, {
+          includeContributors: true,
+        });
+        setSeededFallback({ lookupId: fallbackLookupId, item: seeded ?? null });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSeededFallback({ lookupId: fallbackLookupId, item: null });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fallbackLookupId]);
+
+  const isResolvingSeededFallback =
+    Boolean(fallbackLookupId) && seededFallback?.lookupId !== fallbackLookupId;
+  const resolvedItemData =
+    syncResolvedItemData ??
+    (seededFallback?.lookupId === fallbackLookupId ? seededFallback.item : null);
 
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -190,7 +215,8 @@ export default function EditRegistryItemPage() {
     }
   };
 
-  const isWaitingForApi = Boolean(itemId) && itemLoading && !resolvedItemData;
+  const isWaitingForApi =
+    (Boolean(itemId) && itemLoading && !resolvedItemData) || isResolvingSeededFallback;
   const loadError = resolvedItemData
     ? null
     : !effectiveTargetId
