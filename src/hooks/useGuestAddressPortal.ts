@@ -1270,7 +1270,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
   }, [cancelInFlightValidation, cancelPendingAddressDraftTimers, dispatch, options?.preloadedSession]);
 
   const handleValidateCode = useCallback(
-    async (e?: SubmitEvent<HTMLFormElement>) => {
+    async (e?: SubmitEvent<HTMLFormElement>, explicitCode?: string) => {
       if (e?.preventDefault) {
         e.preventDefault();
       }
@@ -1279,7 +1279,8 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         return;
       }
 
-      const currentCode = stateRef.current.code;
+      const currentCode =
+        explicitCode !== undefined ? explicitCode : stateRef.current.code;
       const normalizedCode = currentCode.trim().toUpperCase();
       if (
         stateRef.current.status === 'validating' &&
