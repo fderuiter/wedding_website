@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { RegistryItem } from '../types';
 import { Icon } from '@/components/ui/Icon';
 import { Button } from '@/components/ui/Button';
-import { RegistryItemBaseSchema } from '../schemas';
 import { apiClient } from '@/lib/apiClient';
 import { FormGroup, Label, Input, FormMessage, Textarea, Checkbox, Select } from '@/components/ui/forms';
 import { ToastContext, type ToastContextValue } from '@/components/ui/ToastProvider';
@@ -424,6 +423,7 @@ const RegistryItemForm: React.FC<RegistryItemFormProps> = ({
       paymentHandle: groupGiftEnabled ? (values.paymentHandle || undefined) : undefined,
     };
 
+    const { RegistryItemBaseSchema } = await import('../schemas');
     const parseResult = RegistryItemBaseSchema.safeParse(dataToValidate);
     if (!parseResult.success) {
       setFormError(parseResult.error.issues[0]?.message || 'Invalid form input.');

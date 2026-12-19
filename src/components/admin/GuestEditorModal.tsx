@@ -21,7 +21,7 @@ import type {
   AdminSubEventRsvpOverrideItemDTO,
 } from '@/features/sub-events';
 import { cn } from '@/utils/cn';
-import { filterActiveCustomAnswers } from '@/utils/rsvpPrompts';
+import { filterActiveCustomAnswers } from '@/utils/rsvpPromptsRuntime';
 import { withBasePath } from '@/lib/basePath';
 import {
   ADDRESS_LINE_MAX_LENGTH,

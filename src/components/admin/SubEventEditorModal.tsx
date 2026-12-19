@@ -21,7 +21,7 @@ import {
   DIETARY_TAG_OPTIONS,
   normalizeMealOptions,
   normalizeCustomQuestions,
-} from '@/utils/rsvpPrompts';
+} from '@/utils/rsvpPromptsRuntime';
 import type {
   SubEventDTO,
   MealOptionDTO,

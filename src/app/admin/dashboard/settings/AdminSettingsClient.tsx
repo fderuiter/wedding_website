@@ -14,8 +14,8 @@ import { Button } from '@/components/ui/Button';
 import { StickyBar } from '@/components/ui/useStickyOffset';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminBroadcast } from '@/hooks/admin/useAdminBroadcast';
-import { MAX_UPLOAD_SIZE, ACCEPTED_IMAGE_TYPES } from '@/utils/validation';
-import { FeatureId, resolveModuleConfig } from '@/lib/modules';
+import { MAX_UPLOAD_SIZE, ACCEPTED_IMAGE_TYPES } from '@/utils/uploadValidation';
+import { FeatureId, resolveModuleConfig } from '@/lib/modulesRuntime';
 import type {
   AddressLookupCandidate,
   CoordinateBadgeState,
@@ -28,7 +28,7 @@ import {
   normalizeScene3dConfig,
   stripAll3DThemeTokens,
   type Scene3dConfig,
-} from '@/lib/scene3d';
+} from '@/lib/scene3dRuntime';
 import { stripPresetDefaultTokens } from '@/lib/theme/presets';
 import {
   DEFAULT_CEREMONY_TIME,

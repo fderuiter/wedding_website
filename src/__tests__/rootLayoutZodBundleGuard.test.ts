@@ -174,6 +174,28 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
     expect(chains).toEqual([]);
   });
 
+  // Note: InvitationCodesClient.tsx, AdminRegistryClient.tsx, ThankYouNotesClient.tsx,
+  // and SeatingChartClient.tsx currently import runtime UI/helpers through the
+  // `@/features/registry` or `@/features/seating` barrels (which re-export server schemas).
+  it.each([
+    'src/app/admin/dashboard/AdminDashboardClient.tsx',
+    'src/app/admin/dashboard/attractions/AttractionsDashboardClient.tsx',
+    'src/app/admin/dashboard/content/ContentDashboardClient.tsx',
+    'src/app/admin/dashboard/history/HistoryTimelineClient.tsx',
+    'src/app/admin/dashboard/maintenance/MaintenanceHubClient.tsx',
+    'src/app/admin/dashboard/media/MediaDashboardClient.tsx',
+    'src/app/admin/dashboard/settings/AdminSettingsClient.tsx',
+    'src/app/admin/dashboard/site-manager/SiteManagerClient.tsx',
+    'src/app/admin/dashboard/sub-events/SubEventsMatrixClient.tsx',
+    'src/app/admin/dashboard/wedding-party/WeddingPartyDashboardClient.tsx',
+    'src/components/setup/SetupWizard.tsx',
+    'src/features/registry/pages/add-item.tsx',
+    'src/features/registry/pages/edit-item.tsx',
+  ])('reaches zero modules importing zod from admin/setup/registry entrypoint %s', (entrypoint) => {
+    const chains = findStaticZodImportChains(entrypoint);
+    expect(chains).toEqual([]);
+  });
+
   it('keeps extracted runtime leaf modules free of zod imports', () => {
     const leafModules = [
       'src/utils/urlSafety.ts',
@@ -184,9 +206,12 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
       'src/lib/scene3dRuntime.ts',
       'src/lib/staticExport.js',
       'src/lib/theme/scene3d.ts',
+      'src/lib/sampleData/archetypeMetadata.ts',
       'src/utils/guestSignInRecovery.ts',
       'src/utils/rsvpPromptsRuntime.ts',
       'src/utils/guestPhotoValidation.ts',
+      'src/utils/uploadValidation.ts',
+      'src/utils/cssTokenValidation.ts',
       'src/utils/contactValidation.ts',
       'src/utils/contributionValidation.ts',
       'src/utils/publicAddressValidation.ts',

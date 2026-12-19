@@ -14,6 +14,7 @@ import {
   type RsvpDraftPatchInput,
 } from './rsvpPromptsRuntime';
 
+/** @public Backwards-compatible re-exports from `src/utils/rsvpPromptsRuntime.ts`. */
 export {
   MAX_RSVP_PLUS_ONE_COUNT,
   isPlaceholderPlusOneName,
@@ -29,16 +30,8 @@ export {
   type RsvpDraftPatchInput,
 };
 
-export const DIETARY_TAG_OPTIONS = [
-  'gluten-free',
-  'vegetarian',
-  'vegan',
-  'dairy-free',
-  'nut-free',
-  'halal',
-  'kosher',
-  'kids',
-] as const;
+/** @public Backwards-compatible re-export from `src/utils/rsvpPromptsRuntime.ts`. */
+export { DIETARY_TAG_OPTIONS } from './rsvpPromptsRuntime';
 
 export const OPEN_PLUS_ONE_PLACEHOLDER = 'Open Plus-One Slot';
 const MAX_PLUS_ONE_NAME_LENGTH = 120;

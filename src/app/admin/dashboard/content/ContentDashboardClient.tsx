@@ -7,8 +7,8 @@ import { useRouter } from 'next/navigation';
 import {
   compareFaqNodesByOrder,
   isFaqNodeVisible,
-  type ContentNodeDTO,
-} from '@/features/content';
+} from '@/features/content/faqRuntime';
+import type { ContentNodeDTO } from '@/features/content';
 import { useAdminContent } from '@/hooks/admin/useAdminContent';
 import { useStudioDraftLifecycle } from '@/hooks/admin/useStudioDraftLifecycle';
 // eslint-disable-next-line no-restricted-imports

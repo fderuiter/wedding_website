@@ -6,8 +6,8 @@ import {
   DEFAULT_MODULE_CONFIG,
   resolveModuleConfig,
   type ModuleConfig,
-} from '@/lib/modules';
-import { ArchetypeId } from '@/lib/sampleData/archetypes';
+} from '@/lib/modulesRuntime';
+import type { ArchetypeId } from '@/lib/sampleData/archetypeMetadata';
 import {
   DEFAULT_THEME_PRESET,
   isThemePreset,

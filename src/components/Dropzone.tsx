@@ -9,8 +9,8 @@ import {
   MAX_UPLOAD_SIZE,
   ACCEPTED_IMAGE_TYPES,
   ALLOWED_EXTENSIONS,
-  getFileExtension,
-} from '@/utils/validation';
+} from '@/utils/uploadValidation';
+import { getFileExtension } from '@/utils/guestPhotoValidation';
 
 interface DropzoneProps extends Omit<React.ComponentPropsWithRef<'div'>, 'onError'> {
   uploadUrl?: string | null;
