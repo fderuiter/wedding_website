@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect, useId, useRef, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useId, useRef, useCallback, useDeferredValue } from 'react';
 import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -29,6 +29,7 @@ import { AdminViewState } from '@/components/admin/AdminViewState';
 import { stripAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   OPEN_PLUS_ONE_PLACEHOLDER,
+  buildInvitationSearchText,
   deriveHouseholdMembersFromInvitation,
   extractDietaryTags,
   extractHouseholdNotes,
@@ -755,6 +756,7 @@ export default function InvitationCodesDashboardPage() {
     }
     return '';
   });
+  const deferredSearchQuery = useDeferredValue(searchQuery);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1312,74 +1314,62 @@ export default function InvitationCodesDashboardPage() {
     };
   }, [invitedCodes, rsvpSummary]);
 
-  const filteredCodes = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase();
-    return codes.filter((item) => {
-      if (statusFilter === 'redeemed' && !item.used) return false;
-      if (statusFilter === 'unused' && item.used) return false;
+  const indexedCodes = useMemo(
+    () =>
+      codes.map((item) => ({
+        item,
+        searchText: buildInvitationSearchText(item),
+      })),
+    [codes]
+  );
 
-      const hasAddress = isAddressComplete(item);
-      if (addressFilter === 'complete' && !hasAddress) return false;
-      if (addressFilter === 'missing' && hasAddress) return false;
+  const filteredCodes = useMemo(() => {
+    const query = deferredSearchQuery.trim().toLowerCase();
+    const matched: InvitationCodeDTO[] = [];
+    for (const { item, searchText } of indexedCodes) {
+      if (statusFilter === 'redeemed' && !item.used) continue;
+      if (statusFilter === 'unused' && item.used) continue;
+
+      if (addressFilter !== 'all') {
+        const hasAddress = isAddressComplete(item);
+        if (addressFilter === 'complete' && !hasAddress) continue;
+        if (addressFilter === 'missing' && hasAddress) continue;
+      }
 
       if (attendanceFilter !== 'all') {
         const attendanceStatus = getAttendanceStatus(item);
-        if (attendanceFilter !== attendanceStatus) return false;
+        if (attendanceFilter !== attendanceStatus) continue;
       }
 
       if (dietaryFilter !== 'all') {
         if (!matchDietaryCategory(item.dietaryNotes, dietaryFilter, item.extraFields)) {
-          return false;
+          continue;
         }
       }
 
       if (partyGroupFilter !== 'all') {
-        if ((item.partyGroup || '') !== partyGroupFilter) return false;
+        if ((item.partyGroup || '') !== partyGroupFilter) continue;
       }
 
       if (selectedTagFilter) {
-        if (!item.partyTags || !item.partyTags.includes(selectedTagFilter)) return false;
+        if (!item.partyTags || !item.partyTags.includes(selectedTagFilter)) continue;
       }
 
-      if (!query) return true;
+      if (query && !searchText.includes(query)) continue;
 
-      const matchesName = item.guestName ? item.guestName.toLowerCase().includes(query) : false;
-      const matchesCode = item.code ? item.code.toLowerCase().includes(query) : false;
-      const matchesEmail = item.email ? item.email.toLowerCase().includes(query) : false;
-      const matchesPlusOneFirstName = item.plusOneFirstName ? item.plusOneFirstName.toLowerCase().includes(query) : false;
-      const matchesPlusOneLastName = item.plusOneLastName ? item.plusOneLastName.toLowerCase().includes(query) : false;
-      const matchesPlusOneNames = formatGuestPlusOneNames(item).toLowerCase().includes(query);
-      const matchesMeals = formatGuestMealSelections(item).toLowerCase().includes(query);
-      const matchesCustomAnswers = formatGuestCustomAnswers(item).toLowerCase().includes(query);
-      const matchesAddress = [item.addressLine1, item.addressLine2, item.city, item.state, item.zipCode, item.country]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase()
-        .includes(query);
-      const matchesDietary = item.dietaryNotes ? item.dietaryNotes.toLowerCase().includes(query) : false;
-      const matchesHouseholdNotes = extractHouseholdNotes(item.extraFields).toLowerCase().includes(query);
-      const matchesHousehold = item.householdName ? item.householdName.toLowerCase().includes(query) : false;
-      const matchesPartyGroup = item.partyGroup ? item.partyGroup.toLowerCase().includes(query) : false;
-      const matchesTags = item.partyTags ? item.partyTags.some((t) => t.toLowerCase().includes(query)) : false;
-
-      return (
-        matchesName ||
-        matchesCode ||
-        matchesEmail ||
-        matchesPlusOneFirstName ||
-        matchesPlusOneLastName ||
-        matchesPlusOneNames ||
-        matchesMeals ||
-        matchesCustomAnswers ||
-        matchesAddress ||
-        matchesDietary ||
-        matchesHouseholdNotes ||
-        matchesHousehold ||
-        matchesPartyGroup ||
-        matchesTags
-      );
-    });
-  }, [codes, searchQuery, statusFilter, addressFilter, attendanceFilter, dietaryFilter, partyGroupFilter, selectedTagFilter]);
+      matched.push(item);
+    }
+    return matched;
+  }, [
+    indexedCodes,
+    deferredSearchQuery,
+    statusFilter,
+    addressFilter,
+    attendanceFilter,
+    dietaryFilter,
+    partyGroupFilter,
+    selectedTagFilter,
+  ]);
 
   const totalPages = Math.max(1, Math.ceil(filteredCodes.length / pageSize));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -1390,13 +1380,15 @@ export default function InvitationCodesDashboardPage() {
   }, [filteredCodes, safeCurrentPage, pageSize]);
 
   const allFilteredSelected = useMemo(() => {
-    if (filteredCodes.length === 0) return false;
+    if (filteredCodes.length === 0 || selectedIdsSet.size === 0) return false;
     return filteredCodes.every((item) => selectedIdsSet.has(item.id));
   }, [filteredCodes, selectedIdsSet]);
 
   const isIndeterminate = useMemo(() => {
-    const selectedFilteredCount = filteredCodes.filter((item) => selectedIdsSet.has(item.id)).length;
-    return selectedFilteredCount > 0 && !allFilteredSelected;
+    if (filteredCodes.length === 0 || selectedIdsSet.size === 0 || allFilteredSelected) {
+      return false;
+    }
+    return filteredCodes.some((item) => selectedIdsSet.has(item.id));
   }, [filteredCodes, selectedIdsSet, allFilteredSelected]);
 
   useEffect(() => {
