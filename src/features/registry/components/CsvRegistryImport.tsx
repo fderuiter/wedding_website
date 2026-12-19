@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Dropzone from '@/components/Dropzone';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useFormPersist } from '@/hooks/useFormPersist';
+import { downloadBlob } from '@/utils/exportDownload';
 import { RegistryPreviewTable, PreviewRegistryItem } from './RegistryPreviewTable';
 import { useRegistryPreviewImport } from '../hooks/useRegistryPreviewImport';
 import {
@@ -135,14 +136,7 @@ export const CsvRegistryImport: React.FC<CsvRegistryImportProps> = ({ onSuccess 
   const handleDownloadTemplate = () => {
     const templateContent = generateRegistryCsvTemplate();
     const blob = new Blob([templateContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.setAttribute('download', 'Registry_Import_Template.csv');
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadBlob(blob, 'Registry_Import_Template.csv');
   };
 
   return (

@@ -9,6 +9,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { ThemedQRCode } from '@/components/ui/ThemedQRCode';
 import { resolveConfiguredBaseUrl, useAdminSettings } from '@/hooks/admin/useAdminSettings';
 import { withBasePath } from '@/lib/basePath';
+import { exportQrCanvasToPng } from '@/utils/qrCanvasExport';
 
 export interface InvitationQRPreviewGuest {
   id?: string;
@@ -69,31 +70,10 @@ export const InvitationQRPreviewModal: React.FC<InvitationQRPreviewModalProps> =
         return;
       }
 
-      // Generate a strict 512x512 high-resolution PNG image
-      const exportCanvas = document.createElement('canvas');
-      exportCanvas.width = 512;
-      exportCanvas.height = 512;
-      const ctx = exportCanvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Canvas 2D context unavailable');
-      }
+      const filename = `qr-${guest.code || 'code'}.png`;
+      exportQrCanvasToPng(sourceCanvas, filename);
 
-      // Fill white background for maximum contrast compatibility on external viewer apps
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, 512, 512);
-
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(sourceCanvas, 0, 0, 512, 512);
-
-      const dataUrl = exportCanvas.toDataURL('image/png');
-      const downloadLink = document.createElement('a');
-      downloadLink.href = dataUrl;
-      downloadLink.download = `qr-${guest.code || 'code'}.png`;
-      document.body.appendChild(downloadLink);
-      downloadLink.click();
-      document.body.removeChild(downloadLink);
-
-      addToast(`Downloaded qr-${guest.code || 'code'}.png`, 'success');
+      addToast(`Downloaded ${filename}`, 'success');
     } catch (err: any) {
       addToast(err?.message || 'Failed to download QR code image.', 'error');
     }

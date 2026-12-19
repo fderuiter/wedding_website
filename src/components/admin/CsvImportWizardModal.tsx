@@ -23,6 +23,7 @@ import {
   type InvitationCollisionStrategy,
 } from '@/utils/invitationValidation';
 import { withBasePath } from '@/lib/basePath';
+import { downloadBlob } from '@/utils/exportDownload';
 import { EditableTableRow } from './csv-import/EditableTableRow';
 import {
   DRAFT_STORAGE_KEY,
@@ -294,27 +295,9 @@ export function CsvImportWizardModal({
   const handleDownloadSample = () => {
     const sampleCsv = generateSampleCsvTemplate();
     const blob = new Blob([sampleCsv], { type: 'text/csv;charset=utf-8;' });
-    if (typeof window !== 'undefined' && typeof window.URL?.createObjectURL === 'function') {
-      let url: string | null = null;
-      try {
-        url = window.URL.createObjectURL(blob);
-        const link = document.createElement('a');
-        link.href = url;
-        link.setAttribute('download', 'guest_list_template.csv');
-        link.setAttribute('aria-label', 'Download Sample CSV Template');
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } finally {
-        if (url && typeof window.URL?.revokeObjectURL === 'function') {
-          try {
-            window.URL.revokeObjectURL(url);
-          } catch {
-            // Ignore object URL revocation errors in test runners
-          }
-        }
-      }
-    }
+    downloadBlob(blob, 'guest_list_template.csv', {
+      ariaLabel: 'Download Sample CSV Template',
+    });
   };
 
   const validateCsvFile = (file: File): string | null => {
@@ -700,27 +683,9 @@ export function CsvImportWizardModal({
       if (rowsToExport.length === 0) return;
       const csvText = generateFailedRowsCsv(rowsToExport, selectedExtraCols);
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
-      if (typeof window !== 'undefined' && typeof window.URL?.createObjectURL === 'function') {
-        let url: string | null = null;
-        try {
-          url = window.URL.createObjectURL(blob);
-          const link = document.createElement('a');
-          link.href = url;
-          link.setAttribute('download', 'rows_to_fix.csv');
-          link.setAttribute('aria-label', 'Download Rows to Fix');
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-        } finally {
-          if (url && typeof window.URL?.revokeObjectURL === 'function') {
-            try {
-              window.URL.revokeObjectURL(url);
-            } catch {
-              // Ignore object URL revocation errors in test runners
-            }
-          }
-        }
-      }
+      downloadBlob(blob, 'rows_to_fix.csv', {
+        ariaLabel: 'Download Rows to Fix',
+      });
       if (stateRef.current.step === 4) {
         dispatch({ type: 'MARK_FAILED_ROWS_DOWNLOADED' });
       }

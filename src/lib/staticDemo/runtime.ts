@@ -13,6 +13,7 @@ import type { AttractionDTO } from '@/features/attractions';
 import type { InvitationCodeDTO } from '@/features/registry';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
 import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
+import { downloadBlob, parseDispositionFilename } from '@/utils/exportDownload';
 import { createDemoStore } from './store';
 import { createStaticDemoRouter } from './router';
 import {
@@ -44,44 +45,18 @@ declare global {
   }
 }
 
-function parseFilenameFromDisposition(
-  disposition: string | null,
-  fallbackPathname: string,
-): string {
-  if (disposition) {
-    const match = disposition.match(/filename="?([^";]+)"?/i);
-    if (match?.[1]) {
-      return match[1];
-    }
-  }
-  const clean = fallbackPathname.split('/').pop() || 'download';
-  return clean.includes('.') ? clean : `${clean}.dat`;
-}
-
 async function triggerBlobDownloadFromResponse(
   response: Response,
   fallbackPathname: string,
 ): Promise<void> {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
   const blob = await response.blob();
-  if (typeof URL.createObjectURL !== 'function') return;
-  const objectUrl = URL.createObjectURL(blob);
-  const filename = parseFilenameFromDisposition(
-    response.headers.get('content-disposition'),
-    fallbackPathname,
-  );
-  const anchor = document.createElement('a');
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  anchor.dataset.staticDemoBypass = 'true';
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  try {
-    anchor.click();
-  } finally {
-    document.body.removeChild(anchor);
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-  }
+  const clean = fallbackPathname.split('/').pop() || 'download';
+  const fallbackFilename = clean.includes('.') ? clean : `${clean}.dat`;
+  const filename =
+    parseDispositionFilename(response.headers.get('content-disposition')) ??
+    fallbackFilename;
+  downloadBlob(blob, filename, { revokeDelayMs: 1500 });
 }
 
 export function installStaticDemoFetchRouter(options?: {

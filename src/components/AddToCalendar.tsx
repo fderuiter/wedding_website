@@ -6,7 +6,7 @@ import { createGoogleCalendarLink, createYahooCalendarLink, createOutlookCalenda
 import { useMenuPopup } from '@/hooks/useMenuPopup';
 import { useMenuNavigation } from '@/hooks/useMenuNavigation';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
-import { downloadExportBlob } from '@/utils/exportDownload';
+import { downloadBlob, downloadExportBlob } from '@/utils/exportDownload';
 
 /**
  * @interface AddToCalendarProps
@@ -107,14 +107,7 @@ export default function AddToCalendar({
           .then(({ createIcsFile }) => {
             const icsFile = createIcsFile(event);
             const blob = new Blob([icsFile], { type: 'text/calendar' });
-            const objectUrl = URL.createObjectURL(blob);
-            const link = document.createElement('a');
-            link.href = objectUrl;
-            link.download = `${event.name}.ics`;
-            document.body.appendChild(link);
-            link.click();
-            document.body.removeChild(link);
-            URL.revokeObjectURL(objectUrl);
+            downloadBlob(blob, `${event.name}.ics`);
             toast?.addToast('Calendar invite (.ics) downloaded.', 'success');
           })
           .catch((err: unknown) => {
