@@ -502,6 +502,57 @@ describe('scripts/preflight-env.ts', () => {
     );
     const validInternalDbRes = runPreflightCli(['--mode', 'production', '--env-file', envPath], tempDir);
     expect(validInternalDbRes.exitCode).toBe(0);
+
+    // Managed private-network hosts (Render dpg-*-a and Railway *.railway.internal) pass without sslmode
+    for (const managedInternalUrl of [
+      `postgresql://wedding:${canarySecret}@dpg-abc123-a/wedding`,
+      `postgresql://wedding:${canarySecret}@dpg-abc123-a:5432/wedding?sslmode=no-verify`,
+      `postgresql://wedding:${canarySecret}@postgres.railway.internal:5432/railway`,
+      `postgresql://wedding:${canarySecret}@postgres.railway.internal:5432/railway?sslmode=disable`,
+    ]) {
+      fs.writeFileSync(
+        envPath,
+        [
+          `DATABASE_URL="${managedInternalUrl}"`,
+          `ADMIN_PASSWORD="${validHash}"`,
+          'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+          'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+          'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+        ].join('\n'),
+        'utf8'
+      );
+      const managedRes = runPreflightCli(
+        ['--mode', 'production', '--target', 'standalone', '--env-file', envPath],
+        tempDir
+      );
+      expect(managedRes.exitCode).toBe(0);
+    }
+
+    // External Render hosts and Railway public TCP proxies still reject weak TLS modes
+    for (const badExternalPaaSUrl of [
+      `postgresql://wedding:${canarySecret}@dpg-abc123-a.oregon-postgres.render.com/wedding?sslmode=prefer`,
+      `postgresql://wedding:${canarySecret}@dpg-abc123-a.oregon-postgres.render.com/wedding?sslmode=disable`,
+      `postgresql://wedding:${canarySecret}@viaduct.proxy.rlwy.net:12345/railway?sslmode=no-verify`,
+    ]) {
+      fs.writeFileSync(
+        envPath,
+        [
+          `DATABASE_URL="${badExternalPaaSUrl}"`,
+          `ADMIN_PASSWORD="${validHash}"`,
+          'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+          'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+          'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+        ].join('\n'),
+        'utf8'
+      );
+      const badExternalRes = runPreflightCli(
+        ['--mode', 'production', '--target', 'standalone', '--env-file', envPath],
+        tempDir
+      );
+      expect(badExternalRes.exitCode).toBe(1);
+      expect(badExternalRes.stderr).toContain('[DATABASE_URL]');
+      expect(badExternalRes.stderr).not.toContain(canarySecret);
+    }
   });
 
   it('exits 0 in --mode production when CONTAINER_DATABASE_URL points to an external TLS database without DB_PASSWORD, while rejecting missing DB_PASSWORD when CONTAINER_DATABASE_URL is unset', () => {

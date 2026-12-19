@@ -65,6 +65,8 @@ export declare function redactPostgresUrl(_raw: unknown): string;
 
 export declare function isLoopbackPostgresHost(_host: unknown): boolean;
 
+export declare function isManagedPrivateNetworkPostgresHost(_host: unknown): boolean;
+
 export declare function parsePostgresUrl(
   _rawUrl: string,
   _options?: ParsePostgresUrlOptions

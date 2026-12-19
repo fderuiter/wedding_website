@@ -1792,6 +1792,54 @@ describe('verify-deployment-runbooks', () => {
     );
   });
 
+  it('rejects free-tier render.yaml that enables paid-only preDeployCommand or disables RUN_MIGRATIONS', () => {
+    fs.writeFileSync(
+      path.join(tempDir, 'render.yaml'),
+      [
+        'databases:',
+        '  - name: wedding-website-db',
+        '    plan: free',
+        'services:',
+        '  - type: web',
+        '    name: wedding-website',
+        '    runtime: docker',
+        '    dockerfilePath: ./Dockerfile',
+        '    plan: free',
+        '    healthCheckPath: /api/live',
+        '    preDeployCommand: DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy',
+        '    envVars:',
+        '      - key: TRUST_PROXY',
+        '        value: "1"',
+        '      - key: RUN_MIGRATIONS',
+        '        value: "false"',
+        '      - key: DATABASE_URL',
+        '        fromDatabase:',
+        '          name: wedding-website-db',
+        '          property: connectionString',
+        '      - key: GUEST_SESSION_SECRET',
+        '        generateValue: true',
+        '      - key: CRON_SECRET',
+        '        generateValue: true',
+        '      - key: GUEST_PASSCODE',
+        '        generateValue: true',
+        '      - key: ADMIN_SETUP_TOKEN',
+        '        generateValue: true',
+        '      - key: ADMIN_SESSION_SECRET',
+        '        generateValue: true',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('render.yaml: Free-tier web service (`plan: free`) must omit paid-only `preDeployCommand`'),
+        expect.stringContaining('render.yaml: Free-tier web service (`plan: free`) must set `RUN_MIGRATIONS` to `"true"`'),
+      ])
+    );
+  });
+
   it('rejects railway.toml with wrong builder, dockerfilePath, healthcheckPath, or preDeployCommand', () => {
     fs.writeFileSync(
       path.join(tempDir, 'railway.toml'),

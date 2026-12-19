@@ -11,12 +11,12 @@ Platform-as-a-Service (PaaS) providers like Railway and Render offer low-frictio
 
 ### One-Click Blueprint Deploy
 
-Use the root [`render.yaml`](../../render.yaml) or [`railway.toml`](../../railway.toml) blueprint to build the root `Dockerfile`, run the offline Prisma pre-deploy migration command, and configure platform health checks automatically:
+Use the root [`render.yaml`](../../render.yaml) or [`railway.toml`](../../railway.toml) blueprint to build the root `Dockerfile`, run offline Prisma migrations automatically, and configure platform health checks:
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/fderuiter/wedding_website) [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/new?template=https://github.com/fderuiter/wedding_website)
 
-- **Render (`render.yaml`)**: Provisions managed PostgreSQL bound to `DATABASE_URL`, sets `TRUST_PROXY=1`, configures `healthCheckPath: /api/live` and the offline `Pre-Deploy Command`, auto-generates `GUEST_SESSION_SECRET`, `CRON_SECRET`, `GUEST_PASSCODE`, `ADMIN_SETUP_TOKEN`, and `ADMIN_SESSION_SECRET` (`generateValue: true`), and automatically permits the exact assigned `RENDER_EXTERNAL_HOSTNAME` when `ALLOWED_HOSTS` is unset. Open the deployed site and enter `ADMIN_SETUP_TOKEN` in the First-Run Setup Wizard to choose your admin password in the browser.
-- **Railway (`railway.toml`)**: Configures `builder = "DOCKERFILE"`, `dockerfilePath = "Dockerfile"`, the offline pre-deploy migration command, and `healthcheckPath = "/api/health"`. Provision and attach a **PostgreSQL** service so `DATABASE_URL` is bound, then set `ADMIN_SETUP_TOKEN` + `ADMIN_SESSION_SECRET` (or a pre-hashed `ADMIN_PASSWORD`), `GUEST_PASSCODE`, and `GUEST_SESSION_SECRET` in Railway **Variables** (`TRUST_PROXY` defaults to `1` and `ALLOWED_HOSTS` auto-permits `RAILWAY_PUBLIC_DOMAIN` when unset).
+- **Render (`render.yaml`)**: Provisions free-tier managed PostgreSQL (`plan: free`) bound to `DATABASE_URL`, sets `TRUST_PROXY=1`, enables `RUN_MIGRATIONS=true` so `docker-entrypoint.sh` runs offline startup migrations on Render's free tier (Render restricts `preDeployCommand` to paid plans; paid services can opt into `Pre-Deploy Command` instead), configures `healthCheckPath: /api/live`, auto-generates `GUEST_SESSION_SECRET`, `CRON_SECRET`, `GUEST_PASSCODE`, `ADMIN_SETUP_TOKEN`, and `ADMIN_SESSION_SECRET` (`generateValue: true`), and automatically permits the exact assigned `RENDER_EXTERNAL_HOSTNAME` when `ALLOWED_HOSTS` is unset. Open the deployed site and enter `ADMIN_SETUP_TOKEN` in the First-Run Setup Wizard to choose your admin password in the browser.
+- **Railway (`railway.toml`)**: Configures `builder = "DOCKERFILE"`, `dockerfilePath = "Dockerfile"`, the offline pre-deploy migration command, and `healthcheckPath = "/api/health"`. Provision and attach a **PostgreSQL** service so `DATABASE_URL` is bound (auto-injected `postgres.railway.internal` URLs work without manual `sslmode` edits), then set `ADMIN_SETUP_TOKEN` + `ADMIN_SESSION_SECRET` (or a pre-hashed `ADMIN_PASSWORD`), `GUEST_PASSCODE`, and `GUEST_SESSION_SECRET` in Railway **Variables** (`TRUST_PROXY` defaults to `1` and `ALLOWED_HOSTS` auto-permits `RAILWAY_PUBLIC_DOMAIN` when unset).
 
 ---
 
@@ -28,11 +28,17 @@ Use the root [`render.yaml`](../../render.yaml) or [`railway.toml`](../../railwa
    ```env
    DATABASE_URL="postgresql://postgres:password@postgres.railway.internal:5432/railway"
    ```
+   Recognized Railway private-network hosts (`*.railway.internal`) default to `prefer` TLS when `sslmode` is omitted, negotiating TLS when supported and falling back cleanly over Railway's private network. Public Railway TCP proxy hosts continue to enforce strict `verify-full` TLS by default.
 
 ### Render Setup
-1. Create a new **New PostgreSQL** database in the Render Dashboard.
-2. Copy the **Internal Database URL** (for services running inside Render) or **External Database URL**:
+1. Create a new **New PostgreSQL** database in the Render Dashboard (or let `render.yaml` provision `wedding-website-db` automatically).
+2. Use the **Internal Database URL** (`dpg-*-a`, for services running inside Render) or **External Database URL** (`*.render.com`):
    ```env
+   # Internal Database URL (auto-bound by render.yaml; defaults to prefer TLS for Render's self-signed internal transport)
+   DATABASE_URL="postgresql://user:password@dpg-xxxx-a/wedding_db"
+   ```
+   ```env
+   # External Database URL (public host; enforces strict verified TLS)
    DATABASE_URL="postgres://user:password@dpg-xxxx-a.render.com/wedding_db?ssl=true"
    ```
 
@@ -57,16 +63,17 @@ For the complete environment variable matrix, defaults, and persisted `prisma/sc
 
 ## 3. Migration Mechanism
 
-Database migrations run automatically during the pre-deployment phase before new web service code goes live.
+Database migrations run automatically using the bundled offline Prisma CLI (`./node_modules/.bin/prisma`, with no `npx` or npm registry traffic):
 
 ### Railway Migration Command
-In Railway **Settings > Deploy > Custom Build / Pre-deploy Command**:
+Railway executes the pre-deploy migration step configured in `railway.toml` (**Settings > Deploy > Custom Build / Pre-deploy Command**) before routing traffic to the new deployment:
 ```bash
 DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy
 ```
 
-### Render Migration Command
-In Render **Web Service Settings > Build & Deploy > Pre-Deploy Command**:
+### Render Migration Mechanism (Free Tier Startup vs. Paid Pre-Deploy Command)
+- **Free Tier (`render.yaml` default)**: Render restricts `Pre-Deploy Command` to paid services, so the root `render.yaml` blueprint omits `preDeployCommand` and sets `RUN_MIGRATIONS="true"`. On container startup, `docker-entrypoint.sh` verifies the PostgreSQL TLS handshake and runs `DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy` before launching the Next.js server.
+- **Paid Tier Opt-In (`Pre-Deploy Command`)**: When running on a paid Render web service, you may decouple migrations from container startup by setting `RUN_MIGRATIONS="false"` and configuring **Web Service Settings > Build & Deploy > Pre-Deploy Command** (or `preDeployCommand` in `render.yaml`) to:
 ```bash
 DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy
 ```

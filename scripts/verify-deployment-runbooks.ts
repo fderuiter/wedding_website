@@ -4135,19 +4135,17 @@ export function verifyDeploymentRunbooks(
           errors.push('render.yaml: Web service must configure `healthCheckPath: /api/live`');
         }
 
+        const planNode = webSvc.get('plan', true);
+        const planVal =
+          isScalar(planNode) && typeof planNode.value === 'string'
+            ? planNode.value.trim().toLowerCase()
+            : '';
+
         const preDeployNode = webSvc.get('preDeployCommand', true);
         const preDeployVal =
           isScalar(preDeployNode) && typeof preDeployNode.value === 'string'
             ? preDeployNode.value.trim()
             : '';
-        if (!preDeployVal.includes(expectedOfflinePreDeployCmd)) {
-          errors.push(
-            `render.yaml: Web service \`preDeployCommand\` must run \`${expectedOfflinePreDeployCmd}\``
-          );
-        }
-        if (/\bnpx\b/.test(preDeployVal)) {
-          errors.push('render.yaml: Web service `preDeployCommand` must not invoke `npx`');
-        }
 
         const envVarsNode = webSvc.get('envVars', true);
         const envMap = new Map<string, ReturnType<typeof parseDocument>['contents']>();
@@ -4161,6 +4159,39 @@ export function verifyDeploymentRunbooks(
               envMap.set(keyNode.value.trim(), entry);
             }
           }
+        }
+
+        if (preDeployNode !== undefined) {
+          if (planVal === 'free') {
+            errors.push(
+              'render.yaml: Free-tier web service (`plan: free`) must omit paid-only `preDeployCommand` and run startup migrations via `RUN_MIGRATIONS: "true"`'
+            );
+          }
+          if (!preDeployVal.includes(expectedOfflinePreDeployCmd)) {
+            errors.push(
+              `render.yaml: Web service \`preDeployCommand\` must run \`${expectedOfflinePreDeployCmd}\``
+            );
+          }
+          if (/\bnpx\b/.test(preDeployVal)) {
+            errors.push('render.yaml: Web service `preDeployCommand` must not invoke `npx`');
+          }
+        }
+
+        const runMigrationsEntry = envMap.get('RUN_MIGRATIONS');
+        const runMigrationsVal =
+          isMap(runMigrationsEntry) && isScalar(runMigrationsEntry.get('value', true))
+            ? String(runMigrationsEntry.get('value', true)?.value ?? '').trim()
+            : '';
+        if (planVal === 'free') {
+          if (runMigrationsVal !== 'true') {
+            errors.push(
+              'render.yaml: Free-tier web service (`plan: free`) must set `RUN_MIGRATIONS` to `"true"` for startup migrations'
+            );
+          }
+        } else if (preDeployNode === undefined && runMigrationsVal !== 'true') {
+          errors.push(
+            `render.yaml: Web service must configure \`preDeployCommand\` (\`${expectedOfflinePreDeployCmd}\`) or set \`RUN_MIGRATIONS\` to \`"true"\``
+          );
         }
 
         const dbUrlEntry = envMap.get('DATABASE_URL');
