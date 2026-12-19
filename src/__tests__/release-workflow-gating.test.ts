@@ -565,6 +565,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     };
     const playwrightActionSteps = setupPlaywrightAction.runs?.steps ?? [];
     const actionCacheIdx = playwrightActionSteps.findIndex((step) => step.id === 'playwright-chromium-cache');
+    const actionCheckOsDepsIdx = playwrightActionSteps.findIndex((step) => step.id === 'playwright-os-deps');
     const actionAptIdx = playwrightActionSteps.findIndex(
       (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
     );
@@ -582,14 +583,24 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(playwrightActionSteps[actionCacheIdx]?.with?.key).toBe(
       "${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}"
     );
-    expect(actionAptIdx).toBeGreaterThan(actionCacheIdx);
+    expect(actionCheckOsDepsIdx).toBeGreaterThan(actionCacheIdx);
+    expect(playwrightActionSteps[actionCheckOsDepsIdx]?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
+    );
+    expect(playwrightActionSteps[actionCheckOsDepsIdx]?.run).toContain(
+      'npx playwright install-deps --dry-run chromium'
+    );
+    expect(actionAptIdx).toBeGreaterThan(actionCheckOsDepsIdx);
+    expect(playwrightActionSteps[actionAptIdx]?.if).toBe(
+      "steps.playwright-os-deps.outputs.installed != 'true'"
+    );
     expect(actionInstallIdx).toBeGreaterThan(actionAptIdx);
     expect(playwrightActionSteps[actionInstallIdx]?.if).toBe(
       "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
     );
     expect(actionInstallDepsIdx).toBeGreaterThan(actionInstallIdx);
     expect(playwrightActionSteps[actionInstallDepsIdx]?.if).toBe(
-      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
+      "steps.playwright-chromium-cache.outputs.cache-hit == 'true' && steps.playwright-os-deps.outputs.installed != 'true'"
     );
 
     expect(alignDemoIdx).toBeGreaterThan(fallbackPlaywrightIdx);

@@ -11,7 +11,19 @@ runs:
         path: ~/.cache/ms-playwright
         key: ${{ runner.os }}-playwright-chromium-${{ hashFiles('node_modules/playwright-core/package.json', 'node_modules/playwright-core/browsers.json') || hashFiles('package-lock.json') }}
 
+    - name: Check Playwright Chromium OS Dependencies
+      id: playwright-os-deps
+      if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        if npx playwright install-deps --dry-run chromium; then
+          echo "installed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "installed=false" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Configure APT resilience for Playwright OS dependencies
+      if: steps.playwright-os-deps.outputs.installed != 'true'
       shell: bash
       run: bash scripts/configure-playwright-apt.sh
 
@@ -21,6 +33,6 @@ runs:
       run: npx playwright install --with-deps chromium
 
     - name: Install Playwright Chromium OS Dependencies
-      if: steps.playwright-chromium-cache.outputs.cache-hit == 'true'
+      if: steps.playwright-chromium-cache.outputs.cache-hit == 'true' && steps.playwright-os-deps.outputs.installed != 'true'
       shell: bash
       run: npx playwright install-deps chromium

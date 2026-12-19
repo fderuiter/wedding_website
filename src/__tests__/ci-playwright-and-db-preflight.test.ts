@@ -61,6 +61,19 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
     );
     expect(cacheStep?.with?.['restore-keys']).toBeUndefined();
 
+    const checkOsDepsStep = setupPlaywrightSteps.find((step) => step.id === 'playwright-os-deps');
+    expect(checkOsDepsStep).toBeDefined();
+    expect(checkOsDepsStep?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
+    );
+    expect(checkOsDepsStep?.run).toContain('npx playwright install-deps --dry-run chromium');
+
+    const configureAptStep = setupPlaywrightSteps.find(
+      (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
+    );
+    expect(configureAptStep).toBeDefined();
+    expect(configureAptStep?.if).toBe("steps.playwright-os-deps.outputs.installed != 'true'");
+
     const installBrowserStep = setupPlaywrightSteps.find(
       (step) => step.run === 'npx playwright install --with-deps chromium'
     );
@@ -74,7 +87,7 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
     );
     expect(installDepsStep).toBeDefined();
     expect(installDepsStep?.if).toBe(
-      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
+      "steps.playwright-chromium-cache.outputs.cache-hit == 'true' && steps.playwright-os-deps.outputs.installed != 'true'"
     );
 
     for (const step of setupPlaywrightSteps) {
