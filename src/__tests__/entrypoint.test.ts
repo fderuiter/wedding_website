@@ -348,4 +348,45 @@ describe('docker-entrypoint.sh', () => {
       },
     );
   });
+
+  it('promotes POSTGRES_URL_NON_POOLING into DATABASE_URL and unsets it for startup RUN_MIGRATIONS while preserving parent app env', (done) => {
+    const tempWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'entrypoint-startup-promote-'));
+    const localBinDir = path.join(tempWorkDir, 'node_modules', '.bin');
+    fs.mkdirSync(localBinDir, { recursive: true });
+    const stubPrismaPath = path.join(localBinDir, 'prisma');
+    fs.writeFileSync(
+      stubPrismaPath,
+      '#!/bin/sh\necho "MIGRATE_DB=$DATABASE_URL|NON_POOLING=${POSTGRES_URL_NON_POOLING:-UNSET}"\nexit 0\n',
+      { mode: 0o755 },
+    );
+
+    const pooledUrl = 'postgresql://wedding:secret@localhost:6543/wedding?pgbouncer=true&schema=public';
+    const directUrl = 'postgresql://wedding:secret@localhost:5432/wedding?schema=public';
+
+    execFile(
+      ENTRYPOINT_PATH,
+      [
+        'node',
+        '-e',
+        'process.stdout.write("APP_DB=" + process.env.DATABASE_URL + "|APP_NON_POOLING=" + (process.env.POSTGRES_URL_NON_POOLING ?? "UNSET") + "\\n")',
+      ],
+      {
+        cwd: tempWorkDir,
+        env: {
+          ...process.env,
+          DATABASE_URL: pooledUrl,
+          POSTGRES_URL_NON_POOLING: directUrl,
+          RUN_MIGRATIONS: 'true',
+        },
+      },
+      (error, stdout, stderr) => {
+        fs.rmSync(tempWorkDir, { recursive: true, force: true });
+        expect(error).toBeNull();
+        const output = stdout + stderr;
+        expect(output).toContain(`MIGRATE_DB=${directUrl}|NON_POOLING=UNSET`);
+        expect(output).toContain(`APP_DB=${pooledUrl}|APP_NON_POOLING=${directUrl}`);
+        done();
+      },
+    );
+  });
 });

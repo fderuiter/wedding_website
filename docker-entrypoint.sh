@@ -160,9 +160,9 @@ if [ "$RUN_MIGRATIONS" = "true" ] || [ "$RUN_MIGRATIONS" = "1" ]; then
   echo "Running database migrations (RUN_MIGRATIONS=true)..."
   verify_postgres_tls_handshake "deploy"
   if [ -x "./node_modules/.bin/prisma" ]; then
-    ./node_modules/.bin/prisma migrate deploy
+    DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING ./node_modules/.bin/prisma migrate deploy
   elif command -v prisma >/dev/null 2>&1; then
-    prisma migrate deploy
+    DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING prisma migrate deploy
   else
     echo "ERROR: Local Prisma CLI binary not found at ./node_modules/.bin/prisma."
     exit 1

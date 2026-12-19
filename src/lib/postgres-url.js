@@ -19,6 +19,16 @@ const DISALLOWED_PRODUCTION_POSTGRES_TLS_MODES = new Set([
   'no-verify',
 ]);
 
+const MANAGED_PRIVATE_NETWORK_ALLOWED_TLS_MODES = new Set([
+  'disable',
+  'prefer',
+  'no-verify',
+]);
+
+const RENDER_INTERNAL_POSTGRES_HOST_REGEX = /^dpg-[a-z0-9][a-z0-9-]*-a$/;
+const RAILWAY_INTERNAL_POSTGRES_HOST_REGEX =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.railway\.internal$/;
+
 const VALID_SSL_FLAGS = new Set(['true', 'false', '1', '0', 'no-verify']);
 const VALID_BOOLEAN_FLAGS = new Set(['true', 'false', '1', '0']);
 const POSTGRES_IDENTIFIER_REGEX = /^[A-Za-z_][A-Za-z0-9_$]*$/;
@@ -219,6 +229,32 @@ export function isLoopbackPostgresHost(host) {
     v6[4] === 0 &&
     v6[5] === 0xffff &&
     (v6[6] >> 8) === 127
+  );
+}
+
+/**
+ * Returns true if `host` is a recognized managed private-network PostgreSQL
+ * hostname:
+ * - Render single-label internal PostgreSQL hosts (`dpg-*-a`)
+ * - Railway private-network hosts (`*.railway.internal`)
+ *
+ * External/public hostnames such as `*.render.com` or Railway public TCP proxies
+ * (`*.proxy.rlwy.net`) intentionally return `false`.
+ *
+ * @param {unknown} host
+ * @returns {boolean}
+ */
+export function isManagedPrivateNetworkPostgresHost(host) {
+  if (typeof host !== 'string') {
+    return false;
+  }
+  const cleaned = host.trim().toLowerCase();
+  if (cleaned.length === 0) {
+    return false;
+  }
+  return (
+    RENDER_INTERNAL_POSTGRES_HOST_REGEX.test(cleaned) ||
+    RAILWAY_INTERNAL_POSTGRES_HOST_REGEX.test(cleaned)
   );
 }
 
@@ -681,7 +717,12 @@ export function parsePostgresUrl(rawUrl, options = {}) {
   const pgOptions = searchParams.get('options') || undefined;
 
   /** @type {'disable' | 'allow' | 'prefer' | 'require' | 'no-verify' | 'verify-ca' | 'verify-full'} */
-  let tlsMode = isUnixSocket || isLoopbackPostgresHost(host) ? 'disable' : 'verify-full';
+  let tlsMode =
+    isUnixSocket || isLoopbackPostgresHost(host)
+      ? 'disable'
+      : isManagedPrivateNetworkPostgresHost(host)
+        ? 'prefer'
+        : 'verify-full';
   if (certParams.sslrootcert === 'system') {
     tlsMode = 'verify-full';
   } else if (sslmode !== undefined) {
@@ -762,8 +803,10 @@ export function isValidPostgresUrl(rawUrl, options = {}) {
  * Validates production PostgreSQL SSL/TLS policy for a connection URL.
  * Allows local loopback hosts and Unix domain sockets unconditionally, requires
  * explicit `sslmode=disable` on internal Docker Compose `@db` containers (which
- * run `postgres:15-alpine` without TLS), and rejects `disable`, `allow`, `prefer`,
- * and `no-verify` TLS modes on remote PostgreSQL hosts.
+ * run `postgres:15-alpine` without TLS), allows `prefer`, `no-verify`, and
+ * `disable` on recognized managed private-network hosts (Render `dpg-*-a` and
+ * Railway `*.railway.internal`), and rejects `disable`, `allow`, `prefer`,
+ * and `no-verify` TLS modes on public/external remote PostgreSQL hosts.
  *
  * Returns a credential-free error message when disallowed, or `null` when valid.
  *
@@ -787,6 +830,12 @@ export function getProductionPostgresTlsError(rawUrl, varName = 'DATABASE_URL') 
       return `${varName} targeting internal Docker Compose host "db" must explicitly set sslmode=disable (got "${parsed.tlsMode}"); opportunistic or unverified TLS modes are disallowed in production`;
     }
     return `${varName} targeting internal Docker Compose host "db" must explicitly set sslmode=disable because the bundled postgres:15-alpine container does not enable TLS by default`;
+  }
+  if (
+    isManagedPrivateNetworkPostgresHost(parsed.host) &&
+    MANAGED_PRIVATE_NETWORK_ALLOWED_TLS_MODES.has(parsed.tlsMode)
+  ) {
+    return null;
   }
   if (DISALLOWED_PRODUCTION_POSTGRES_TLS_MODES.has(parsed.tlsMode)) {
     return `${varName} must not use insecure TLS mode "${parsed.tlsMode}" for remote PostgreSQL hosts in production; omit sslmode (defaults to verify-full) or set sslmode=require, sslmode=verify-ca, or sslmode=verify-full`;

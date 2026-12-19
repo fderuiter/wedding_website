@@ -17,6 +17,7 @@ import {
   PostgresUrlValidationError,
   getProductionPostgresTlsError,
   isLoopbackPostgresHost,
+  isManagedPrivateNetworkPostgresHost,
   isPooledPostgresUrl,
   isValidPostgresUrl,
   normalizePostgresUrl,
@@ -652,6 +653,68 @@ describe('Shared PostgreSQL URI parser, normalizer, and libpq TLS runtime pool',
       expect(isLoopbackPostgresHost('10.0.0.1')).toBe(false);
       expect(isLoopbackPostgresHost('db')).toBe(false);
 
+      // Managed private-network hosts (Render dpg-*-a and Railway *.railway.internal)
+      expect(isManagedPrivateNetworkPostgresHost('dpg-abc123-a')).toBe(true);
+      expect(isManagedPrivateNetworkPostgresHost('DPG-ABC123-A')).toBe(true);
+      expect(isManagedPrivateNetworkPostgresHost('dpg-cs123456-foo-a')).toBe(true);
+      expect(isManagedPrivateNetworkPostgresHost('postgres.railway.internal')).toBe(true);
+      expect(isManagedPrivateNetworkPostgresHost('pg-primary.prod.railway.internal')).toBe(true);
+      expect(isManagedPrivateNetworkPostgresHost('POSTGRES.RAILWAY.INTERNAL')).toBe(true);
+
+      // External/public hosts and malformed labels are NOT recognized private-network hosts
+      expect(isManagedPrivateNetworkPostgresHost('dpg-abc123-a.oregon-postgres.render.com')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('dpg-abc123-a.render.com')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('dpg-abc123-b')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('dpg--a')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('dpg-a')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('railway.internal')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('.railway.internal')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('postgres.railway.internal.evil.com')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('viaduct.proxy.rlwy.net')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('db.example.com')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('db')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost('')).toBe(false);
+      expect(isManagedPrivateNetworkPostgresHost(null)).toBe(false);
+
+      // Bare managed private-network URLs default to tlsMode: 'prefer'
+      for (const internalHost of [
+        'dpg-abc123-a',
+        'dpg-abc123-a:5432',
+        'postgres.railway.internal:5432',
+        'pg-primary.prod.railway.internal:5432',
+      ]) {
+        const parsedInternal = parsePostgresUrl(`postgresql://u:p@${internalHost}/wedding`);
+        expect(parsedInternal.tlsMode).toBe('prefer');
+        expect(parsedInternal.sslmode).toBeUndefined();
+        expect(parsedInternal.sslFlag).toBeUndefined();
+      }
+
+      // External Render hosts and Railway public TCP proxies still default to verify-full
+      for (const externalPaaSHost of [
+        'dpg-abc123-a.oregon-postgres.render.com:5432',
+        'dpg-abc123-a.render.com:5432',
+        'viaduct.proxy.rlwy.net:12345',
+      ]) {
+        const parsedExternal = parsePostgresUrl(`postgresql://u:p@${externalPaaSHost}/wedding`);
+        expect(parsedExternal.tlsMode).toBe('verify-full');
+        expect(parsedExternal.sslmode).toBeUndefined();
+        expect(parsedExternal.sslFlag).toBeUndefined();
+      }
+
+      // Explicit sslmode/ssl overrides still take precedence on managed private-network hosts
+      expect(
+        parsePostgresUrl('postgresql://u:p@dpg-abc123-a/wedding?sslmode=verify-full').tlsMode
+      ).toBe('verify-full');
+      expect(
+        parsePostgresUrl('postgresql://u:p@dpg-abc123-a/wedding?ssl=true').tlsMode
+      ).toBe('require');
+      expect(
+        parsePostgresUrl('postgresql://u:p@postgres.railway.internal:5432/railway?sslmode=disable').tlsMode
+      ).toBe('disable');
+      expect(
+        parsePostgresUrl('postgresql://u:p@dpg-abc123-a/wedding?sslrootcert=system').tlsMode
+      ).toBe('verify-full');
+
       const prodCanary = 'PROD_TLS_CANARY_8822';
       expect(
         getProductionPostgresTlsError(
@@ -677,6 +740,62 @@ describe('Shared PostgreSQL URI parser, normalizer, and libpq TLS runtime pool',
           'CONTAINER_DATABASE_URL'
         )
       ).toBeNull();
+
+      // Managed private-network hosts allow bare (prefer), prefer, no-verify, disable, and strict modes in production
+      for (const internalHost of ['dpg-abc123-a', 'postgres.railway.internal:5432']) {
+        for (const query of [
+          '',
+          '?sslmode=prefer',
+          '?sslmode=no-verify',
+          '?ssl=no-verify',
+          '?sslmode=disable',
+          '?ssl=false',
+          '?sslmode=require',
+          '?sslmode=verify-ca',
+          '?sslmode=verify-full',
+        ]) {
+          expect(
+            getProductionPostgresTlsError(
+              `postgresql://wedding:${prodCanary}@${internalHost}/wedding${query}`,
+              'DATABASE_URL'
+            )
+          ).toBeNull();
+        }
+        // sslmode=allow remains rejected even on managed private-network hosts
+        const allowErr = getProductionPostgresTlsError(
+          `postgresql://wedding:${prodCanary}@${internalHost}/wedding?sslmode=allow`,
+          'DATABASE_URL'
+        );
+        expect(allowErr).toContain('DATABASE_URL must not use insecure TLS mode "allow"');
+        expect(allowErr).not.toContain(prodCanary);
+      }
+
+      // Render external hosts and Railway public TCP proxies reject weak TLS modes in production
+      for (const externalHost of [
+        'dpg-abc123-a.oregon-postgres.render.com:5432',
+        'viaduct.proxy.rlwy.net:12345',
+      ]) {
+        expect(
+          getProductionPostgresTlsError(
+            `postgresql://wedding:${prodCanary}@${externalHost}/wedding`,
+            'DATABASE_URL'
+          )
+        ).toBeNull();
+        for (const badMode of [
+          'sslmode=disable',
+          'ssl=false',
+          'sslmode=allow',
+          'sslmode=prefer',
+          'sslmode=no-verify',
+        ]) {
+          const err = getProductionPostgresTlsError(
+            `postgresql://wedding:${prodCanary}@${externalHost}/wedding?${badMode}`,
+            'DATABASE_URL'
+          );
+          expect(err).toContain('DATABASE_URL must not use insecure TLS mode');
+          expect(err).not.toContain(prodCanary);
+        }
+      }
 
       for (const badDbUrl of [
         `postgresql://wedding:${prodCanary}@db:5432/wedding`,
