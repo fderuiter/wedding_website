@@ -1,3 +1,4 @@
+import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -199,5 +200,26 @@ describe('prepare-release', () => {
         expect.stringContaining('Release tag "v2.2.0" ("2.2.0") does not match package.json "version" ("2.1.0")'),
       ])
     );
+  });
+
+  it('prints exact annotated tag push commands and workflow wait reminder from the CLI', () => {
+    createFixtureRepo(tempDir);
+    const scriptPath = path.join(process.cwd(), 'scripts', 'prepare-release.ts');
+
+    const cliResult = spawnSync(
+      process.execPath,
+      ['--experimental-strip-types', scriptPath, '2.1.0', '--date', '2026-12-15', '--dry-run'],
+      {
+        cwd: tempDir,
+        encoding: 'utf8',
+      }
+    );
+
+    expect(cliResult.status).toBe(0);
+    expect(cliResult.stdout).toContain('Dry-run prepared release 2.1.0 (2026-12-15).');
+    expect(cliResult.stdout).toContain('git tag -a v2.1.0 -m "Release v2.1.0"');
+    expect(cliResult.stdout).toContain('git push origin v2.1.0');
+    expect(cliResult.stdout).toContain('.github/workflows/publish-artifact.yml');
+    expect(cliResult.stdout).toContain('.github/workflows/release.yml');
   });
 });

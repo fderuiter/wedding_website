@@ -125,6 +125,41 @@ jobs:
             exit "${status}"
           fi
 
+      - name: Audit live GitHub Release and GHCR multi-platform image parity
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
+        run: |
+          output_file="$(mktemp)"
+          trap 'rm -f "${output_file}"' EXIT
+          set +e
+          ./scripts/verify-ghcr-release-parity.sh >"${output_file}" 2>&1
+          status=$?
+          set -e
+          cat "${output_file}"
+          if [ "${status}" -ne 0 ]; then
+            {
+              echo "### GHCR & GitHub Release Parity Drift Detected (\`${TARGET_REPO}\`)"
+              echo ""
+              echo '```text'
+              cat "${output_file}"
+              echo '```'
+              echo ""
+              echo "#### Remediation"
+              echo "1. Ensure \`package.json\`, \`package-lock.json\`, and \`CHANGELOG.md\` are in sync on \`origin/main\` (\`npm run check:version-parity\`)."
+              echo "2. Tag and push the annotated release tag from \`origin/main\` so \`.github/workflows/publish-artifact.yml\` and \`.github/workflows/release.yml\` publish multi-platform GHCR images and the GitHub Release:"
+              echo '   ```bash'
+              echo '   VERSION="$(jq -r ".version" package.json)"'
+              echo '   git tag -a "v${VERSION}" -m "Release v${VERSION}"'
+              echo '   git push origin "v${VERSION}"'
+              echo '   ```'
+              echo "3. Re-verify with \`./scripts/verify-ghcr-release-parity.sh\` once both workflows complete."
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit "${status}"
+          fi
+
   refresh-visual-assets:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
