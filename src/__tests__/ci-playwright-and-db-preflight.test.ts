@@ -61,12 +61,18 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
     );
     expect(cacheStep?.with?.['restore-keys']).toBeUndefined();
 
+    const installBrowserStep = setupPlaywrightSteps.find(
+      (step) => step.run === 'npx playwright install chromium'
+    );
+    expect(installBrowserStep).toBeDefined();
+    expect(installBrowserStep?.if).toBe(
+      "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
+    );
+
     const checkOsDepsStep = setupPlaywrightSteps.find((step) => step.id === 'playwright-os-deps');
     expect(checkOsDepsStep).toBeDefined();
-    expect(checkOsDepsStep?.if).toBe(
-      "steps.playwright-chromium-cache.outputs.cache-hit == 'true'"
-    );
-    expect(checkOsDepsStep?.run).toContain('npx playwright install-deps --dry-run chromium');
+    expect(checkOsDepsStep?.if).toBeUndefined();
+    expect(checkOsDepsStep?.run).toContain('chromium.launch(');
 
     const configureAptStep = setupPlaywrightSteps.find(
       (step) => step.run === 'bash scripts/configure-playwright-apt.sh'
@@ -74,20 +80,12 @@ describe('CI workflow database preflight gate & Chromium-only Playwright caching
     expect(configureAptStep).toBeDefined();
     expect(configureAptStep?.if).toBe("steps.playwright-os-deps.outputs.installed != 'true'");
 
-    const installBrowserStep = setupPlaywrightSteps.find(
-      (step) => step.run === 'npx playwright install --with-deps chromium'
-    );
-    expect(installBrowserStep).toBeDefined();
-    expect(installBrowserStep?.if).toBe(
-      "steps.playwright-chromium-cache.outputs.cache-hit != 'true'"
-    );
-
     const installDepsStep = setupPlaywrightSteps.find(
       (step) => step.run === 'npx playwright install-deps chromium'
     );
     expect(installDepsStep).toBeDefined();
     expect(installDepsStep?.if).toBe(
-      "steps.playwright-chromium-cache.outputs.cache-hit == 'true' && steps.playwright-os-deps.outputs.installed != 'true'"
+      "steps.playwright-os-deps.outputs.installed != 'true'"
     );
 
     for (const step of setupPlaywrightSteps) {
