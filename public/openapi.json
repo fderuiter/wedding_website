@@ -3261,6 +3261,14 @@
             }
           },
           {
+            "name": "type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "orderBy",
             "in": "query",
             "required": false,

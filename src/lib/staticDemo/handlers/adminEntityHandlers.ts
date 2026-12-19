@@ -223,11 +223,11 @@ function listEntityDtos(
 ): Array<Record<string, unknown>> {
   switch (slug) {
     case 'content-nodes': {
-      const typeFilter = searchParams.get('type')?.trim().toLowerCase();
+      const typeFilter = searchParams.get('type')?.trim();
       return snapshot.contentNode
         .filter((node) => {
           if (typeFilter) {
-            return node.type.toLowerCase() === typeFilter;
+            return node.type === typeFilter;
           }
           return true;
         })

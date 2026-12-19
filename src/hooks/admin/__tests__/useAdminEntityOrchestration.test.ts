@@ -266,6 +266,101 @@ describe('useAdminEntityOrchestration', () => {
       expect(mockApiClient.get).toHaveBeenCalledWith('/api/admin/content-nodes');
     });
 
+    it('useAdminContent supports type filtering, URL encoding, enabled gating, and shared prefix invalidation on mutations', async () => {
+      const invalidateSpy = jest.spyOn(queryClient, 'invalidateQueries');
+      const existingLogistics = [
+        { id: 'log-1', type: 'Logistics', tags: ['Homepage'], data: { title: 'Shuttle' } },
+      ];
+      mockApiClient.get.mockResolvedValueOnce(existingLogistics);
+
+      const { result: disabledResult } = renderHook(
+        () => useAdminContent({ type: 'Logistics', enabled: false }),
+        { wrapper: createWrapper(queryClient) }
+      );
+      expect(mockApiClient.get).not.toHaveBeenCalled();
+      expect(disabledResult.current.data).toEqual([]);
+
+      const { result } = renderHook(
+        () => useAdminContent({ type: 'Logistics', enabled: true }),
+        { wrapper: createWrapper(queryClient) }
+      );
+      await waitFor(() => expect(result.current.isLoading).toBe(false));
+      expect(mockApiClient.get).toHaveBeenCalledWith('/api/admin/content-nodes?type=Logistics');
+      expect(queryClient.getQueryData(['admin-content-nodes', 'Logistics'])).toEqual(
+        existingLogistics
+      );
+
+      // Seed an unfiltered cache entry to verify mutations invalidate both filtered and shared keys
+      queryClient.setQueryData(['admin-content-nodes'], existingLogistics);
+      invalidateSpy.mockClear();
+
+      const createdNode = {
+        id: 'log-2',
+        type: 'Logistics',
+        tags: ['Homepage'],
+        data: { title: 'Parking' },
+      };
+      mockApiClient.post.mockResolvedValueOnce(createdNode);
+      mockApiClient.get.mockResolvedValueOnce([createdNode, ...existingLogistics]);
+      await act(async () => {
+        await result.current.create({ type: 'Logistics', data: { title: 'Parking' } });
+      });
+      expect(mockApiClient.post).toHaveBeenCalledWith('/api/admin/content-nodes', {
+        type: 'Logistics',
+        data: { title: 'Parking' },
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-content-nodes'] });
+      expect(queryClient.getQueryState(['admin-content-nodes'])?.isInvalidated).toBe(true);
+      await waitFor(() => {
+        expect(mockApiClient.get).toHaveBeenCalledTimes(2);
+      });
+      expect(mockApiClient.get).toHaveBeenLastCalledWith('/api/admin/content-nodes?type=Logistics');
+
+      // Update and remove also invalidate shared ['admin-content-nodes'] prefix
+      invalidateSpy.mockClear();
+      mockApiClient.put.mockResolvedValueOnce({ ...createdNode, data: { title: 'Valet Parking' } });
+      mockApiClient.get.mockResolvedValueOnce([
+        { ...createdNode, data: { title: 'Valet Parking' } },
+        ...existingLogistics,
+      ]);
+      await act(async () => {
+        await result.current.update('log-2', { data: { title: 'Valet Parking' } });
+      });
+      expect(mockApiClient.put).toHaveBeenCalledWith('/api/admin/content-nodes/log-2', {
+        data: { title: 'Valet Parking' },
+      });
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-content-nodes'] });
+
+      invalidateSpy.mockClear();
+      mockApiClient.delete.mockResolvedValueOnce({ success: true });
+      mockApiClient.get.mockResolvedValueOnce(existingLogistics);
+      await act(async () => {
+        await result.current.remove('log-2');
+      });
+      expect(mockApiClient.delete).toHaveBeenCalledWith('/api/admin/content-nodes/log-2');
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-content-nodes'] });
+
+      // URL encoding for special characters in type
+      mockApiClient.get.mockResolvedValueOnce([]);
+      const { result: encodedResult } = renderHook(
+        () => useAdminContent({ type: 'Travel & Tips' }),
+        { wrapper: createWrapper(queryClient) }
+      );
+      await waitFor(() => expect(encodedResult.current.isLoading).toBe(false));
+      expect(mockApiClient.get).toHaveBeenCalledWith(
+        '/api/admin/content-nodes?type=Travel%20%26%20Tips'
+      );
+
+      // Whitespace-only type falls back to unfiltered endpoint and key
+      mockApiClient.get.mockResolvedValueOnce([]);
+      const { result: blankTypeResult } = renderHook(
+        () => useAdminContent({ type: '   ' }),
+        { wrapper: createWrapper(queryClient) }
+      );
+      await waitFor(() => expect(blankTypeResult.current.isLoading).toBe(false));
+      expect(mockApiClient.get).toHaveBeenCalledWith('/api/admin/content-nodes');
+    });
+
     it('useAdminRegistry queries /api/registry/items?limit=500 while keeping clean mutation paths', async () => {
       mockApiClient.get.mockResolvedValueOnce([]);
       mockApiClient.put.mockResolvedValueOnce({ message: 'Updated', item: { id: '35', name: 'Gift 35' } });

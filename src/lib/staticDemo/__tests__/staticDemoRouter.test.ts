@@ -2878,4 +2878,67 @@ describe('Static Demo Fetch Router & Versioned Store', () => {
       .map((a) => a.invitationCodeId);
     expect(grantedIds).toEqual(['inv-both']);
   });
+
+  it('filters content-nodes by exact case-sensitive type, sets filtered X-Total-Count, and ignores empty type values', async () => {
+    const storage = new MemoryStorage();
+    const store = createDemoStore({ storage });
+    const router = createStaticDemoRouter({ store });
+
+    store.mutate((draft) => {
+      const now = new Date().toISOString();
+      const extraPhotos = Array.from({ length: 55 }, (_, i) => ({
+        id: `extra-photo-${i}`,
+        type: 'Photo',
+        tags: ['Gallery'],
+        data: { caption: `Photo ${i}` },
+        createdAt: now,
+        updatedAt: now,
+      }));
+      draft.contentNode = [
+        ...extraPhotos,
+        {
+          id: 'older-logistics-1',
+          type: 'Logistics',
+          tags: ['Homepage', 'Logistics'],
+          data: { title: 'Airport Shuttle' },
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: 'older-logistics-2',
+          type: 'Logistics',
+          tags: ['Homepage', 'Logistics'],
+          data: { title: 'Hotel Parking' },
+          createdAt: now,
+          updatedAt: now,
+        },
+      ];
+    });
+
+    // Exact match returns only Logistics rows with filtered X-Total-Count even behind 55 newer Photo rows
+    const logisticsRes = await router('http://localhost:3000/api/admin/content-nodes?type=Logistics');
+    expect(logisticsRes?.status).toBe(200);
+    expect(logisticsRes?.headers.get('X-Total-Count')).toBe('2');
+    const logisticsJson = await logisticsRes!.json();
+    expect(logisticsJson.data.map((n: { id: string }) => n.id)).toEqual([
+      'older-logistics-1',
+      'older-logistics-2',
+    ]);
+
+    // Case sensitivity matches live Prisma exact equality
+    const lowerRes = await router('http://localhost:3000/api/admin/content-nodes?type=logistics');
+    expect(lowerRes?.status).toBe(200);
+    expect(lowerRes?.headers.get('X-Total-Count')).toBe('0');
+    const lowerJson = await lowerRes!.json();
+    expect(lowerJson.data).toEqual([]);
+
+    // Empty and whitespace-only type values are ignored cleanly
+    for (const query of ['?type=', '?type=%20%20']) {
+      const unfilteredRes = await router(`http://localhost:3000/api/admin/content-nodes${query}`);
+      expect(unfilteredRes?.status).toBe(200);
+      expect(unfilteredRes?.headers.get('X-Total-Count')).toBe('57');
+      const unfilteredJson = await unfilteredRes!.json();
+      expect(unfilteredJson.data).toHaveLength(50);
+    }
+  });
 });
