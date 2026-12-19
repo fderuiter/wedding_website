@@ -29,6 +29,8 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
   const { limit, page, skip } = pagination;
 
   const cursor = searchParams.get('cursor')?.trim();
+  const rawType = searchParams.get('type')?.trim();
+  const typeFilter = entity === 'content-nodes' && rawType ? rawType : undefined;
 
   const orderField = searchParams.get('orderBy') || 'createdAt';
   const orderDir = (searchParams.get('orderDir') || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
@@ -38,6 +40,10 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
     orderBy: { [orderField]: orderDir },
   };
 
+  if (typeFilter) {
+    queryArgs.where = { type: typeFilter };
+  }
+
   if (cursor) {
     queryArgs.cursor = { id: cursor };
     queryArgs.skip = skip !== undefined ? skip : 1;
@@ -45,9 +51,11 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
     queryArgs.skip = skip !== undefined ? skip : (page - 1) * limit;
   }
 
+  const countArgs = typeFilter ? { where: { type: typeFilter } } : undefined;
+
   const [total, records] = await Promise.all([
     typeof serviceData.service?.count === 'function'
-      ? serviceData.service.count()
+      ? (countArgs ? serviceData.service.count(countArgs) : serviceData.service.count())
       : Promise.resolve(0),
     serviceData.service.findMany(queryArgs),
   ]);

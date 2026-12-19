@@ -37,10 +37,20 @@ export function resolveConfiguredBaseUrl(configuredBaseUrl?: string | null): str
   return '';
 }
 
-export function useAdminSettings(profileId: string = 'global') {
+interface UseAdminSettingsOptions {
+  enabled?: boolean;
+  includeProfiles?: boolean;
+}
+
+export function useAdminSettings(
+  profileId: string = 'global',
+  options?: UseAdminSettingsOptions,
+) {
   const contextQueryClient = useContext(QueryClientContext);
   const queryClient = contextQueryClient ?? getStandaloneFallbackQueryClient();
   const hasProvider = Boolean(contextQueryClient);
+  const enabled = options?.enabled ?? true;
+  const includeProfiles = options?.includeProfiles ?? true;
   const queryKey = ['admin-settings', profileId];
   const listQueryKey = ['admin-profiles-list'];
   const endpoint = `/api/admin/settings${profileId !== 'global' ? `?id=${profileId}` : ''}`;
@@ -60,7 +70,7 @@ export function useAdminSettings(profileId: string = 'global') {
         }
         return data;
       },
-      enabled: hasProvider,
+      enabled: hasProvider && enabled,
     },
     queryClient
   );
@@ -71,7 +81,7 @@ export function useAdminSettings(profileId: string = 'global') {
       queryFn: async () => {
         return apiClient.get<any[]>('/api/admin/settings?list=true');
       },
-      enabled: hasProvider,
+      enabled: hasProvider && enabled && includeProfiles,
     },
     queryClient
   );
@@ -151,7 +161,9 @@ export function useAdminSettings(profileId: string = 'global') {
     creating,
     fetchAll: () => {
       queryClient.invalidateQueries({ queryKey });
-      queryClient.invalidateQueries({ queryKey: listQueryKey });
+      if (includeProfiles) {
+        queryClient.invalidateQueries({ queryKey: listQueryKey });
+      }
     }
   };
 }

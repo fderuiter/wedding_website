@@ -121,6 +121,9 @@ function AttractionsDashboardContent({
     const params = new URLSearchParams(window.location.search);
     return params.get('tab') === 'travel' ? 'travel' : 'places';
   });
+  const [hasActivatedTravelTab, setHasActivatedTravelTab] = useState<boolean>(
+    () => activeTab === 'travel'
+  );
 
   // Travel Advice & Logistics state backed by existing config & content-nodes endpoints
   const {
@@ -129,15 +132,22 @@ function AttractionsDashboardContent({
     saving: savingTravelAdvice,
     saveSettings,
     fetchAll: refetchSettings,
-  } = useAdminSettings();
+  } = useAdminSettings('global', {
+    enabled: hasActivatedTravelTab,
+    includeProfiles: false,
+  });
   const {
     data: contentNodes,
     isLoading: contentLoading,
+    error: contentError,
     fetchAll: refetchContent,
     create: createContentNode,
     update: updateContentNode,
     remove: removeContentNode,
-  } = useAdminContent();
+  } = useAdminContent({
+    type: 'Logistics',
+    enabled: hasActivatedTravelTab,
+  });
 
   const [travelAdviceOverride, setTravelAdviceOverride] = useState<string | null>(null);
   const savedTravelAdvice = typeof config?.travelAdvice === 'string' ? config.travelAdvice : '';
@@ -276,6 +286,9 @@ function AttractionsDashboardContent({
         resetLogisticsDraft();
         setLogisticsFormError('');
         setTravelAdviceOverride(null);
+        if (nextTab === 'travel') {
+          setHasActivatedTravelTab(true);
+        }
         setActiveTab(nextTab);
       },
       { isDirty: hasAnyUnsavedChanges }
@@ -354,8 +367,10 @@ function AttractionsDashboardContent({
         setLogisticsFormError('');
         setTravelAdviceOverride(null);
         fetchAll();
-        refetchSettings();
-        refetchContent();
+        if (hasActivatedTravelTab) {
+          refetchSettings();
+          refetchContent();
+        }
       }}
     >
       <div className="py-10 px-4 sm:px-6 max-w-5xl mx-auto">
@@ -388,7 +403,10 @@ function AttractionsDashboardContent({
               value: 'travel',
               id: 'attractions-tab-travel',
               panelId: 'attractions-panel-travel',
-              label: `Travel Advice & Logistics (${logisticsNodes.length})`,
+              label:
+                hasActivatedTravelTab && !contentLoading && !contentError
+                  ? `Travel Advice & Logistics (${logisticsNodes.length})`
+                  : 'Travel Advice & Logistics',
             },
           ]}
         />

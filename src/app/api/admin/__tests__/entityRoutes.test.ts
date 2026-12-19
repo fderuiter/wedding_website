@@ -123,6 +123,65 @@ describe('Dynamic Administration Entity API Routes', () => {
           orderBy: { name: 'asc' },
         });
       });
+
+      test('filters content-nodes by type in both findMany and count and sets filtered X-Total-Count', async () => {
+        const mockLogistics = [{ id: 'log-1', type: 'Logistics', data: { title: 'Shuttle' } }];
+        mockService.findMany.mockResolvedValue(mockLogistics);
+        mockService.count.mockResolvedValue(1);
+
+        const req = new NextRequest('http://localhost/api/admin/content-nodes?type=Logistics');
+        const res = await GET(req, { params: Promise.resolve({ entity: 'content-nodes' }) });
+
+        expect(res.status).toBe(200);
+        expect(res.headers.get('X-Total-Count')).toBe('1');
+        expect(mockService.count).toHaveBeenCalledWith({ where: { type: 'Logistics' } });
+        expect(mockService.findMany).toHaveBeenCalledWith({
+          take: 50,
+          skip: 0,
+          orderBy: { createdAt: 'desc' },
+          where: { type: 'Logistics' },
+        });
+        const body = await res.json();
+        expect(body).toEqual({ success: true, data: mockLogistics });
+      });
+
+      test('ignores empty or whitespace-only type query parameter on content-nodes', async () => {
+        const mockNodes = [{ id: 'n-1', type: 'FAQ' }, { id: 'n-2', type: 'Logistics' }];
+        mockService.findMany.mockResolvedValue(mockNodes);
+        mockService.count.mockResolvedValue(2);
+
+        for (const query of ['?type=', '?type=%20%20%20']) {
+          mockService.findMany.mockClear();
+          mockService.count.mockClear();
+          const req = new NextRequest(`http://localhost/api/admin/content-nodes${query}`);
+          const res = await GET(req, { params: Promise.resolve({ entity: 'content-nodes' }) });
+
+          expect(res.status).toBe(200);
+          expect(res.headers.get('X-Total-Count')).toBe('2');
+          expect(mockService.count).toHaveBeenCalledWith();
+          expect(mockService.findMany).toHaveBeenCalledWith({
+            take: 50,
+            skip: 0,
+            orderBy: { createdAt: 'desc' },
+          });
+        }
+      });
+
+      test('ignores type query parameter for non-content-nodes entities', async () => {
+        mockService.findMany.mockResolvedValue([]);
+        mockService.count.mockResolvedValue(0);
+
+        const req = new NextRequest('http://localhost/api/admin/attractions?type=Logistics');
+        const res = await GET(req, { params: Promise.resolve({ entity: 'attractions' }) });
+
+        expect(res.status).toBe(200);
+        expect(mockService.count).toHaveBeenCalledWith();
+        expect(mockService.findMany).toHaveBeenCalledWith({
+          take: 50,
+          skip: 0,
+          orderBy: { createdAt: 'desc' },
+        });
+      });
     });
 
     describe('POST Handler', () => {

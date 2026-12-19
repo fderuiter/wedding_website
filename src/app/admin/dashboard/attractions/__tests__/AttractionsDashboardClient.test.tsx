@@ -81,63 +81,88 @@ jest.mock('@/hooks/admin/useAdminAttractions', () => ({
 
 const mockFetchSettings = jest.fn();
 const mockSaveSettings = jest.fn().mockResolvedValue({});
+const mockUseAdminSettings = jest.fn();
 jest.mock('@/hooks/admin/useAdminSettings', () => ({
-  useAdminSettings: () => ({
-    config: {
-      id: 'global',
-      travelAdvice: 'Existing travel advice',
-    },
-    loading: false,
-    saving: false,
-    saveSettings: mockSaveSettings,
-    fetchAll: mockFetchSettings,
-  }),
+  useAdminSettings: (...args: unknown[]) => mockUseAdminSettings(...args),
 }));
 
 const mockFetchContent = jest.fn();
 const mockCreateContent = jest.fn().mockResolvedValue({});
 const mockUpdateContent = jest.fn().mockResolvedValue({});
 const mockRemoveContent = jest.fn().mockResolvedValue({});
+const mockUseAdminContent = jest.fn();
 jest.mock('@/hooks/admin/useAdminContent', () => ({
-  useAdminContent: () => ({
-    data: [
-      {
-        id: 'log-1',
-        type: 'Logistics',
-        tags: ['Homepage', 'Logistics'],
-        data: {
-          title: 'Airport & Shuttles',
-          description: 'Shuttles depart at 3:30 PM',
-          category: 'Shuttle',
-        },
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-      {
-        id: 'log-2',
-        type: 'Logistics',
-        tags: ['Homepage', 'Logistics'],
-        data: {
-          title: 'Hotel Parking',
-          description: 'Valet available',
-          category: 'Parking',
-        },
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      },
-    ],
-    isLoading: false,
-    error: null,
-    fetchAll: mockFetchContent,
-    create: mockCreateContent,
-    update: mockUpdateContent,
-    remove: mockRemoveContent,
-  }),
+  useAdminContent: (...args: unknown[]) => mockUseAdminContent(...args),
 }));
 
 describe('AttractionsDashboardClient unified travel authoring', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    window.history.replaceState({}, '', '/admin/dashboard/attractions');
+    mockUseAdminSettings.mockImplementation(
+      (_profileId?: string, options?: { enabled?: boolean; includeProfiles?: boolean }) => ({
+        config:
+          options?.enabled === false
+            ? undefined
+            : {
+              id: 'global',
+              travelAdvice: 'Existing travel advice',
+            },
+        loading: false,
+        saving: false,
+        saveSettings: mockSaveSettings,
+        fetchAll: mockFetchSettings,
+      })
+    );
+    mockUseAdminContent.mockImplementation((options?: { enabled?: boolean; type?: string }) => ({
+      data:
+        options?.enabled === false
+          ? []
+          : [
+            {
+              id: 'log-1',
+              type: 'Logistics',
+              tags: ['Homepage', 'Logistics'],
+              data: {
+                title: 'Airport & Shuttles',
+                description: 'Shuttles depart at 3:30 PM',
+                category: 'Shuttle',
+              },
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+            {
+              id: 'log-2',
+              type: 'Logistics',
+              tags: ['Homepage', 'Logistics'],
+              data: {
+                title: 'Hotel Parking',
+                description: 'Valet available',
+                category: 'Parking',
+              },
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+            {
+              id: 'log-ceremony',
+              type: 'Logistics',
+              tags: ['Homepage', 'Logistics'],
+              data: {
+                ceremonyTitle: 'Garden Ceremony',
+                title: 'Ceremony Logistics',
+                description: 'Should remain excluded from travel cards',
+              },
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ],
+      isLoading: false,
+      error: null,
+      fetchAll: mockFetchContent,
+      create: mockCreateContent,
+      update: mockUpdateContent,
+      remove: mockRemoveContent,
+    }));
   });
 
   it('switches between Hotels & Attractions and Travel Advice & Logistics tabs and saves updates', async () => {
@@ -311,6 +336,15 @@ describe('AttractionsDashboardClient unified travel authoring', () => {
     expect(latestPreviewProps.entityId).toBeUndefined();
     expect(getPreviewNames()).toEqual(['Bouchon Bakery', 'Oxbow Market']);
     expect(mockFetchAttractions).toHaveBeenCalledTimes(1);
+    expect(mockFetchSettings).not.toHaveBeenCalled();
+    expect(mockFetchContent).not.toHaveBeenCalled();
+
+    // After activating the travel tab, restoring refetches settings and content too
+    fireEvent.click(screen.getByRole('tab', { name: 'Travel Advice & Logistics' }));
+    act(() => {
+      latestPreviewProps.onRestore?.();
+    });
+    expect(mockFetchAttractions).toHaveBeenCalledTimes(2);
     expect(mockFetchSettings).toHaveBeenCalledTimes(1);
     expect(mockFetchContent).toHaveBeenCalledTimes(1);
   });
@@ -439,5 +473,53 @@ describe('AttractionsDashboardClient unified travel authoring', () => {
     await waitFor(() => {
       expect(screen.queryByLabelText('Card Title')).not.toBeInTheDocument();
     });
+  });
+
+  it('defers travel queries and omits count on the travel tab label until travel tab is activated, and supports ?tab=travel deep links', () => {
+    render(<AttractionsDashboardPage />);
+
+    expect(mockUseAdminSettings).toHaveBeenLastCalledWith('global', {
+      enabled: false,
+      includeProfiles: false,
+    });
+    expect(mockUseAdminContent).toHaveBeenLastCalledWith({
+      type: 'Logistics',
+      enabled: false,
+    });
+
+    const travelTab = screen.getByRole('tab', { name: 'Travel Advice & Logistics' });
+    expect(travelTab).toHaveTextContent('Travel Advice & Logistics');
+    expect(travelTab.textContent).not.toContain('(');
+
+    fireEvent.click(travelTab);
+
+    expect(mockUseAdminSettings).toHaveBeenLastCalledWith('global', {
+      enabled: true,
+      includeProfiles: false,
+    });
+    expect(mockUseAdminContent).toHaveBeenLastCalledWith({
+      type: 'Logistics',
+      enabled: true,
+    });
+    // Excludes ceremony-specific node (log-ceremony) so count is 2
+    expect(travelTab).toHaveTextContent('Travel Advice & Logistics (2)');
+    expect(screen.queryByText('Ceremony Logistics')).not.toBeInTheDocument();
+  });
+
+  it('enables travel queries immediately when deep-linked to ?tab=travel', () => {
+    window.history.replaceState({}, '', '/admin/dashboard/attractions?tab=travel');
+    render(<AttractionsDashboardPage />);
+
+    expect(mockUseAdminSettings).toHaveBeenLastCalledWith('global', {
+      enabled: true,
+      includeProfiles: false,
+    });
+    expect(mockUseAdminContent).toHaveBeenLastCalledWith({
+      type: 'Logistics',
+      enabled: true,
+    });
+    expect(
+      screen.getByRole('tab', { name: 'Travel Advice & Logistics (2)' })
+    ).toHaveAttribute('aria-selected', 'true');
   });
 });
