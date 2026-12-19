@@ -298,7 +298,7 @@ When PostgreSQL is unreachable (`HTTP 503 Service Unavailable`), `withApiMiddlew
 ### Stripe `payment_intent.succeeded` Webhook
 1. Set `STRIPE_SECRET_KEY`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and `STRIPE_WEBHOOK_SECRET` in `.env` (`docker-compose.yml` forwards all three variables directly into `app`).
 2. In the **Stripe Dashboard > Developers > Webhooks**, create an endpoint pointing to `https://wedding.mydomain.com/api/registry/webhook/stripe` (ensure `wedding.mydomain.com` is in `ALLOWED_HOSTS`) and subscribe to **`payment_intent.succeeded`**.
-3. Ensure Caddy or Nginx forwards the raw request body and `Stripe-Signature` header untouched (default behavior in both reverse proxy configs above). `src/middleware.ts` exempts `/api/registry/webhook/stripe` from session cookies while verifying `ALLOWED_HOSTS`, and the webhook handler validates `stripe-signature` using `STRIPE_WEBHOOK_SECRET`.
+3. Ensure Caddy or Nginx forwards the raw request body and `Stripe-Signature` header untouched (default behavior in both reverse proxy configs above). `src/proxy.ts` exempts `/api/registry/webhook/stripe` from session cookies while verifying `ALLOWED_HOSTS`, and the webhook handler validates `stripe-signature` using `STRIPE_WEBHOOK_SECRET`.
 
 ### Signed Deployment Webhook Receiver (`docker-host` & `generic-webhook`)
 When `.github/workflows/deploy-provider.yml` runs with `provider: docker-host` or `provider: generic-webhook` (without `dry_run`), GitHub Actions sends an authenticated `POST` request (`--fail-with-body`, 10s connect timeout, 30s max runtime) to `DEPLOY_WEBHOOK_URL` signed with `DEPLOY_WEBHOOK_SECRET` — requiring no repository-managed daemon on your VPS:

@@ -2048,7 +2048,7 @@ function verifyArchitectureAndMiddlewareContracts(
   specFiles: string[],
   errors: string[],
 ): void {
-  const middlewarePath = path.join(rootDir, 'src/middleware.ts');
+  const middlewarePath = path.join(rootDir, 'src/proxy.ts');
   const unprotectedRoutes = extractUnprotectedApiRoutes(rootDir);
   const archAbsPath = path.join(rootDir, 'ARCHITECTURE.md');
   const hasArchSpec = specFiles.includes('ARCHITECTURE.md') && fs.existsSync(archAbsPath);
@@ -2067,7 +2067,7 @@ function verifyArchitectureAndMiddlewareContracts(
       for (const method of targetMethods) {
         if (!isMiddlewarePublicApiMethod(item.routePath, method, middlewareExclusions)) {
           errors.push(
-            `${item.sourceRelPath}: Unprotected API route "${item.routePath}" (${method}) is not excluded from the cookie gate in src/middleware.ts`,
+            `${item.sourceRelPath}: Unprotected API route "${item.routePath}" (${method}) is not excluded from the cookie gate in src/proxy.ts`,
           );
         }
       }

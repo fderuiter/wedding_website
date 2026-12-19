@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { NextRequest } from 'next/server';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 
 describe('Perimeter Host Header Filtering Middleware', () => {
   const originalTrustProxy = process.env.TRUST_PROXY;
@@ -21,7 +21,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
       },
     });
 
-    const res = await middleware(req);
+    const res = await proxy(req);
     expect(res.status).not.toBe(400);
   });
 
@@ -32,7 +32,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
       },
     });
 
-    const res = await middleware(req);
+    const res = await proxy(req);
     expect(res.status).not.toBe(400);
   });
 
@@ -43,7 +43,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
       },
     });
 
-    const res = await middleware(req);
+    const res = await proxy(req);
     expect(res.status).toBe(400);
 
     const body = await res.json();
@@ -60,7 +60,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
       },
     });
 
-    const res = await middleware(req);
+    const res = await proxy(req);
     expect(res.status).toBe(200);
   });
 
@@ -74,7 +74,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
       },
     });
 
-    const res = await middleware(req);
+    const res = await proxy(req);
     expect(res.status).toBe(400);
 
     const body = await res.json();
@@ -83,7 +83,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
 
   it('selects the configured right-to-left hop in X-Forwarded-Host based on TRUST_PROXY', async () => {
     process.env.TRUST_PROXY = '1';
-    const singleHopAllowed = await middleware(
+    const singleHopAllowed = await proxy(
       new NextRequest('http://localhost:3000/guest/login', {
         headers: {
           host: '127.0.0.1:3000',
@@ -94,7 +94,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
     expect(singleHopAllowed.status).toBe(200);
 
     process.env.TRUST_PROXY = '2';
-    const twoHopAllowed = await middleware(
+    const twoHopAllowed = await proxy(
       new NextRequest('http://localhost:3000/guest/login', {
         headers: {
           host: '127.0.0.1:3000',
@@ -112,7 +112,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
       },
     });
 
-    const res = await middleware(req);
+    const res = await proxy(req);
     expect(res.status).toBe(400);
   });
 
@@ -132,7 +132,7 @@ describe('Perimeter Host Header Filtering Middleware', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'Invalid Host header' });
     }

@@ -46,7 +46,7 @@ import {
   verifyPhotoUploadSessionToken,
 } from '@/core/auth/photoUploadToken';
 import { prisma } from '@/lib/prisma';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
@@ -350,7 +350,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
         `http://alice.wedding.example/photos?qr=${encodeURIComponent(aliceQrToken || '')}`,
         { headers: { host: 'alice.wedding.example' } }
       );
-      const aliceEdgeRewriteRes = await middleware(aliceQrExchangeReq);
+      const aliceEdgeRewriteRes = await proxy(aliceQrExchangeReq);
       expect(aliceEdgeRewriteRes.status).toBe(200);
       expect(aliceEdgeRewriteRes.headers.get('set-cookie')).toBeNull();
       const rewrittenSessionUrl = aliceEdgeRewriteRes.headers.get('x-middleware-rewrite');
@@ -388,7 +388,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
         `http://bob.wedding.example/photos?qr=${encodeURIComponent(aliceQrToken || '')}`,
         { headers: { host: 'bob.wedding.example' } }
       );
-      const bobQrReplayRes = await middleware(bobQrReplayReq);
+      const bobQrReplayRes = await proxy(bobQrReplayReq);
       expect(bobQrReplayRes.status).toBe(303);
       expect(bobQrReplayRes.headers.get('location')).toBe(
         'http://bob.wedding.example/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest'
@@ -432,7 +432,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${GUEST_COOKIE}=${aliceGuestToken}`,
         },
       });
-      expect((await middleware(alicePageReq)).status).toBe(200);
+      expect((await proxy(alicePageReq)).status).toBe(200);
       await expect(isGuestRequest(alicePageReq)).resolves.toBe(true);
 
       const aliceInviteReq = new NextRequest('http://alice.wedding.example/photos', {
@@ -441,7 +441,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${GUEST_INVITE_COOKIE}=${aliceInviteToken}`,
         },
       });
-      expect((await middleware(aliceInviteReq)).status).toBe(200);
+      expect((await proxy(aliceInviteReq)).status).toBe(200);
       await expect(getGuestInviteSession(aliceInviteReq)).resolves.toMatchObject({
         code: 'ALICEINV',
       });
@@ -452,7 +452,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${ADMIN_COOKIE}=${aliceAdminToken}`,
         },
       });
-      expect((await middleware(aliceAdminReq)).status).toBe(200);
+      expect((await proxy(aliceAdminReq)).status).toBe(200);
       await expect(isAdminRequest(aliceAdminReq)).resolves.toBe(true);
 
       // Rejected on Tenant B (bob.wedding.example) at Edge AND Node
@@ -462,7 +462,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${GUEST_COOKIE}=${aliceGuestToken}`,
         },
       });
-      expect((await middleware(bobGuestReq)).status).toBe(303);
+      expect((await proxy(bobGuestReq)).status).toBe(303);
       await expect(isGuestRequest(bobGuestReq)).resolves.toBe(false);
 
       const bobInviteReq = new NextRequest('http://bob.wedding.example/photos', {
@@ -471,7 +471,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${GUEST_INVITE_COOKIE}=${aliceInviteToken}`,
         },
       });
-      expect((await middleware(bobInviteReq)).status).toBe(303);
+      expect((await proxy(bobInviteReq)).status).toBe(303);
       await expect(getGuestInviteSession(bobInviteReq)).resolves.toBeNull();
 
       const bobAdminReq = new NextRequest('http://bob.wedding.example/admin/dashboard', {
@@ -480,7 +480,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${ADMIN_COOKIE}=${aliceAdminToken}`,
         },
       });
-      expect((await middleware(bobAdminReq)).status).toBe(303);
+      expect((await proxy(bobAdminReq)).status).toBe(303);
       await expect(isAdminRequest(bobAdminReq)).resolves.toBe(false);
 
       // guest_photo_session valid on Tenant A, rejected on Tenant B across Edge, Node helper, and withApiMiddleware
@@ -495,7 +495,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${GUEST_PHOTO_COOKIE}=${alicePhotoToken}`,
         },
       });
-      expect((await middleware(alicePhotoReq)).status).toBe(200);
+      expect((await proxy(alicePhotoReq)).status).toBe(200);
       await expect(getActivePhotoUploadSession(alicePhotoReq)).resolves.toMatchObject({
         purpose: 'photo_upload_session',
         siteId: 'site-alice',
@@ -508,7 +508,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${GUEST_PHOTO_COOKIE}=${alicePhotoToken}`,
         },
       });
-      expect((await middleware(bobPhotoReq)).status).toBe(303);
+      expect((await proxy(bobPhotoReq)).status).toBe(303);
       await expect(getActivePhotoUploadSession(bobPhotoReq)).resolves.toBeNull();
 
       const directUploadGuard = withApiMiddleware(async () =>
@@ -560,7 +560,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${ADMIN_COOKIE}=${legacySingleSiteAdmin}`,
         },
       });
-      expect((await middleware(bobMissingClaimsReq)).status).toBe(303);
+      expect((await proxy(bobMissingClaimsReq)).status).toBe(303);
       await expect(isAdminRequest(bobMissingClaimsReq)).resolves.toBe(false);
 
       // Mismatched siteId rejected in Node even when subdomain matches
@@ -580,7 +580,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           cookie: `${ADMIN_COOKIE}=${legacySingleSiteAdmin}`,
         },
       });
-      expect((await middleware(singleSiteReq)).status).toBe(200);
+      expect((await proxy(singleSiteReq)).status).toBe(200);
       await expect(isAdminRequest(singleSiteReq)).resolves.toBe(true);
     });
 

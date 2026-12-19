@@ -2,7 +2,7 @@
 
 import { z } from 'zod';
 import { NextRequest, NextResponse } from 'next/server';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { createValidatedRoute } from '@/utils/createValidatedRoute';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -149,7 +149,7 @@ describe('Fetch Metadata origin enforcement, 415 Content-Type validation, and au
             method,
             headers: attack.headers,
           });
-          const mwRes = await middleware(mwReq);
+          const mwRes = await proxy(mwReq);
           expect(mwRes.status).toBe(403);
 
           const apiReq = new NextRequest('https://wedding.example/api/rsvp', {
@@ -216,7 +216,7 @@ describe('Fetch Metadata origin enforcement, 415 Content-Type validation, and au
       );
 
       expect(validateMutatingRequestOrigin(stripeWebhookReq)).toBeNull();
-      const stripeMwRes = await middleware(stripeWebhookReq);
+      const stripeMwRes = await proxy(stripeWebhookReq);
       expect(stripeMwRes.status).not.toBe(403);
       expect(stripeMwRes.status).not.toBe(401);
 
@@ -234,7 +234,7 @@ describe('Fetch Metadata origin enforcement, 415 Content-Type validation, and au
         }
       );
       expect(validateMutatingRequestOrigin(cronPostReq)).toBeNull();
-      const cronMwRes = await middleware(cronPostReq);
+      const cronMwRes = await proxy(cronPostReq);
       expect(cronMwRes.status).toBe(200);
 
       // Unauthenticated cron request still fails with 401
@@ -248,7 +248,7 @@ describe('Fetch Metadata origin enforcement, 415 Content-Type validation, and au
           },
         }
       );
-      const unauthCronRes = await middleware(unauthCronReq);
+      const unauthCronRes = await proxy(unauthCronReq);
       expect(unauthCronRes.status).toBe(401);
     });
   });

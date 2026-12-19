@@ -27,7 +27,7 @@ function copyRepoFixture(srcRoot: string, destRoot: string): void {
     'src/lib/prisma.ts',
     'src/lib/postgres-url.js',
     'src/lib/modules.ts',
-    'src/middleware.ts',
+    'src/proxy.ts',
     'src/utils/withApiMiddleware.ts',
     'src/app/api/uploads/[...path]/route.ts',
     'src/app/api/admin/maintenance/export/route.ts',
@@ -265,9 +265,9 @@ describe('verify-deployment-runbooks', () => {
         .replace('- uploads_data:/app/public/uploads', '- ./tmp:/tmp')
     );
     fs.writeFileSync(
-      path.join(tempDir, 'src/middleware.ts'),
+      path.join(tempDir, 'src/proxy.ts'),
       fs
-        .readFileSync(path.join(tempDir, 'src/middleware.ts'), 'utf8')
+        .readFileSync(path.join(tempDir, 'src/proxy.ts'), 'utf8')
         .replace("(normalizedPath === '/api/registry/webhook/stripe' && method === 'POST') ||", '')
     );
     fs.writeFileSync(
@@ -296,7 +296,7 @@ describe('verify-deployment-runbooks', () => {
         expect.stringContaining('Dockerfile: Missing `ENV HOSTNAME="0.0.0.0"`'),
         expect.stringContaining('docker-compose.yml: `app` service must set `HOSTNAME: "0.0.0.0"`'),
         expect.stringContaining('docker-compose.yml: `app` service must mount `uploads_data:/app/public/uploads`'),
-        expect.stringContaining('src/middleware.ts: Must exclude `/api/registry/webhook/stripe`'),
+        expect.stringContaining('src/proxy.ts: Must exclude `/api/registry/webhook/stripe`'),
         expect.stringContaining('.github/workflows/rollback.yml: Unwrapped `.status` or `.database` jq query detected'),
         expect.stringContaining(
           '.github/workflows/deploy-stage.yml: Post-deployment/rollback probe must poll both `/api/health` and `/api/ready`'

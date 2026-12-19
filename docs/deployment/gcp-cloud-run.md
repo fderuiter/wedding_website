@@ -413,7 +413,7 @@ spec:
 gcloud run services replace service.yaml --region=us-central1
 ```
 
-Read-only (`GET` and `HEAD`) probe requests to `/api/live`, `/api/health`, and `/api/ready` enforce syntactic `Host` validation only in `src/middleware.ts`, so Cloud Run's internal pod/link-local `Host` headers (e.g., `169.254.1.1:3000`) succeed without adding internal probe IPs to `ALLOWED_HOSTS`. The startup probe verifies database query capability via `/api/health`, `.github/workflows/deploy-stage.yml` and `.github/workflows/rollback.yml` verify both `/api/health` and full 16-table / 47-migration schema readiness via `/api/ready` before declaring rollouts or `N-1` rollbacks healthy, and `/api/live` returns HTTP 200 `{ "status": "alive", "timestamp": "..." }` without querying PostgreSQL so transient database blips do not trigger container restart loops.
+Read-only (`GET` and `HEAD`) probe requests to `/api/live`, `/api/health`, and `/api/ready` enforce syntactic `Host` validation only in `src/proxy.ts`, so Cloud Run's internal pod/link-local `Host` headers (e.g., `169.254.1.1:3000`) succeed without adding internal probe IPs to `ALLOWED_HOSTS`. The startup probe verifies database query capability via `/api/health`, `.github/workflows/deploy-stage.yml` and `.github/workflows/rollback.yml` verify both `/api/health` and full 16-table / 47-migration schema readiness via `/api/ready` before declaring rollouts or `N-1` rollbacks healthy, and `/api/live` returns HTTP 200 `{ "status": "alive", "timestamp": "..." }` without querying PostgreSQL so transient database blips do not trigger container restart loops.
 
 ---
 
@@ -442,7 +442,7 @@ Rollbacks execute in under 2 seconds without rebuilding images.
 ### Stripe `payment_intent.succeeded` Webhook
 1. Store `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` (`whsec_...`) in **GCP Secret Manager** and set `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` on the Cloud Run service revision.
 2. In **Stripe Dashboard > Developers > Webhooks**, add endpoint `https://wedding.mydomain.com/api/registry/webhook/stripe` (matching `ALLOWED_HOSTS`) subscribed to **`payment_intent.succeeded`**.
-3. `src/middleware.ts` exempts `/api/registry/webhook/stripe` from session cookies while enforcing `ALLOWED_HOSTS`, and the route handler verifies `stripe-signature` against `STRIPE_WEBHOOK_SECRET`.
+3. `src/proxy.ts` exempts `/api/registry/webhook/stripe` from session cookies while enforcing `ALLOWED_HOSTS`, and the route handler verifies `stripe-signature` against `STRIPE_WEBHOOK_SECRET`.
 
 ### Cloud Scheduler Broadcast Cron (`CRON_SECRET`)
 1. Store `CRON_SECRET` in **GCP Secret Manager** and mount `--set-secrets="CRON_SECRET=CRON_SECRET:latest"` on `wedding-website`.

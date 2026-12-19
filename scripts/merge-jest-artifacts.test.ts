@@ -278,9 +278,9 @@ describe('merge-jest-artifacts.mjs', () => {
         'BRH:1',
         'end_of_record',
         'TN:',
-        'SF:src/middleware.ts',
-        'FN:1,middleware',
-        'FNDA:5,middleware',
+        'SF:src/proxy.ts',
+        'FN:1,proxy',
+        'FNDA:5,proxy',
         'FNF:1',
         'FNH:1',
         'DA:1,5',
@@ -324,7 +324,7 @@ describe('merge-jest-artifacts.mjs', () => {
       expectedShards: 1,
       pathThresholds: [
         { pathPrefix: 'src/core/auth/', minLines: 80, minBranches: 75, minFunctions: 75 },
-        { pathPrefix: 'src/middleware.ts', minLines: 95, minBranches: 95, minFunctions: 100 },
+        { pathPrefix: 'src/proxy.ts', minLines: 95, minBranches: 95, minFunctions: 100 },
         { pathPrefix: 'src/utils/ssrf.ts', minLines: 50, minBranches: 50, minFunctions: 50 },
       ],
     });
@@ -364,7 +364,7 @@ describe('merge-jest-artifacts.mjs', () => {
       minFunctions: 90,
     });
     expect(() => parsePathThresholdSpec('invalid-no-colon')).toThrow('Invalid --path-threshold spec');
-    expect(() => parsePathThresholdSpec('src/middleware.ts:unknown=50')).toThrow('Unsupported metric');
+    expect(() => parsePathThresholdSpec('src/proxy.ts:unknown=50')).toThrow('Unsupported metric');
 
     const covDir = path.join(tempDir, 'cov-cli');
     fs.mkdirSync(path.join(covDir, 'shard-1'), { recursive: true });
@@ -372,10 +372,10 @@ describe('merge-jest-artifacts.mjs', () => {
       path.join(covDir, 'shard-1', 'lcov.info'),
       [
         'TN:',
-        'SF:src/middleware.ts',
-        'FN:1,middleware',
+        'SF:src/proxy.ts',
+        'FN:1,proxy',
         'FN:20,untestedHelper',
-        'FNDA:1,middleware',
+        'FNDA:1,proxy',
         'FNDA:0,untestedHelper',
         'FNF:2',
         'FNH:1',
@@ -412,7 +412,7 @@ describe('merge-jest-artifacts.mjs', () => {
         '--min-functions',
         '50',
         '--path-threshold',
-        'src/middleware.ts:lines=90,branches=90,functions=50',
+        'src/proxy.ts:lines=90,branches=90,functions=50',
       ]);
       expect(exitSpy).not.toHaveBeenCalled();
 
@@ -426,11 +426,11 @@ describe('merge-jest-artifacts.mjs', () => {
         '--min-functions',
         '80',
         '--path-threshold',
-        'src/middleware.ts:lines=90,branches=90,functions=95',
+        'src/proxy.ts:lines=90,branches=90,functions=95',
       ]);
       expect(exitSpy).toHaveBeenCalledWith(1);
       expect(errSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Path "src/middleware.ts" function coverage 50.00% is below threshold 95%')
+        expect.stringContaining('Path "src/proxy.ts" function coverage 50.00% is below threshold 95%')
       );
     } finally {
       exitSpy.mockRestore();

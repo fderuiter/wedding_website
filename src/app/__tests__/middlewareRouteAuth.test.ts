@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { middleware, config as middlewareConfig } from '@/middleware';
+import { proxy, config as proxyConfig } from '@/proxy';
 import { signAdminToken, ADMIN_COOKIE } from '@/core/auth/auth.server';
 import { signGuestToken, GUEST_COOKIE } from '@/core/auth/guest.server';
 import {
@@ -35,20 +35,20 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
 
     it('gates unauthenticated GET and HEAD on /uploads/photos/* and /api/uploads/photos/* with HTTP 401 while delegating non-photo /uploads/* to the route handler', async () => {
-      expect(middlewareConfig.matcher).toContain('/uploads/:path*');
+      expect(proxyConfig.matcher).toContain('/uploads/:path*');
 
       for (const photoUploadPath of [
         '/uploads/photos/guest-1.jpg',
         '/uploads/photos/nested/guest-2.webp',
         '/api/uploads/photos/guest-1.jpg',
       ]) {
-        const getRes = await middleware(
+        const getRes = await proxy(
           new NextRequest(`http://localhost:3000${photoUploadPath}`, {
             method: 'GET',
             headers: { host: 'localhost:3000' },
@@ -59,7 +59,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         expect(getRes.headers.get('Vary')).toBe('Cookie');
         expect(await getRes.json()).toEqual({ error: 'Unauthorized' });
 
-        const headRes = await middleware(
+        const headRes = await proxy(
           new NextRequest(`http://localhost:3000${photoUploadPath}`, {
             method: 'HEAD',
             headers: { host: 'localhost:3000' },
@@ -72,7 +72,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       }
 
       const guestToken = await signGuestToken({ guest: true, exp: Date.now() + 1000 * 60 * 60 });
-      const authedPhotoRes = await middleware(
+      const authedPhotoRes = await proxy(
         new NextRequest('http://localhost:3000/uploads/photos/guest-1.jpg', {
           headers: {
             host: 'localhost:3000',
@@ -91,7 +91,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         const req = new NextRequest(`http://localhost:3000${nonPhotoUploadPath}`, {
           headers: { host: 'localhost:3000' },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(200);
         expect(res.headers.get('location')).toBeNull();
       }
@@ -104,7 +104,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         headers: { host: 'localhost:3000' },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       // Status 200 from NextResponse.next()
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
@@ -116,7 +116,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         headers: { host: 'localhost:3000' },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
@@ -126,7 +126,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         headers: { host: 'localhost:3000' },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
     });
   });
@@ -140,7 +140,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
@@ -154,7 +154,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
     });
 
@@ -166,7 +166,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
     });
 
@@ -175,7 +175,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         headers: { host: 'localhost:3000' },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const json = await res.json();
       expect(json.error).toBe('Unauthorized');
@@ -189,7 +189,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const json = await res.json();
       expect(json.error).toBe('Unauthorized');
@@ -202,7 +202,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           authorization: 'Bearer ',
         },
       });
-      const emptyRes = await middleware(emptyBearerReq);
+      const emptyRes = await proxy(emptyBearerReq);
       expect(emptyRes.status).toBe(401);
 
       const basicAuthReq = new NextRequest('http://localhost:3000/api/cron/broadcasts', {
@@ -211,7 +211,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           authorization: 'Basic dXNlcjpwYXNz',
         },
       });
-      const basicRes = await middleware(basicAuthReq);
+      const basicRes = await proxy(basicAuthReq);
       expect(basicRes.status).toBe(401);
     });
   });
@@ -225,7 +225,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const json = await res.json();
       expect(json.error).toBe('Unauthorized');
@@ -236,7 +236,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         headers: { host: 'localhost:3000' },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const json = await res.json();
       expect(json.error).toBe('Unauthorized');
@@ -251,7 +251,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
     });
 
@@ -260,7 +260,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         headers: { host: 'localhost:3000' },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const json = await res.json();
       expect(json.error).toBe('Unauthorized');
@@ -273,16 +273,16 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         cookie: `${GUEST_COOKIE}=${guestToken}`,
       };
 
-      const mediaRes = await middleware(new NextRequest('http://localhost:3000/api/media?page=1&limit=100', { headers: guestHeaders }));
+      const mediaRes = await proxy(new NextRequest('http://localhost:3000/api/media?page=1&limit=100', { headers: guestHeaders }));
       expect(mediaRes.status).toBe(401);
 
-      const trailingSlashRes = await middleware(new NextRequest('http://localhost:3000/api/media/', { headers: guestHeaders }));
+      const trailingSlashRes = await proxy(new NextRequest('http://localhost:3000/api/media/', { headers: guestHeaders }));
       expect(trailingSlashRes.status).toBe(401);
 
-      const childRes = await middleware(new NextRequest('http://localhost:3000/api/media/123', { headers: guestHeaders }));
+      const childRes = await proxy(new NextRequest('http://localhost:3000/api/media/123', { headers: guestHeaders }));
       expect(childRes.status).toBe(401);
 
-      const photosRes = await middleware(new NextRequest('http://localhost:3000/api/photos', { headers: guestHeaders }));
+      const photosRes = await proxy(new NextRequest('http://localhost:3000/api/photos', { headers: guestHeaders }));
       expect(photosRes.status).toBe(200);
     });
 
@@ -290,19 +290,19 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       const adminPngReq = new NextRequest('http://localhost:3000/api/admin/evict/key-0.png', {
         headers: { host: 'localhost:3000' },
       });
-      const adminPngRes = await middleware(adminPngReq);
+      const adminPngRes = await proxy(adminPngReq);
       expect(adminPngRes.status).toBe(401);
 
       const apiPhotoSvgReq = new NextRequest('http://localhost:3000/api/photos/banner.svg', {
         headers: { host: 'localhost:3000' },
       });
-      const apiPhotoSvgRes = await middleware(apiPhotoSvgReq);
+      const apiPhotoSvgRes = await proxy(apiPhotoSvgReq);
       expect(apiPhotoSvgRes.status).toBe(401);
 
       const publicImgReq = new NextRequest('http://localhost:3000/images/sunset-embrace.jpg', {
         headers: { host: 'localhost:3000' },
       });
-      const publicImgRes = await middleware(publicImgReq);
+      const publicImgRes = await proxy(publicImgReq);
       expect(publicImgRes.status).toBe(200);
       expect(publicImgRes.headers.get('location')).toBeNull();
     });
@@ -315,7 +315,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           'stripe-signature': 't=12345,v1=test_sig',
         },
       });
-      const postWebhookRes = await middleware(postWebhookReq);
+      const postWebhookRes = await proxy(postWebhookReq);
       expect(postWebhookRes.status).toBe(200);
       expect(postWebhookRes.headers.get('location')).toBeNull();
 
@@ -326,14 +326,14 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           'stripe-signature': 't=12345,v1=test_sig',
         },
       });
-      const trailingSlashPostRes = await middleware(trailingSlashPostReq);
+      const trailingSlashPostRes = await proxy(trailingSlashPostReq);
       expect(trailingSlashPostRes.status).toBe(200);
 
       const getWebhookReq = new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
         method: 'GET',
         headers: { host: 'localhost:3000' },
       });
-      const getWebhookRes = await middleware(getWebhookReq);
+      const getWebhookRes = await proxy(getWebhookReq);
       expect(getWebhookRes.status).toBe(401);
     });
   });
@@ -352,7 +352,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           method,
           headers: { host: 'localhost:3000' },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(200);
         expect(res.headers.get('location')).toBeNull();
       }
@@ -366,7 +366,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           method,
           headers: { host: 'localhost:3000' },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(401);
       }
     });
@@ -409,7 +409,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
 
   describe('Explicit public asset prefix exclusions vs crafted image suffixes', () => {
     it('allows /images/hero.jpg, /assets/logo.svg, /fonts/inter.woff2, /_next/static/chunk.js, /_next/image, /favicon.ico, and /robots.txt without cookies', async () => {
-      const matcherPattern = middlewareConfig.matcher.find((entry) => entry.startsWith('/((?!'));
+      const matcherPattern = proxyConfig.matcher.find((entry) => entry.startsWith('/((?!'));
       expect(matcherPattern).toBeDefined();
       const matcherRegex = new RegExp(`^${matcherPattern}$`);
 
@@ -426,19 +426,19 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         const req = new NextRequest(`http://localhost:3000${assetPath}`, {
           headers: { host: 'localhost:3000' },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(200);
         expect(res.headers.get('location')).toBeNull();
       }
     });
 
     it('requires authentication on /admin/dashboard/leak.png, /rsvp.png, and /api/admin/export.png', async () => {
-      const matcherPattern = middlewareConfig.matcher.find((entry) => entry.startsWith('/((?!'));
+      const matcherPattern = proxyConfig.matcher.find((entry) => entry.startsWith('/((?!'));
       const matcherRegex = new RegExp(`^${matcherPattern}$`);
       expect(matcherRegex.test('/admin/dashboard/leak.png')).toBe(true);
       expect(matcherRegex.test('/rsvp.png')).toBe(true);
 
-      const adminLeakRes = await middleware(
+      const adminLeakRes = await proxy(
         new NextRequest('http://localhost:3000/admin/dashboard/leak.png', {
           headers: { host: 'localhost:3000' },
         })
@@ -446,7 +446,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       expect(adminLeakRes.status).toBe(303);
       expect(adminLeakRes.headers.get('location')).toBe('http://localhost:3000/admin/login');
 
-      const guestLeakRes = await middleware(
+      const guestLeakRes = await proxy(
         new NextRequest('http://localhost:3000/rsvp.png', {
           headers: { host: 'localhost:3000' },
         })
@@ -456,7 +456,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         'http://localhost:3000/guest/login?callbackUrl=%2Frsvp.png'
       );
 
-      const apiAdminLeakRes = await middleware(
+      const apiAdminLeakRes = await proxy(
         new NextRequest('http://localhost:3000/api/admin/export.png', {
           headers: { host: 'localhost:3000' },
         })
@@ -488,7 +488,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
 
       const nextInit = (NextResponse.next as jest.Mock).mock.calls.at(-1)?.[0] as
@@ -521,7 +521,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         cookie: `${GUEST_COOKIE}=${guestToken}`,
       };
 
-      const homeRes = await middleware(
+      const homeRes = await proxy(
         new NextRequest('http://localhost:3000/?code=VALID2026', {
           method: 'GET',
           headers: passcodeHeaders,
@@ -532,7 +532,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         'http://localhost:3000/guest/login?callbackUrl=%2F&code=VALID2026'
       );
 
-      const photosRes = await middleware(
+      const photosRes = await proxy(
         new NextRequest('http://localhost:3000/photos?tab=guest&code=VALID2026', {
           method: 'GET',
           headers: passcodeHeaders,
@@ -543,7 +543,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         'http://localhost:3000/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest&code=VALID2026'
       );
 
-      const headPhotosRes = await middleware(
+      const headPhotosRes = await proxy(
         new NextRequest('http://localhost:3000/photos?code=VALID2026', {
           method: 'HEAD',
           headers: passcodeHeaders,
@@ -565,7 +565,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         cookie: `${GUEST_INVITE_COOKIE}=${inviteToken}`,
       };
 
-      const homeRes = await middleware(
+      const homeRes = await proxy(
         new NextRequest('http://localhost:3000/?code=VALID2026', {
           method: 'GET',
           headers: inviteHeaders,
@@ -574,7 +574,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       expect(homeRes.status).toBe(200);
       expect(homeRes.headers.get('location')).toBeNull();
 
-      const photosRes = await middleware(
+      const photosRes = await proxy(
         new NextRequest('http://localhost:3000/photos?code=VALID2026', {
           method: 'GET',
           headers: inviteHeaders,
@@ -595,7 +595,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
         cookie: `${GUEST_COOKIE}=${guestToken}`,
       };
 
-      const apiRes = await middleware(
+      const apiRes = await proxy(
         new NextRequest('http://localhost:3000/api/photos?code=VALID2026', {
           method: 'GET',
           headers: passcodeHeaders,
@@ -604,7 +604,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       expect(apiRes.status).toBe(200);
       expect(apiRes.headers.get('location')).toBeNull();
 
-      const uploadRes = await middleware(
+      const uploadRes = await proxy(
         new NextRequest('http://localhost:3000/uploads/photos/guest-1.jpg?code=VALID2026', {
           method: 'GET',
           headers: passcodeHeaders,
@@ -613,7 +613,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       expect(uploadRes.status).toBe(200);
       expect(uploadRes.headers.get('location')).toBeNull();
 
-      const postRes = await middleware(
+      const postRes = await proxy(
         new NextRequest('http://localhost:3000/photos?code=VALID2026', {
           method: 'POST',
           headers: {
@@ -625,7 +625,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
       expect(postRes.status).toBe(200);
       expect(postRes.headers.get('location')).toBeNull();
 
-      const blankCodeRes = await middleware(
+      const blankCodeRes = await proxy(
         new NextRequest('http://localhost:3000/?code=%20', {
           method: 'GET',
           headers: passcodeHeaders,
@@ -660,7 +660,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           },
         });
 
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(200);
         // Exactly 1 HMAC verification for isAdminRequest and 0 calls to signGuestInternalHeaders
         expect(subtleSignSpy).toHaveBeenCalledTimes(1);
@@ -693,7 +693,7 @@ describe('Middleware Route Classification and Authorization Bypass', () => {
           },
         });
 
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(200);
         expect(subtleSignSpy).not.toHaveBeenCalled();
 

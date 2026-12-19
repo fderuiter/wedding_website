@@ -63,7 +63,7 @@
   <text x="62" y="274" class="card-sub">Broadcasts, &amp; Full-Site Backups</text>
 
   <rect x="48" y="308" width="238" height="98" rx="10" class="card"/>
-  <text x="62" y="334" class="card-title">Edge Middleware (src/middleware.ts)</text>
+  <text x="62" y="334" class="card-title">Next.js Proxy (src/proxy.ts)</text>
   <text x="62" y="356" class="card-sub">Host allowlist, stateless HMAC</text>
   <text x="62" y="374" class="card-sub">guest_auth &amp; invite session gates</text>
 

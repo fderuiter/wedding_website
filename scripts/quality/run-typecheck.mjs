@@ -193,7 +193,7 @@ function readInstalledNextVersion(cwd) {
 }
 
 /**
- * Computes a deterministic SHA-256 digest of App Router entrypoints, `src/middleware.ts`,
+ * Computes a deterministic SHA-256 digest of App Router entrypoints, `src/proxy.ts`,
  * `next.config.ts`, and the installed `next` version.
  *
  * @param {string} [cwd]

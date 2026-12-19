@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { NextRequest } from 'next/server';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { signGuestToken, isGuestRequest, GUEST_COOKIE } from '@/core/auth/guest.server';
 import { signGuestInviteSessionToken, GUEST_INVITE_COOKIE } from '@/core/auth/guestInviteSession';
 import { POST as guestLoginPost } from '@/app/api/guest/login/route';
@@ -507,14 +507,14 @@ describe('Edge-enforced Guest Passcode Gate', () => {
   describe('Middleware Access Controls', () => {
     it('bypasses guest passcode check for excluded path /guest/login', async () => {
       const req = new NextRequest('http://localhost/guest/login');
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
 
     it('rejects unauthenticated requests to self-service lookup API /api/guest/lookup with 401', async () => {
       const req = new NextRequest('http://localhost/api/guest/lookup', { method: 'POST' });
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const data = await res.json();
       expect(data.error).toBe('Unauthorized');
@@ -528,21 +528,21 @@ describe('Edge-enforced Guest Passcode Gate', () => {
           [GUEST_COOKIE]: token,
         },
       });
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
 
     it('bypasses check for robots.txt', async () => {
       const req = new NextRequest('http://localhost/robots.txt');
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
 
     it('redirects unauthenticated page request from / to /guest/login with 303', async () => {
       const req = new NextRequest('http://localhost/');
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(303);
       expect(res.headers.get('location')).toContain('/guest/login');
       expect(res.headers.get('location')).toContain('callbackUrl=%2F');
@@ -550,7 +550,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
 
     it('preserves code parameter across /guest/login redirects and strips code from callbackUrl', async () => {
       const req = new NextRequest('http://localhost/schedule?tab=dinner&code=LOVE2026');
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(303);
       const location = res.headers.get('location')!;
       const redirectUrl = new URL(location);
@@ -561,7 +561,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
 
     it('falls back callbackUrl to / when unauthenticated request pathname starts with multiple slashes', async () => {
       const req = new NextRequest('http://localhost///evil.test?tab=1');
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(303);
       const location = res.headers.get('location')!;
       const redirectUrl = new URL(location);
@@ -571,7 +571,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
 
     it('returns immediate 401 for unauthenticated API requests instead of redirect', async () => {
       const req = new NextRequest('http://localhost/api/weather');
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(401);
       const data = await res.json();
       expect(data.error).toBe('Unauthorized');
@@ -585,7 +585,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
@@ -603,7 +603,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });
@@ -620,7 +620,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(303);
       expect(res.headers.get('location')).toContain('/guest/login');
     });
@@ -629,7 +629,7 @@ describe('Edge-enforced Guest Passcode Gate', () => {
       mockIsAdminRequest.mockResolvedValue(true);
       const req = new NextRequest('http://localhost/');
       
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(200);
       expect(res.headers.get('location')).toBeNull();
     });

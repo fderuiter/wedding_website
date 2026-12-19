@@ -2,7 +2,7 @@
 
 import { NextRequest } from 'next/server';
 import { signCompactToken } from '@/core/auth/tokenCookieHelpers';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getAppConfig } from '@/lib/config';
@@ -122,28 +122,28 @@ describe('Contributor Signed Links, Scanner-Safe Claims, Middleware & Admin Life
 
   describe('Edge middleware public exclusions', () => {
     it('allows unauthenticated access to /guest/claim and /api/registry/claim while protecting /registry and /api/admin/*', async () => {
-      const claimPageRes = await middleware(
+      const claimPageRes = await proxy(
         new NextRequest('http://localhost:3000/guest/claim?token=abc', {
           headers: { host: 'localhost:3000' },
         })
       );
       expect(claimPageRes.status).toBe(200);
 
-      const claimApiRes = await middleware(
+      const claimApiRes = await proxy(
         new NextRequest('http://localhost:3000/api/registry/claim?token=abc', {
           headers: { host: 'localhost:3000' },
         })
       );
       expect(claimApiRes.status).toBe(200);
 
-      const protectedRegistryRes = await middleware(
+      const protectedRegistryRes = await proxy(
         new NextRequest('http://localhost:3000/registry', {
           headers: { host: 'localhost:3000' },
         })
       );
       expect(protectedRegistryRes.status).toBe(303);
 
-      const protectedAdminActionRes = await middleware(
+      const protectedAdminActionRes = await proxy(
         new NextRequest('http://localhost:3000/api/admin/contributors/c-1/action', {
           method: 'POST',
           headers: { host: 'localhost:3000' },

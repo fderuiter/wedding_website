@@ -162,11 +162,11 @@ export const GET = createValidatedRoute({
       'export async function GET() { return Response.json({ ready: true }); }\n',
     );
 
-    // 1. Without POST exclusion in src/middleware.ts: Edge cookie gate applies to all methods
+    // 1. Without POST exclusion in src/proxy.ts: proxy cookie gate applies to all methods
     writeFile(
       tempDir,
-      'src/middleware.ts',
-      `export function middleware(req: { method: string; nextUrl: { pathname: string } }) {
+      'src/proxy.ts',
+      `export function proxy(req: { method: string; nextUrl: { pathname: string } }) {
   const normalizedPath = req.nextUrl.pathname;
   const isExcluded = normalizedPath === '/api/ready';
   if (isExcluded) {
@@ -191,14 +191,14 @@ export const GET = createValidatedRoute({
 
     const gatedSummary = generateApiRoutesSection(tempDir);
     expect(gatedSummary).toContain(
-      'remains behind the Edge cookie gate in `src/middleware.ts` and enforces `stripe-signature` (`STRIPE_WEBHOOK_SECRET`) in the handler',
+      'remains behind the proxy cookie gate in `src/proxy.ts` and enforces `stripe-signature` (`STRIPE_WEBHOOK_SECRET`) in the handler',
     );
 
-    // 2. With method === 'POST' exclusion in src/middleware.ts: only POST bypasses Edge cookie gate
+    // 2. With method === 'POST' exclusion in src/proxy.ts: only POST bypasses proxy cookie gate
     writeFile(
       tempDir,
-      'src/middleware.ts',
-      `export function middleware(req: { method: string; nextUrl: { pathname: string } }) {
+      'src/proxy.ts',
+      `export function proxy(req: { method: string; nextUrl: { pathname: string } }) {
   const normalizedPath = req.nextUrl.pathname;
   const method = req.method;
   const isExcluded =
@@ -219,7 +219,7 @@ export const GET = createValidatedRoute({
 
     const excludedSummary = generateApiRoutesSection(tempDir);
     expect(excludedSummary).toContain(
-      'bypasses the Edge cookie gate on `POST` in `src/middleware.ts`',
+      'bypasses the proxy cookie gate on `POST` in `src/proxy.ts`',
     );
   });
 

@@ -29,8 +29,8 @@ export const env = envSchema.parse({});
     );
     writeFixture(
       tempDir,
-      'src/middleware.ts',
-      'export function middleware() { return undefined; }\n',
+      'src/proxy.ts',
+      'export function proxy() { return undefined; }\n',
     );
     writeFixture(
       tempDir,
@@ -119,7 +119,7 @@ export function getStripeCapability() {
         '- Capability helper: `getStripeCapability` in [src/lib/stripe.ts](src/lib/stripe.ts) returning `performanceTier` in [src/lib/stripe.ts](src/lib/stripe.ts).',
         '- Validation schemas: `ScrapeUrlSchema` ([src/utils/validation.ts](src/utils/validation.ts)) and `BatchScrapeUrlsSchema` ([src/features/registry/schemas.ts](src/features/registry/schemas.ts)).',
         '- Repository method: `RegistryRepository.getAllItems` ([src/features/registry/repository.ts](src/features/registry/repository.ts)).',
-        '- Perimeter check: validates `X-Forwarded-Host` / `Host` in `src/middleware.ts` and `TRUST_PROXY` in `src/env.ts`.',
+        '- Perimeter check: validates `X-Forwarded-Host` / `Host` in `src/proxy.ts` and `TRUST_PROXY` in `src/env.ts`.',
         '',
         '```md',
         'Fenced example with fake route `GET /api/does/not/exist` and `fakeFn` in `src/lib/stripe.ts` is ignored.',
@@ -231,7 +231,7 @@ export function getStripeCapability() {
     ]);
   });
 
-  it('fails when unprotected routes in src/lib/routes.ts or src/app/metadata.ts drift from src/middleware.ts or ARCHITECTURE.md', () => {
+  it('fails when unprotected routes in src/lib/routes.ts or src/app/metadata.ts drift from src/proxy.ts or ARCHITECTURE.md', () => {
     writeFixture(
       tempDir,
       'src/app/api/admin/me/route.ts',
@@ -264,8 +264,8 @@ export function isProtectedRoute() { return false; }
     );
     writeFixture(
       tempDir,
-      'src/middleware.ts',
-      `export function middleware(request: { nextUrl: { pathname: string }; method: string }) {
+      'src/proxy.ts',
+      `export function proxy(request: { nextUrl: { pathname: string }; method: string }) {
   const normalizedPath = request.nextUrl.pathname;
   const method = request.method;
   const isExcluded = (normalizedPath === '/api/admin/me' && method === 'GET');
@@ -289,14 +289,14 @@ export function isProtectedRoute() { return false; }
     const driftResult = verifySpecContracts(tempDir);
     expect(driftResult.errors).toEqual([
       'ARCHITECTURE.md: Unprotected API route "/api/admin/me" from src/lib/routes.ts is not documented with Access Tier `Public`',
-      'src/lib/routes.ts: Unprotected API route "/api/admin/logout" (POST) is not excluded from the cookie gate in src/middleware.ts',
-      'src/app/metadata.ts: Unprotected API route "/api/og" (GET) is not excluded from the cookie gate in src/middleware.ts',
+      'src/lib/routes.ts: Unprotected API route "/api/admin/logout" (POST) is not excluded from the cookie gate in src/proxy.ts',
+      'src/app/metadata.ts: Unprotected API route "/api/og" (GET) is not excluded from the cookie gate in src/proxy.ts',
     ]);
 
     writeFixture(
       tempDir,
-      'src/middleware.ts',
-      `export function middleware(request: { nextUrl: { pathname: string }; method: string }) {
+      'src/proxy.ts',
+      `export function proxy(request: { nextUrl: { pathname: string }; method: string }) {
   const normalizedPath = request.nextUrl.pathname;
   const method = request.method;
   const isExcluded =

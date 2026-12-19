@@ -127,7 +127,7 @@ The script copies `.env.example` to `.env` if `.env` does not exist (pass `--for
 
    `npm run db:seed` runs `dotenv -c development -- tsx scripts/seed.ts`, automatically loading `.env` without manual shell exports.
 
-   > **Note on `SetupWizard` Bypass & `/` Redirect:** Seeding `AppConfig` populates non-placeholder partner names and `baseUrl`, which satisfies `isSiteInitialized` in [`src/lib/config.ts`](../src/lib/config.ts), skips `<SetupWizard />` in [`src/app/layout.tsx`](../src/app/layout.tsx), and causes [`src/middleware.ts`](../src/middleware.ts) to redirect unauthenticated visits to `/` (`303 See Other`) to `/guest/login` (sign in with `GUEST_PASSCODE`, or visit `/admin/login` with your `ADMIN_PASSWORD`). Leave the database unseeded (skip `npm run db:seed`) if you want to test the First-Run Setup Wizard.
+   > **Note on `SetupWizard` Bypass & `/` Redirect:** Seeding `AppConfig` populates non-placeholder partner names and `baseUrl`, which satisfies `isSiteInitialized` in [`src/lib/config.ts`](../src/lib/config.ts), skips `<SetupWizard />` in [`src/app/layout.tsx`](../src/app/layout.tsx), and causes [`src/proxy.ts`](../src/proxy.ts) to redirect unauthenticated visits to `/` (`303 See Other`) to `/guest/login` (sign in with `GUEST_PASSCODE`, or visit `/admin/login` with your `ADMIN_PASSWORD`). Leave the database unseeded (skip `npm run db:seed`) if you want to test the First-Run Setup Wizard.
 
 3. **Regenerate Prisma Client (if modifying schemas):**
 

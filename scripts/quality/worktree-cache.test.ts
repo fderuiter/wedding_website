@@ -35,8 +35,8 @@ function createMinimalTsAndNextWorkspace(targetDir: string, includeRealNodeModul
     'const nextConfig = {};\nexport default nextConfig;\n'
   );
   fs.writeFileSync(
-    path.join(targetDir, 'src', 'middleware.ts'),
-    'export function middleware(): undefined {\n  return undefined;\n}\n'
+    path.join(targetDir, 'src', 'proxy.ts'),
+    'export function proxy(): undefined {\n  return undefined;\n}\n'
   );
   fs.writeFileSync(
     path.join(targetDir, 'src', 'app', 'layout.tsx'),
@@ -260,12 +260,12 @@ describe('scripts/quality/worktree-cache.mjs', () => {
         fs.readFileSync(path.join(divergentWorktree, '.next', 'types', 'validator.ts'), 'utf8')
       ).toContain('api/ping/route');
 
-      // Middleware or next.config.ts edit also invalidates route-digest hydration
+      // Proxy or next.config.ts edit also invalidates route-digest hydration
       const middlewareWorktree = path.join(tempRoot, 'worktree-middleware');
       createMinimalTsAndNextWorkspace(middlewareWorktree, false);
       fs.writeFileSync(
-        path.join(middlewareWorktree, 'src', 'middleware.ts'),
-        'export const config = { matcher: ["/guest/:path*"] };\nexport function middleware(): undefined {\n  return undefined;\n}\n'
+        path.join(middlewareWorktree, 'src', 'proxy.ts'),
+        'export const config = { matcher: ["/guest/:path*"] };\nexport function proxy(): undefined {\n  return undefined;\n}\n'
       );
       hydrateWorktreeCaches(repoRoot, middlewareWorktree);
       expect(fs.existsSync(path.join(middlewareWorktree, '.next', 'types'))).toBe(false);

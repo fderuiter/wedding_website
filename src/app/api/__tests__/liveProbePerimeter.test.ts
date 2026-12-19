@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { NextRequest, NextResponse } from 'next/server';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { rateLimit } from '@/utils/rateLimit';
 
@@ -21,14 +21,14 @@ describe('/api/live perimeter and middleware exemptions', () => {
     const liveReq = new NextRequest('http://localhost:3000/api/live', {
       headers: { host: 'localhost:3000' },
     });
-    const liveRes = await middleware(liveReq);
+    const liveRes = await proxy(liveReq);
     expect(liveRes.status).toBe(200);
     expect(liveRes.headers.get('location')).toBeNull();
 
     const gatedReq = new NextRequest('http://localhost:3000/api/photos', {
       headers: { host: 'localhost:3000' },
     });
-    const gatedRes = await middleware(gatedReq);
+    const gatedRes = await proxy(gatedReq);
     expect(gatedRes.status).toBe(401);
   });
 
@@ -51,7 +51,7 @@ describe('/api/live perimeter and middleware exemptions', () => {
             method,
             headers: { host },
           });
-          const res = await middleware(req);
+          const res = await proxy(req);
           expect(res.status).toBe(200);
           expect(res.headers.get('location')).toBeNull();
         }
@@ -78,7 +78,7 @@ describe('/api/live perimeter and middleware exemptions', () => {
         method: 'GET',
         headers: { host: badHost },
       });
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'Invalid Host header' });
     }
@@ -90,7 +90,7 @@ describe('/api/live perimeter and middleware exemptions', () => {
         'x-forwarded-host': 'healthcheck.railway.app\r\nX-Injected: 1',
       },
     });
-    const badForwardedRes = await middleware(badForwardedReq);
+    const badForwardedRes = await proxy(badForwardedReq);
     expect(badForwardedRes.status).toBe(400);
     expect(await badForwardedRes.json()).toEqual({ error: 'Invalid Host header' });
   });
@@ -103,7 +103,7 @@ describe('/api/live perimeter and middleware exemptions', () => {
         method: 'POST',
         headers: { host: 'healthcheck.railway.app' },
       });
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'Invalid Host header' });
     }
@@ -125,7 +125,7 @@ describe('/api/live perimeter and middleware exemptions', () => {
           method,
           headers: { host },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(400);
         expect(await res.json()).toEqual({ error: 'Invalid Host header' });
       }

@@ -3,7 +3,7 @@
 import { NextRequest } from 'next/server';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { AppConfigSchema, PublicAppConfigSchema } from '@/features/content';
 import { toPublicAppConfig, toAdminAppConfig, getAppConfig } from '@/lib/config';
 import { maskRegistryItem, sanitizeRegistryItem } from '../lib/masking';
@@ -161,7 +161,7 @@ describe('Registry Ledger, Multi-Quantity Capacity, Shipping Security Perimeter 
       process.env.GUEST_SESSION_SECRET = '0123456789abcdef0123456789abcdef';
 
       const unauthReq = new NextRequest('http://localhost:3000/api/registry/capabilities');
-      const unauthRes = await middleware(unauthReq);
+      const unauthRes = await proxy(unauthReq);
       expect(unauthRes.status).toBe(401);
 
       const catalogSpy = jest

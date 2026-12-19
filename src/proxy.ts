@@ -63,7 +63,7 @@ function isValidCronAuthorization(request: NextRequest): boolean {
   return process.env.NODE_ENV !== 'production';
 }
 
-export async function middleware(request: NextRequest) {
+export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const method = (request.method || 'GET').toUpperCase();
   const normalizedPath =

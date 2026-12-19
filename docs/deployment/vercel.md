@@ -156,7 +156,7 @@ vercel rollback [DEPLOYMENT_ID]
 ### Stripe `payment_intent.succeeded` Webhook
 1. Configure `STRIPE_SECRET_KEY`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and `STRIPE_WEBHOOK_SECRET` (`whsec_...`) in **Vercel Project Settings > Environment Variables**.
 2. In **Stripe Dashboard > Developers > Webhooks**, register `https://wedding.mydomain.com/api/registry/webhook/stripe` (matching `ALLOWED_HOSTS`) and subscribe to **`payment_intent.succeeded`**.
-3. `src/middleware.ts` exempts `/api/registry/webhook/stripe` from session cookies while enforcing `ALLOWED_HOSTS`, and the webhook handler verifies `stripe-signature` against `STRIPE_WEBHOOK_SECRET`.
+3. `src/proxy.ts` exempts `/api/registry/webhook/stripe` from session cookies while enforcing `ALLOWED_HOSTS`, and the webhook handler verifies `stripe-signature` against `STRIPE_WEBHOOK_SECRET`.
 
 ### Vercel Cron for Scheduled Broadcasts (`vercel.json` & `CRON_SECRET`)
 The repository includes a root [`vercel.json`](../../vercel.json) configuring Vercel Cron to invoke `/api/cron/broadcasts`:
@@ -172,7 +172,7 @@ The repository includes a root [`vercel.json`](../../vercel.json) configuring Ve
 }
 ```
 1. Set `CRON_SECRET` (at least 16 random characters) in **Vercel Project Settings > Environment Variables** (`Production`). Vercel Cron automatically attaches `Authorization: Bearer <CRON_SECRET>` on scheduled `GET /api/cron/broadcasts` invocations, which `src/app/api/cron/broadcasts/route.ts` verifies with constant-time comparison.
-2. Ensure your primary Vercel production domain (and `*.vercel.app` if applicable) is listed in `ALLOWED_HOSTS` so `src/middleware.ts` permits incoming Vercel Cron requests.
+2. Ensure your primary Vercel production domain (and `*.vercel.app` if applicable) is listed in `ALLOWED_HOSTS` so `src/proxy.ts` permits incoming Vercel Cron requests.
 3. The default `0 14 * * *` (14:00 UTC daily) schedule is compatible with **Vercel Hobby** accounts (which cap cron frequency to once per day); **Vercel Pro / Enterprise** deployments can tighten `schedule` in `vercel.json` (e.g., `*/5 * * * *`) for near-real-time broadcast dispatch.
 
 ---
