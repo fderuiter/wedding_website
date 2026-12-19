@@ -1304,6 +1304,32 @@ function checkDevcontainerFiles(
     checkedComposePaths.add(path.resolve(defaultComposePath));
   }
 
+  const postCreatePath = path.join(devcontainerDir, 'post-create.sh');
+  const postCreateRelPath = path.relative(rootDir, postCreatePath).replace(/\\/g, '/');
+  if (fs.existsSync(postCreatePath)) {
+    const postCreateContent = fs.readFileSync(postCreatePath, 'utf8');
+    const postCreateLines = postCreateContent.split(/\r?\n/);
+    const configuresTrustProxy = postCreateLines.some((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) {
+        return false;
+      }
+      return (
+        /setEnvVar\s*\([^,]+,\s*['"]TRUST_PROXY['"]\s*,/.test(trimmed) ||
+        /(?:^|\s|export\s+)TRUST_PROXY\s*=/.test(trimmed)
+      );
+    });
+    if (!configuresTrustProxy) {
+      violations.push({
+        filePath: postCreateRelPath,
+        lineNumber: 1,
+        lineContent: (postCreateLines[0] ?? '').trim(),
+        imageRef: 'TRUST_PROXY',
+        reason: `${postCreateRelPath} must configure TRUST_PROXY (e.g., TRUST_PROXY=1) so forwarded HTTPS Codespaces requests pass origin validation.`,
+      });
+    }
+  }
+
   const devcontainerJsonPath = path.join(devcontainerDir, 'devcontainer.json');
   if (!fs.existsSync(devcontainerJsonPath)) {
     return;
@@ -1338,6 +1364,41 @@ function checkDevcontainerFiles(
       violations,
       pinnedOccurrences
     );
+  }
+
+  const portsAttributes = parsed.portsAttributes;
+  if (portsAttributes && typeof portsAttributes === 'object' && !Array.isArray(portsAttributes)) {
+    const port3000 = (portsAttributes as Record<string, unknown>)['3000'];
+    if (port3000 && typeof port3000 === 'object' && !Array.isArray(port3000)) {
+      const onAutoForward = (port3000 as Record<string, unknown>).onAutoForward;
+      if (onAutoForward === 'openPreview') {
+        const autoForwardLineIdx = lines.findIndex((line) =>
+          /"onAutoForward"\s*:\s*"openPreview"/.test(line)
+        );
+        const lineNumber = autoForwardLineIdx === -1 ? 1 : autoForwardLineIdx + 1;
+        violations.push({
+          filePath: relPath,
+          lineNumber,
+          lineContent: (lines[lineNumber - 1] ?? '').trim(),
+          imageRef: 'portsAttributes.3000.onAutoForward',
+          reason: `${relPath} sets portsAttributes["3000"].onAutoForward to "openPreview", which opens a cross-origin iframe blocked by X-Frame-Options: SAMEORIGIN and CSP frame-ancestors 'self'. Use "openBrowser" instead.`,
+        });
+      }
+    }
+  }
+
+  const postCreateCommand =
+    typeof parsed.postCreateCommand === 'string' ? parsed.postCreateCommand : '';
+  if (postCreateCommand.includes('post-create.sh') && !fs.existsSync(postCreatePath)) {
+    const postCreateLineIdx = lines.findIndex((line) => /"postCreateCommand"\s*:/.test(line));
+    const lineNumber = postCreateLineIdx === -1 ? 1 : postCreateLineIdx + 1;
+    violations.push({
+      filePath: relPath,
+      lineNumber,
+      lineContent: (lines[lineNumber - 1] ?? '').trim(),
+      imageRef: 'post-create.sh',
+      reason: `${relPath} references missing postCreateCommand script "${postCreateRelPath}".`,
+    });
   }
 
   const composeEntries = Array.isArray(parsed.dockerComposeFile)
