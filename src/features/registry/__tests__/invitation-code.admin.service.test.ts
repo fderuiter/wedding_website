@@ -894,7 +894,31 @@ describe('InvitationCodeAdminService', () => {
         'Admin'
       );
 
-      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledTimes(2);
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenNthCalledWith(1, {
+        where: {
+          OR: [
+            { email: { in: ['jane@example.com'], mode: 'insensitive' } },
+            { guestName: { in: ['Jane Doe', 'Clara Oswald', 'John Smith'], mode: 'insensitive' } },
+          ],
+        },
+        select: {
+          id: true,
+          code: true,
+          guestName: true,
+          email: true,
+          householdName: true,
+          partyTags: true,
+        },
+      });
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenNthCalledWith(2, {
+        where: {
+          code: {
+            in: [mockPrismaClient.invitationCode.createMany.mock.calls[0][0].data[0].code],
+          },
+        },
+        select: { code: true },
+      });
       expect(result).toEqual({
         success: true,
         count: 3,
@@ -908,6 +932,187 @@ describe('InvitationCodeAdminService', () => {
       expect(mockPrismaClient.invitationCode.createMany.mock.calls[0][0].data[0].guestName).toBe(
         'John Smith'
       );
+    });
+
+    it('passes filtered where:{OR} clauses with email/guestName only for blank-code rows in dryRunValidateBatch and importBatch', async () => {
+      mockPrismaClient.invitationCode.findMany.mockResolvedValue([
+        {
+          id: 'db-explicit',
+          code: 'EXPLICIT1',
+          guestName: 'Explicit Existing',
+          email: 'explicit-db@example.com',
+          householdName: null,
+          partyTags: [],
+        },
+        {
+          id: 'db-blank',
+          code: 'BLANK001',
+          guestName: 'Blank Existing',
+          email: 'blank@example.com',
+          householdName: null,
+          partyTags: [],
+        },
+      ]);
+      mockPrismaClient.$executeRaw.mockResolvedValue(2);
+
+      const batchRecords = [
+        {
+          guestName: 'Explicit Row Should Not Filter Name',
+          code: ' explicit1 ',
+          email: 'SHOULD-NOT-FILTER@example.com',
+        },
+        {
+          guestName: 'Explicit Duplicate Code',
+          code: 'EXPLICIT1',
+          email: 'also-ignored@example.com',
+        },
+        {
+          guestName: 'Blank   Existing',
+          code: '',
+          email: 'BLANK@example.com',
+        },
+        {
+          guestName: 'blank existing',
+          code: '   ',
+          email: 'blank@example.com',
+        },
+      ];
+
+      const expectedWhere = {
+        OR: [
+          { code: { in: ['EXPLICIT1'] } },
+          { email: { in: ['blank@example.com'], mode: 'insensitive' } },
+          { guestName: { in: ['Blank Existing'], mode: 'insensitive' } },
+        ],
+      };
+
+      await service.dryRunValidateBatch(batchRecords, 'update');
+
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledWith({
+        where: expectedWhere,
+        select: {
+          id: true,
+          code: true,
+          guestName: true,
+          email: true,
+          householdName: true,
+          partyTags: true,
+        },
+      });
+
+      mockPrismaClient.invitationCode.findMany.mockClear();
+
+      await service.importBatch(batchRecords, 'update', 'Admin');
+
+      // All rows matched existing DB records (no random codes generated), so only 1 filtered lookup runs
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledWith({
+        where: expectedWhere,
+        select: {
+          id: true,
+          code: true,
+          guestName: true,
+          email: true,
+          householdName: true,
+          partyTags: true,
+        },
+      });
+    });
+
+    it('skips querying invitationCode.findMany when all candidate keys are empty', async () => {
+      const result = await service.dryRunValidateBatch(
+        [{ guestName: '   ', code: '   ', email: '   ' }],
+        'skip'
+      );
+
+      expect(mockPrismaClient.invitationCode.findMany).not.toHaveBeenCalled();
+      expect(result.summary.invalidCount).toBe(1);
+      expect(result.rows[0].actionOutcome).toBe('invalid');
+    });
+
+    it('chunks large candidate key lists and deduplicates returned rows by id', async () => {
+      const records = Array.from({ length: 260 }, (_, idx) => ({
+        guestName: `Guest ${idx + 1}`,
+        code: `CODE${String(idx + 1).padStart(3, '0')}`,
+      }));
+
+      const sharedRecord = {
+        id: 'dup-id-1',
+        code: 'CODE001',
+        guestName: 'Guest 1',
+        email: null,
+        householdName: null,
+        partyTags: [],
+      };
+      mockPrismaClient.invitationCode.findMany
+        .mockResolvedValueOnce([sharedRecord])
+        .mockResolvedValueOnce([sharedRecord]);
+
+      const result = await service.dryRunValidateBatch(records, 'skip');
+
+      expect(mockPrismaClient.invitationCode.findMany).toHaveBeenCalledTimes(2);
+      expect(
+        mockPrismaClient.invitationCode.findMany.mock.calls[0][0].where.OR[0].code.in
+      ).toHaveLength(250);
+      expect(
+        mockPrismaClient.invitationCode.findMany.mock.calls[1][0].where.OR[0].code.in
+      ).toHaveLength(10);
+      expect(result.summary.duplicateCount).toBe(1);
+      expect(result.summary.createdCount).toBe(259);
+    });
+
+    it('checks generated random codes against DB and regenerates colliding codes before createMany', async () => {
+      const observedGeneratedCodes: string[] = [];
+      const memberCreateMany = jest.fn().mockResolvedValue({ count: 1 });
+      mockPrismaClient.householdMember = { createMany: memberCreateMany };
+      mockPrismaClient.invitationCode.createMany.mockResolvedValue({ count: 1 });
+
+      mockPrismaClient.invitationCode.findMany
+        // 1st call: candidate lookup for blank-code new guest -> no matches
+        .mockResolvedValueOnce([])
+        // 2nd call: collision check for generated random code -> simulate DB collision
+        .mockImplementationOnce(async (args: any) => {
+          const code = args.where.code.in[0];
+          observedGeneratedCodes.push(code);
+          return [{ code }];
+        })
+        // 3rd call: collision check for regenerated random code -> no collision
+        .mockImplementationOnce(async (args: any) => {
+          const code = args.where.code.in[0];
+          observedGeneratedCodes.push(code);
+          return [];
+        })
+        // 4th call: post-createMany lookup for householdMember creation
+        .mockImplementationOnce(async (args: any) => [
+          { id: 'created-inv-1', code: args.where.code.in[0] },
+        ]);
+
+      const result = await service.importBatch(
+        [{ guestName: 'Brand New Guest', code: '', email: 'newguest@example.com' }],
+        'skip',
+        'Admin'
+      );
+
+      expect(result).toEqual({
+        success: true,
+        count: 1,
+        imported: 1,
+        skipped: 0,
+        updated: 0,
+      });
+      expect(observedGeneratedCodes).toHaveLength(2);
+      expect(observedGeneratedCodes[1]).not.toBe(observedGeneratedCodes[0]);
+
+      const createdRow = mockPrismaClient.invitationCode.createMany.mock.calls[0][0].data[0];
+      expect(createdRow.code).toBe(observedGeneratedCodes[1]);
+
+      // Household member creation should remain mapped to the regenerated code
+      expect(memberCreateMany).toHaveBeenCalledTimes(1);
+      expect(memberCreateMany.mock.calls[0][0].data[0]).toMatchObject({
+        invitationCodeId: 'created-inv-1',
+        fullName: 'Brand New Guest',
+      });
     });
   });
 

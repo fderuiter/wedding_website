@@ -630,6 +630,202 @@ describe('InvitationCodeAdminService Bulk SQL Update Integration', () => {
       expect(damon!.partyGroup).toBe('Groom');
     });
 
+    it('filters batch lookup by candidate keys in PostgreSQL, excluding unrelated households while preserving match results and ambiguity warnings', async () => {
+      const unrelatedHouseholds = Array.from({ length: 40 }, (_, i) => {
+        const idx = String(i + 1).padStart(3, '0');
+        return {
+          code: `UNREL${idx}`,
+          guestName: `Unrelated Guest ${idx}`,
+          email: `unrelated${idx}@example.com`,
+          householdName: `Unrelated Family ${idx}`,
+        };
+      });
+
+      await realPrisma.invitationCode.createMany({
+        data: [
+          ...unrelatedHouseholds,
+          {
+            code: 'EXPLICIT1',
+            guestName: 'Explicit Target',
+            email: 'explicit@example.com',
+          },
+          {
+            code: 'SEEDMAIL',
+            guestName: 'Elena Gilbert',
+            email: 'elena@example.com',
+            city: 'Mystic Falls',
+          },
+          {
+            code: 'SEEDHH01',
+            guestName: 'Alex Chen',
+            householdName: 'Chen Uptown',
+          },
+          {
+            code: 'SEEDHH02',
+            guestName: 'Alex Chen',
+            householdName: 'Chen Downtown',
+          },
+          {
+            code: 'AMBIG001',
+            guestName: 'Jordan Lee',
+            householdName: 'Lee North',
+          },
+          {
+            code: 'AMBIG002',
+            guestName: 'Jordan Lee',
+            householdName: 'Lee South',
+          },
+        ],
+      });
+
+      const recordedFindManyCalls: Array<{ args: any; rowCount: number }> = [];
+      const wrapInvitationCodeDelegate = (delegate: any) =>
+        new Proxy(delegate, {
+          get(target, prop, receiver) {
+            if (prop === 'findMany') {
+              return async (args?: any) => {
+                const rows = await target.findMany(args);
+                recordedFindManyCalls.push({ args, rowCount: rows.length });
+                return rows;
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+
+      const instrumentedClient = new Proxy(cleanCompositePrisma, {
+        get(target, prop, receiver) {
+          if (prop === 'invitationCode') {
+            return wrapInvitationCodeDelegate(target.invitationCode);
+          }
+          if (prop === '$transaction') {
+            return (fn: any, options?: any) =>
+              target.$transaction((tx: any) => {
+                const wrappedTx = new Proxy(tx, {
+                  get(txTarget, txProp, txReceiver) {
+                    if (txProp === 'invitationCode') {
+                      return wrapInvitationCodeDelegate(txTarget.invitationCode);
+                    }
+                    return Reflect.get(txTarget, txProp, txReceiver);
+                  },
+                });
+                return fn(wrappedTx);
+              }, options);
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+
+      service.repo.client = instrumentedClient;
+
+      const batchRecords = [
+        {
+          guestName: 'Explicit Target Updated',
+          code: ' explicit1 ',
+          email: 'unrelated001@example.com',
+        },
+        {
+          guestName: 'Elena Gilbert',
+          code: '',
+          email: 'ELENA@EXAMPLE.COM',
+          addressLine1: '100 Main St',
+        },
+        {
+          guestName: 'alex chen',
+          code: '',
+          householdName: 'Chen Downtown',
+          dietaryNotes: 'Nut Free',
+        },
+        {
+          guestName: 'Jordan Lee',
+          code: '',
+        },
+      ];
+
+      const dryRun = await service.dryRunValidateBatch(batchRecords, 'update');
+
+      expect(dryRun.summary).toEqual({
+        total: 4,
+        validCount: 4,
+        invalidCount: 0,
+        duplicateCount: 3,
+        updatedCount: 3,
+        skippedCount: 0,
+        createdCount: 1,
+      });
+      expect(dryRun.rows[0]).toMatchObject({
+        code: 'EXPLICIT1',
+        isDuplicate: true,
+        actionOutcome: 'update',
+      });
+      expect(dryRun.rows[1]).toMatchObject({
+        code: 'SEEDMAIL',
+        isDuplicate: true,
+        actionOutcome: 'update',
+      });
+      expect(dryRun.rows[2]).toMatchObject({
+        code: 'SEEDHH02',
+        isDuplicate: true,
+        actionOutcome: 'update',
+      });
+      expect(dryRun.rows[3]).toMatchObject({
+        code: '',
+        isDuplicate: false,
+        actionOutcome: 'create',
+      });
+      expect(dryRun.rows[3].warnings[0]).toContain(
+        'Multiple existing guests named "Jordan Lee"'
+      );
+
+      // Filtered lookup fetched only the 6 candidate households out of 46 total seeded rows
+      expect(recordedFindManyCalls).toHaveLength(1);
+      expect(recordedFindManyCalls[0].args?.where?.OR).toEqual([
+        { code: { in: ['EXPLICIT1'] } },
+        { email: { in: ['elena@example.com'], mode: 'insensitive' } },
+        { guestName: { in: ['Elena Gilbert', 'alex chen', 'Jordan Lee'], mode: 'insensitive' } },
+      ]);
+      expect(recordedFindManyCalls[0].rowCount).toBe(6);
+
+      recordedFindManyCalls.length = 0;
+
+      const importResult = await service.importBatch(batchRecords, 'update', 'FilterTestAdmin');
+      expect(importResult).toEqual({
+        success: true,
+        count: 4,
+        imported: 1,
+        skipped: 0,
+        updated: 3,
+      });
+
+      // Call 0: filtered candidate fetch (6 rows instead of 46)
+      expect(recordedFindManyCalls.length).toBeGreaterThanOrEqual(2);
+      expect(recordedFindManyCalls[0].args?.where?.OR).toEqual([
+        { code: { in: ['EXPLICIT1'] } },
+        { email: { in: ['elena@example.com'], mode: 'insensitive' } },
+        { guestName: { in: ['Elena Gilbert', 'alex chen', 'Jordan Lee'], mode: 'insensitive' } },
+      ]);
+      expect(recordedFindManyCalls[0].rowCount).toBe(6);
+
+      // Call 1: generated random code collision check for the newly created Jordan Lee row
+      expect(recordedFindManyCalls[1].args?.select).toEqual({ code: true });
+      expect(recordedFindManyCalls[1].args?.where?.code?.in).toHaveLength(1);
+      expect(recordedFindManyCalls[1].rowCount).toBe(0);
+
+      const totalCount = await realPrisma.invitationCode.count();
+      expect(totalCount).toBe(47);
+
+      const updatedElena = await realPrisma.invitationCode.findUnique({
+        where: { code: 'SEEDMAIL' },
+      });
+      expect(updatedElena!.addressLine1).toBe('100 Main St');
+      expect(updatedElena!.city).toBe('Mystic Falls');
+
+      const updatedAlex = await realPrisma.invitationCode.findUnique({
+        where: { code: 'SEEDHH02' },
+      });
+      expect(updatedAlex!.dietaryNotes).toBe('Nut Free');
+    });
+
     it('atomically merges duplicate InvitationCode records, transferring gifts, sub-event accesses/RSVPs, broadcast logs, and seating while writing an audit snapshot', async () => {
       const table = await realPrisma.seatingTable.create({
         data: { name: 'Garden Table 3', capacity: 8 },

@@ -81,6 +81,72 @@ function buildSynthesizedMemberInputsFromRecord(record: {
 
 const BULK_SQL_VALUES_CHUNK_SIZE = 250;
 
+const BATCH_MATCH_CANDIDATE_SELECT = {
+  id: true,
+  code: true,
+  guestName: true,
+  email: true,
+  householdName: true,
+  partyTags: true,
+} as const;
+
+type BatchMatchCandidateRecord = {
+  id: string;
+  code: string;
+  guestName: string;
+  email: string | null;
+  householdName: string | null;
+  partyTags: string[];
+};
+
+type BatchCandidateLookupClient = Pick<Prisma.TransactionClient, 'invitationCode'>;
+
+function extractBatchLookupCandidates(
+  normalizedRows: ReadonlyArray<NormalizedInvitationCodeRecord>
+): {
+  codes: string[];
+  emails: string[];
+  guestNames: string[];
+} {
+  const seenCodes = new Set<string>();
+  const seenEmails = new Set<string>();
+  const seenGuestNames = new Set<string>();
+  const codes: string[] = [];
+  const emails: string[] = [];
+  const guestNames: string[] = [];
+
+  for (const row of normalizedRows) {
+    const code = row.code ? row.code.trim().toUpperCase() : '';
+    if (code) {
+      if (!seenCodes.has(code)) {
+        seenCodes.add(code);
+        codes.push(code);
+      }
+      continue;
+    }
+
+    if (row.email) {
+      const trimmedEmail = row.email.trim();
+      const emailKey = trimmedEmail.toLowerCase();
+      if (emailKey && !seenEmails.has(emailKey)) {
+        seenEmails.add(emailKey);
+        emails.push(emailKey);
+      }
+    }
+
+    if (row.guestName) {
+      const collapsedName = row.guestName.trim().replace(/\s+/g, ' ');
+      const nameKey = collapsedName.toLowerCase();
+      if (nameKey && !seenGuestNames.has(nameKey)) {
+        seenGuestNames.add(nameKey);
+        guestNames.push(collapsedName);
+      }
+    }
+  }
+
+  return { codes, emails, guestNames };
+}
+
 function chunkArray<T>(items: ReadonlyArray<T>, chunkSize: number = BULK_SQL_VALUES_CHUNK_SIZE): T[][] {
   if (items.length === 0) return [];
   const size = Math.max(1, chunkSize);
@@ -2218,6 +2284,64 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
     return updateData;
   }
 
+  private async fetchBatchMatchCandidates(
+    client: BatchCandidateLookupClient,
+    normalizedRows: ReadonlyArray<NormalizedInvitationCodeRecord>
+  ): Promise<BatchMatchCandidateRecord[]> {
+    const { codes, emails, guestNames } = extractBatchLookupCandidates(normalizedRows);
+    if (codes.length === 0 && emails.length === 0 && guestNames.length === 0) {
+      return [];
+    }
+
+    const codeChunks = chunkArray(codes, BULK_SQL_VALUES_CHUNK_SIZE);
+    const emailChunks = chunkArray(emails, BULK_SQL_VALUES_CHUNK_SIZE);
+    const guestNameChunks = chunkArray(guestNames, BULK_SQL_VALUES_CHUNK_SIZE);
+    const totalChunks = Math.max(codeChunks.length, emailChunks.length, guestNameChunks.length);
+
+    const dedupedById = new Map<string, BatchMatchCandidateRecord>();
+    const unkeyedRecords: BatchMatchCandidateRecord[] = [];
+
+    for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+      const orClauses: Prisma.InvitationCodeWhereInput[] = [];
+      const codeChunk = codeChunks[chunkIndex];
+      const emailChunk = emailChunks[chunkIndex];
+      const guestNameChunk = guestNameChunks[chunkIndex];
+
+      if (codeChunk && codeChunk.length > 0) {
+        orClauses.push({ code: { in: codeChunk } });
+      }
+      if (emailChunk && emailChunk.length > 0) {
+        orClauses.push({ email: { in: emailChunk, mode: 'insensitive' } });
+      }
+      if (guestNameChunk && guestNameChunk.length > 0) {
+        orClauses.push({ guestName: { in: guestNameChunk, mode: 'insensitive' } });
+      }
+
+      if (orClauses.length === 0) {
+        continue;
+      }
+
+      const chunkRecords = await client.invitationCode.findMany({
+        where: { OR: orClauses },
+        select: BATCH_MATCH_CANDIDATE_SELECT,
+      });
+
+      for (const rec of chunkRecords) {
+        if (rec.id) {
+          if (!dedupedById.has(rec.id)) {
+            dedupedById.set(rec.id, rec);
+          }
+        } else {
+          unkeyedRecords.push(rec);
+        }
+      }
+    }
+
+    return unkeyedRecords.length > 0
+      ? [...dedupedById.values(), ...unkeyedRecords]
+      : Array.from(dedupedById.values());
+  }
+
   async importBatch(
     records: BatchInvitationCodeRecord[],
     collisionStrategy: InvitationCollisionStrategy = 'skip',
@@ -2238,17 +2362,8 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         }
       }
 
-      const existingDbRecords = await tx.invitationCode.findMany({
-        select: {
-          id: true,
-          code: true,
-          guestName: true,
-          email: true,
-          householdName: true,
-          partyTags: true,
-        },
-      });
       const normalizedRows = records.map((r) => normalizeBatchInvitationRecord(r));
+      const existingDbRecords = await this.fetchBatchMatchCandidates(tx, normalizedRows);
       const { dbCodeMap, matches } = resolveBatchGuestMatches(normalizedRows, existingDbRecords);
 
       let imported = 0;
@@ -2257,6 +2372,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
       const seenBatchCodes = new Set<string>();
       const allKnownCodes = new Set<string>(dbCodeMap.keys());
       const toCreate: Prisma.InvitationCodeCreateManyInput[] = [];
+      const generatedCreateItems: Prisma.InvitationCodeCreateManyInput[] = [];
       const toUpdate: Array<{ id: string; data: Record<string, unknown> }> = [];
       const createdMembersByCode = new Map<string, NormalizedHouseholdMemberInput[]>();
       const updatedMembersById = new Map<string, NormalizedHouseholdMemberInput[]>();
@@ -2266,6 +2382,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         const normalized = normalizedRows[i];
         const guestName = normalized.guestName;
         let code = normalized.code;
+        let wasRandomlyGenerated = false;
 
         if (!code && matches[i]?.matchedRecord) {
           code = matches[i].matchedRecord!.code;
@@ -2286,6 +2403,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             throw new Error('Failed to generate a unique invitation code for ' + guestName);
           }
           code = newCode;
+          wasRandomlyGenerated = true;
           allKnownCodes.add(code);
         }
 
@@ -2391,8 +2509,81 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
             used: false,
           };
           toCreate.push(createItem);
+          if (wasRandomlyGenerated) {
+            generatedCreateItems.push(createItem);
+          }
           createdMembersByCode.set(code, desiredForCreate);
           imported++;
+        }
+      }
+
+      if (generatedCreateItems.length > 0) {
+        let pendingItems = generatedCreateItems;
+        let collisionRounds = 0;
+        const maxCollisionRounds = 20;
+
+        while (pendingItems.length > 0) {
+          const codesToCheck = pendingItems.map((item) => item.code);
+          const codesToCheckSet = new Set(codesToCheck);
+          const collidingCodes = new Set<string>();
+
+          for (const codeChunk of chunkArray(codesToCheck, BULK_SQL_VALUES_CHUNK_SIZE)) {
+            const existingCollisions = await tx.invitationCode.findMany({
+              where: { code: { in: codeChunk } },
+              select: { code: true },
+            });
+            for (const existing of existingCollisions) {
+              const upperCode = existing.code ? existing.code.trim().toUpperCase() : '';
+              if (!upperCode) continue;
+              allKnownCodes.add(upperCode);
+              if (codesToCheckSet.has(upperCode)) {
+                collidingCodes.add(upperCode);
+              }
+            }
+          }
+
+          if (collidingCodes.size === 0) {
+            break;
+          }
+
+          collisionRounds++;
+          if (collisionRounds >= maxCollisionRounds) {
+            const firstColliding = pendingItems.find((item) => collidingCodes.has(item.code));
+            throw new Error(
+              'Failed to generate a unique invitation code for ' +
+                (firstColliding?.guestName || 'guest')
+            );
+          }
+
+          const nextPending: Prisma.InvitationCodeCreateManyInput[] = [];
+          for (const item of pendingItems) {
+            if (!collidingCodes.has(item.code)) {
+              continue;
+            }
+            const oldCode = item.code;
+            let replacementCode = '';
+            let attempts = 0;
+            while (attempts < 20) {
+              const candidate = generateRandomCode();
+              if (!allKnownCodes.has(candidate)) {
+                replacementCode = candidate;
+                break;
+              }
+              attempts++;
+            }
+            if (!replacementCode) {
+              throw new Error('Failed to generate a unique invitation code for ' + item.guestName);
+            }
+            allKnownCodes.add(replacementCode);
+            item.code = replacementCode;
+            const members = createdMembersByCode.get(oldCode);
+            if (members) {
+              createdMembersByCode.delete(oldCode);
+              createdMembersByCode.set(replacementCode, members);
+            }
+            nextPending.push(item);
+          }
+          pendingItems = nextPending;
         }
       }
 
@@ -2705,18 +2896,8 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
       throw new Error('Validation Error: Records array cannot be empty.');
     }
 
-    const existingDbRecords = await this.repo.client.invitationCode.findMany({
-      select: {
-        id: true,
-        code: true,
-        guestName: true,
-        email: true,
-        householdName: true,
-        partyTags: true,
-      },
-    });
-
     const normalizedRows = records.map((r) => normalizeBatchInvitationRecord(r));
+    const existingDbRecords = await this.fetchBatchMatchCandidates(this.repo.client, normalizedRows);
     const { dbCodeMap, matches } = resolveBatchGuestMatches(normalizedRows, existingDbRecords);
 
     const batchCodeFreq = new Map<string, number>();
