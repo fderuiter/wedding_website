@@ -169,4 +169,107 @@ describe('useReducedMotion', () => {
       container.remove();
     }
   });
+
+  it('registers one shared matchMedia listener across multiple hook instances and removes it when the last unmounts', () => {
+    let changeHandler: ((_e: MediaQueryListEvent) => void) | null = null;
+    const addEventListener = jest.fn((event: string, handler: (_e: MediaQueryListEvent) => void) => {
+      if (event === 'change') {
+        changeHandler = handler;
+      }
+    });
+    const removeEventListener = jest.fn();
+
+    window.matchMedia = jest.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener,
+      removeEventListener,
+      dispatchEvent: jest.fn(),
+    }));
+
+    const first = renderHook(() => useReducedMotion());
+    const second = renderHook(() => useReducedMotion());
+    const third = renderHook(() => useReducedMotion());
+
+    expect(first.result.current).toBe(false);
+    expect(second.result.current).toBe(false);
+    expect(third.result.current).toBe(false);
+    expect(addEventListener).toHaveBeenCalledTimes(1);
+    expect(addEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+
+    act(() => {
+      changeHandler?.({ matches: true } as MediaQueryListEvent);
+    });
+
+    expect(first.result.current).toBe(true);
+    expect(second.result.current).toBe(true);
+    expect(third.result.current).toBe(true);
+
+    first.unmount();
+    second.unmount();
+    expect(removeEventListener).not.toHaveBeenCalled();
+
+    third.unmount();
+    expect(removeEventListener).toHaveBeenCalledTimes(1);
+    expect(removeEventListener).toHaveBeenCalledWith('change', changeHandler);
+  });
+
+  it('supports legacy addListener/removeListener fallback when addEventListener is absent', () => {
+    let legacyHandler: ((_e: MediaQueryListEvent) => void) | null = null;
+    const addListener = jest.fn((handler: (_e: MediaQueryListEvent) => void) => {
+      legacyHandler = handler;
+    });
+    const removeListener = jest.fn();
+
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: false,
+      addListener,
+      removeListener,
+    } as unknown as MediaQueryList);
+
+    const { result, unmount } = renderHook(() => useReducedMotion());
+    expect(result.current).toBe(false);
+    expect(addListener).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      legacyHandler?.({ matches: true } as MediaQueryListEvent);
+    });
+    expect(result.current).toBe(true);
+
+    unmount();
+    expect(removeListener).toHaveBeenCalledTimes(1);
+    expect(removeListener).toHaveBeenCalledWith(legacyHandler);
+  });
+
+  it('rebinds cleanly when window.matchMedia is replaced while subscribers are mounted', () => {
+    const firstRemove = jest.fn();
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: false,
+      addEventListener: jest.fn(),
+      removeEventListener: firstRemove,
+    } as unknown as MediaQueryList);
+
+    const first = renderHook(() => useReducedMotion());
+    expect(first.result.current).toBe(false);
+
+    const secondAdd = jest.fn();
+    const secondRemove = jest.fn();
+    window.matchMedia = jest.fn().mockReturnValue({
+      matches: true,
+      addEventListener: secondAdd,
+      removeEventListener: secondRemove,
+    } as unknown as MediaQueryList);
+
+    const second = renderHook(() => useReducedMotion());
+    expect(second.result.current).toBe(true);
+    expect(firstRemove).toHaveBeenCalledTimes(1);
+    expect(secondAdd).toHaveBeenCalledTimes(1);
+
+    first.unmount();
+    expect(secondRemove).not.toHaveBeenCalled();
+
+    second.unmount();
+    expect(secondRemove).toHaveBeenCalledTimes(1);
+  });
 });

@@ -152,6 +152,38 @@ test('Interactive3DCard activates onClick on Enter/Space without capturing arrow
   expect(handleClick).toHaveBeenCalledTimes(2);
 });
 
+test('Interactive3DCard omits willChange when idle and scopes it to active pointer drag and focus tilt', () => {
+  const { container } = render(
+    <Interactive3DCard onClick={jest.fn()}>
+      Active Tilt Card
+    </Interactive3DCard>
+  );
+
+  const card = container.firstChild as HTMLElement;
+  expect(card.style.transformStyle).toBe('preserve-3d');
+  expect(card.style.willChange).toBe('');
+
+  act(() => {
+    fireEvent.pointerDown(card, { clientX: 50, clientY: 50 });
+  });
+  expect(card.style.willChange).toBe('transform');
+
+  act(() => {
+    fireEvent.pointerUp(card);
+  });
+  expect(card.style.willChange).toBe('');
+
+  act(() => {
+    fireEvent.focus(card);
+  });
+  expect(card.style.willChange).toBe('transform');
+
+  act(() => {
+    fireEvent.blur(card);
+  });
+  expect(card.style.willChange).toBe('');
+});
+
 test('Interactive3DCard disables 3D transform styles when prefers-reduced-motion is active', () => {
   const originalMatchMedia = window.matchMedia;
   Object.defineProperty(window, 'matchMedia', {
@@ -171,11 +203,18 @@ test('Interactive3DCard disables 3D transform styles when prefers-reduced-motion
 
   try {
     const { container } = render(
-      <Interactive3DCard>
+      <Interactive3DCard onClick={jest.fn()}>
         Reduced Motion Card
       </Interactive3DCard>
     );
     const card = container.firstChild as HTMLElement;
+    expect(card.style.transformStyle).toBe('');
+    expect(card.style.willChange).toBe('');
+
+    act(() => {
+      fireEvent.pointerDown(card, { clientX: 50, clientY: 50 });
+      fireEvent.focus(card);
+    });
     expect(card.style.transformStyle).toBe('');
     expect(card.style.willChange).toBe('');
   } finally {

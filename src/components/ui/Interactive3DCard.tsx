@@ -1,8 +1,7 @@
 'use client';
 
-import React, { useRef, useEffect, useCallback, type ElementType, type ComponentPropsWithRef } from 'react';
+import React, { useRef, useEffect, useCallback, useMemo, useState, type ElementType, type ComponentPropsWithRef } from 'react';
 import { m, useMotionValue, useSpring, useTransform } from 'framer-motion';
-import { MotionProvider } from './MotionProvider';
 import { useUnified3DInput } from '../../hooks/useUnified3DInput';
 import { useTheme } from '../ThemeProvider';
 import { getPresetTokens } from '@/lib/theme/presets';
@@ -78,10 +77,14 @@ export function Interactive3DCard<T extends ElementType = 'div'>({
     themePreset,
   } = useTheme();
 
-  const presetTokens = getPresetTokens(themePreset);
-  const stiffness = parseFloat(presetTokens['--motion-spring-stiffness']) || cardSpringStiffness;
-  const damping = parseFloat(presetTokens['--motion-spring-damping']) || cardSpringDamping;
-  const tiltMaxDeg = parseFloat(presetTokens['--motion-tilt-max-deg']) || cardMaxRotation;
+  const { stiffness, damping, tiltMaxDeg } = useMemo(() => {
+    const presetTokens = getPresetTokens(themePreset);
+    return {
+      stiffness: parseFloat(presetTokens['--motion-spring-stiffness']) || cardSpringStiffness,
+      damping: parseFloat(presetTokens['--motion-spring-damping']) || cardSpringDamping,
+      tiltMaxDeg: parseFloat(presetTokens['--motion-tilt-max-deg']) || cardMaxRotation,
+    };
+  }, [themePreset, cardSpringStiffness, cardSpringDamping, cardMaxRotation]);
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -117,13 +120,20 @@ export function Interactive3DCard<T extends ElementType = 'div'>({
     ...restProps
   } = props as any;
 
+  const [isDragging, setIsDragging] = useState(false);
+  const [isFocusedTilt, setIsFocusedTilt] = useState(false);
+
   const { mixedHandlers, AccessibleElements, reduceMotion } = useUnified3DInput({
     domRef: internalRef as any,
+    onDragStart: () => {
+      setIsDragging(true);
+    },
     onDragMove: (norm) => {
       x.set(norm.x);
       y.set(norm.y);
     },
     onDragEnd: () => {
+      setIsDragging(false);
       x.set(0);
       y.set(0);
     },
@@ -131,6 +141,7 @@ export function Interactive3DCard<T extends ElementType = 'div'>({
 
   const handleFocus = (e: React.FocusEvent<HTMLElement>) => {
     if (!reduceMotion && e.target === e.currentTarget) {
+      setIsFocusedTilt(true);
       x.set(0.15);
       y.set(-0.15);
     }
@@ -141,6 +152,7 @@ export function Interactive3DCard<T extends ElementType = 'div'>({
   };
 
   const handleBlur = (e: React.FocusEvent<HTMLElement>) => {
+    setIsFocusedTilt(false);
     x.set(0);
     y.set(0);
 
@@ -188,40 +200,40 @@ export function Interactive3DCard<T extends ElementType = 'div'>({
     }
     : undefined;
 
+  const isTiltActive = !reduceMotion && (isDragging || isFocusedTilt);
+
   return (
-    <MotionProvider>
-      <MotionComponentWrapper
-        asComponent={Component}
-        ref={setRef}
-        {...restProps}
-        role={cardRole}
-        tabIndex={cardTabIndex}
-        aria-describedby={combinedDescribedBy}
-        className={cn(
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-all',
-          className
-        )}
-        {...restMixedHandlers}
-        onClick={handleCardClick}
-        onKeyDown={handleCardKeyDown}
-        onFocus={handleFocus}
-        onBlur={handleBlur}
-        style={{
-          ...(reduceMotion
-            ? {}
-            : {
-              transformPerspective: cardPerspective,
-              rotateX,
-              rotateY,
-              transformStyle: 'preserve-3d',
-              willChange: 'transform',
-            }),
-          ...(propStyle || {}),
-        }}
-      >
-        {AccessibleElements}
-        {children}
-      </MotionComponentWrapper>
-    </MotionProvider>
+    <MotionComponentWrapper
+      asComponent={Component}
+      ref={setRef}
+      {...restProps}
+      role={cardRole}
+      tabIndex={cardTabIndex}
+      aria-describedby={combinedDescribedBy}
+      className={cn(
+        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-all',
+        className
+      )}
+      {...restMixedHandlers}
+      onClick={handleCardClick}
+      onKeyDown={handleCardKeyDown}
+      onFocus={handleFocus}
+      onBlur={handleBlur}
+      style={{
+        ...(reduceMotion
+          ? {}
+          : {
+            transformPerspective: cardPerspective,
+            rotateX,
+            rotateY,
+            transformStyle: 'preserve-3d',
+            ...(isTiltActive ? { willChange: 'transform' } : {}),
+          }),
+        ...(propStyle || {}),
+      }}
+    >
+      {AccessibleElements}
+      {children}
+    </MotionComponentWrapper>
   );
 }

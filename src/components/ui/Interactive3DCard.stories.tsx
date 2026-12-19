@@ -1,11 +1,19 @@
 import type { Meta, StoryObj } from '@storybook/react';
 import { Interactive3DCard } from './Interactive3DCard';
+import { MotionProvider } from './MotionProvider';
 import { Button } from './Button';
 
 const meta: Meta<typeof Interactive3DCard> = {
   title: 'UI Primitives/Interactive3DCard',
   component: Interactive3DCard,
   tags: ['autodocs'],
+  decorators: [
+    (Story) => (
+      <MotionProvider>
+        <Story />
+      </MotionProvider>
+    ),
+  ],
   argTypes: {
     className: { control: 'text' },
   },

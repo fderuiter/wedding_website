@@ -1331,14 +1331,20 @@ export function useRegistry(options?: UseRegistryOptions) {
     router.push(buildRegistryEditItemHref(id, useFallback));
   }, [demo?.isDemoMode, router]);
 
+  const selectedItemIdRef = useRef<string | undefined>(selectedItem?.id);
+
+  useEffect(() => {
+    selectedItemIdRef.current = selectedItem?.id;
+  }, [selectedItem?.id]);
+
   const handleDelete = useCallback(async (id: string) => {
     if (await confirm('Are you sure you want to delete this item?')) {
-      if (selectedItem?.id === id) {
+      if (selectedItemIdRef.current === id) {
         handleCloseModal();
       }
       await deleteItem(id);
     }
-  }, [deleteItem, confirm, selectedItem?.id, handleCloseModal]);
+  }, [deleteItem, confirm, handleCloseModal]);
 
   const handleContribute = useCallback(async (
     itemId: string,
