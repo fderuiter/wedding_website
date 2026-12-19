@@ -72,7 +72,7 @@ When online card checkout is enabled (`STRIPE_SECRET_KEY` + `NEXT_PUBLIC_STRIPE_
 2. Set the **Endpoint URL** to `https://<your-domain>/api/registry/webhook/stripe` and ensure `<your-domain>` is listed in `ALLOWED_HOSTS`.
 3. Subscribe to the **`payment_intent.succeeded`** event.
 4. Copy the endpoint's **Signing secret** (`whsec_...`) and set `STRIPE_WEBHOOK_SECRET` in your hosting provider's runtime environment.
-5. `src/middleware.ts` validates `ALLOWED_HOSTS` and exempts `/api/registry/webhook/stripe` from guest/admin session cookies so Stripe deliveries reach `src/features/registry/api/webhook.ts`, which verifies the `stripe-signature` header against `STRIPE_WEBHOOK_SECRET` before recording paid contributions.
+5. `src/proxy.ts` validates `ALLOWED_HOSTS` and exempts `/api/registry/webhook/stripe` from guest/admin session cookies so Stripe deliveries reach `src/features/registry/api/webhook.ts`, which verifies the `stripe-signature` header against `STRIPE_WEBHOOK_SECRET` before recording paid contributions.
 
 ### 2. Scheduled Broadcast Cron (`/api/cron/broadcasts`)
 Scheduled guest broadcasts (`ScheduledBroadcast` entries) are processed by calling `/api/cron/broadcasts`:

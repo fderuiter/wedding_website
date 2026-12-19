@@ -1137,7 +1137,7 @@ export function verifyDeploymentRunbooks(
     'src/lib/postgres-url.js',
     'src/lib/modules.ts',
     'src/utils/withApiMiddleware.ts',
-    'src/middleware.ts',
+    'src/proxy.ts',
     'src/app/api/uploads/[...path]/route.ts',
     'src/app/api/admin/maintenance/export/route.ts',
     'scripts/preflight-env.ts',
@@ -3248,23 +3248,23 @@ export function verifyDeploymentRunbooks(
     }
   }
 
-  // Verify middleware probe syntax validation & webhook/uploads exclusions preserve ALLOWED_HOSTS check
-  const middlewareRaw = fs.readFileSync(path.join(repoRoot, 'src/middleware.ts'), 'utf8');
+  // Verify proxy probe syntax validation & webhook/uploads exclusions preserve ALLOWED_HOSTS check
+  const middlewareRaw = fs.readFileSync(path.join(repoRoot, 'src/proxy.ts'), 'utf8');
   const hostCheckIdx = middlewareRaw.indexOf('!isHostAllowed(');
   const syntaxCheckIdx = middlewareRaw.indexOf('!isHostSyntaxValid(');
   const excludedGuardIdx = middlewareRaw.indexOf('const isExcluded');
   if (hostCheckIdx === -1 || excludedGuardIdx === -1 || hostCheckIdx > excludedGuardIdx) {
-    errors.push('src/middleware.ts: `isHostAllowed` perimeter check must execute before `isExcluded` evaluation');
+    errors.push('src/proxy.ts: `isHostAllowed` perimeter check must execute before `isExcluded` evaluation');
   }
   if (syntaxCheckIdx === -1 || syntaxCheckIdx > excludedGuardIdx) {
-    errors.push('src/middleware.ts: `isHostSyntaxValid` probe perimeter check must execute before `isExcluded` evaluation');
+    errors.push('src/proxy.ts: `isHostSyntaxValid` probe perimeter check must execute before `isExcluded` evaluation');
   }
   if (
     !middlewareRaw.includes('isReadOnlyProbeRequest ? !isHostSyntaxValid(host) : !isHostAllowed(host)') ||
     !middlewareRaw.includes("method === 'GET' || method === 'HEAD'")
   ) {
     errors.push(
-      'src/middleware.ts: Must validate `GET` and `HEAD` probes on `/api/live`, `/api/health`, and `/api/ready` with `isHostSyntaxValid` while enforcing `isHostAllowed` on all other requests'
+      'src/proxy.ts: Must validate `GET` and `HEAD` probes on `/api/live`, `/api/health`, and `/api/ready` with `isHostSyntaxValid` while enforcing `isHostAllowed` on all other requests'
     );
   }
   if (
@@ -3277,13 +3277,13 @@ export function verifyDeploymentRunbooks(
     );
   }
   if (!middlewareRaw.includes("normalizedPath === '/api/registry/webhook/stripe'")) {
-    errors.push('src/middleware.ts: Must exclude `/api/registry/webhook/stripe` from session cookie checks');
+    errors.push('src/proxy.ts: Must exclude `/api/registry/webhook/stripe` from session cookie checks');
   }
   if (!middlewareRaw.includes("normalizedPath === '/api/live'")) {
-    errors.push('src/middleware.ts: Must exclude `/api/live` from session cookie checks');
+    errors.push('src/proxy.ts: Must exclude `/api/live` from session cookie checks');
   }
   if (!middlewareRaw.includes("'/uploads/:path*'")) {
-    errors.push("src/middleware.ts: `config.matcher` must include `'/uploads/:path*'` so `ALLOWED_HOSTS` runs on `/uploads/*`");
+    errors.push("src/proxy.ts: `config.matcher` must include `'/uploads/:path*'` so `ALLOWED_HOSTS` runs on `/uploads/*`");
   }
 
   // 4. GitHub Workflows, Secrets, Approval Gate, CI Jobs, & Static Export Contract

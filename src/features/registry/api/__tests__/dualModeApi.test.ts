@@ -6,7 +6,7 @@ import { GET as getCapabilities } from '../capabilities';
 import { POST as createPaymentIntent } from '../payment-intent';
 import { POST as contributeToRegistry } from '../contribute';
 import { POST as stripeWebhookPOST } from '../webhook';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { registryService } from '../../service';
 import { createRegistryRepository } from '../../repository';
 import { getAppConfig } from '@/lib/config';
@@ -408,7 +408,7 @@ describe('Dual-Mode Registry Capabilities, PaymentIntent & Contribute APIs', () 
       });
 
       // Perimeter middleware must allow unauthenticated POST webhook without guest cookies
-      const middlewareRes = await middleware(webhookReq);
+      const middlewareRes = await proxy(webhookReq);
       expect(middlewareRes.status).toBe(200);
 
       // Route handler verifies Stripe signature and records verified contribution

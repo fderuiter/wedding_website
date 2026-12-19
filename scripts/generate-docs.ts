@@ -1051,7 +1051,7 @@ export function getMiddlewarePublicApiExclusions(rootDir: string): MiddlewareApi
     exactByMethod: new Map<string, Set<string>>(),
     prefixes: [],
   };
-  const middlewarePath = path.join(rootDir, 'src/middleware.ts');
+  const middlewarePath = path.join(rootDir, 'src/proxy.ts');
   if (!fs.existsSync(middlewarePath)) {
     return exclusions;
   }
@@ -1754,16 +1754,16 @@ export function generateApiRoutesSection(rootDir: string = ROOT_DIR): string {
   for (const webhook of stripeWebhookEntries) {
     if (webhook.edgeCookieBypassMethods.length === 0) {
       gateNotes.push(
-        `\`${webhook.routePath}\` remains behind the Edge cookie gate in \`src/middleware.ts\` and enforces \`stripe-signature\` (\`STRIPE_WEBHOOK_SECRET\`) in the handler`,
+        `\`${webhook.routePath}\` remains behind the proxy cookie gate in \`src/proxy.ts\` and enforces \`stripe-signature\` (\`STRIPE_WEBHOOK_SECRET\`) in the handler`,
       );
     } else if (webhook.edgeCookieBypassMethods.length < HTTP_METHODS.length) {
       const bypassed = webhook.edgeCookieBypassMethods.map((m) => `\`${m}\``).join(', ');
       gateNotes.push(
-        `\`${webhook.routePath}\` bypasses the Edge cookie gate on ${bypassed} in \`src/middleware.ts\` (retaining Edge cookie enforcement on other methods) and verifies \`stripe-signature\` (\`STRIPE_WEBHOOK_SECRET\`) in the handler`,
+        `\`${webhook.routePath}\` bypasses the proxy cookie gate on ${bypassed} in \`src/proxy.ts\` (retaining proxy cookie enforcement on other methods) and verifies \`stripe-signature\` (\`STRIPE_WEBHOOK_SECRET\`) in the handler`,
       );
     } else {
       gateNotes.push(
-        `\`${webhook.routePath}\` bypasses the Edge cookie gate in \`src/middleware.ts\` and verifies \`stripe-signature\` (\`STRIPE_WEBHOOK_SECRET\`) in the handler`,
+        `\`${webhook.routePath}\` bypasses the proxy cookie gate in \`src/proxy.ts\` and verifies \`stripe-signature\` (\`STRIPE_WEBHOOK_SECRET\`) in the handler`,
       );
     }
   }
@@ -2220,7 +2220,7 @@ export function extractFeatureRuntimeEnforcement(
     }
   }
 
-  const middlewarePath = path.join(rootDir, 'src/middleware.ts');
+  const middlewarePath = path.join(rootDir, 'src/proxy.ts');
   const middlewareHasExists = fs.existsSync(middlewarePath);
   const middlewareFeatures = new Set<string>();
   if (middlewareHasExists) {
@@ -2345,7 +2345,7 @@ export function extractFeatureRuntimeEnforcement(
         if (guestPages.length > 0 || (middlewareHasExists && !middlewareFeatures.has(featureId))) {
           const targets = [
             ...guestPages.map((p) => `\`${p}\``),
-            ...(middlewareHasExists && !middlewareFeatures.has(featureId) ? ['`src/middleware.ts`'] : []),
+            ...(middlewareHasExists && !middlewareFeatures.has(featureId) ? ['`src/proxy.ts`'] : []),
           ];
           uiCoverage = `Unchecked (${targets.join(', ')} skip \`isFeatureEnabled\`)`;
         } else {

@@ -36,7 +36,7 @@ jest.mock('@/lib/prisma', () => ({
 }));
 
 import { GET, HEAD } from '../[...path]/route';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { CSP_NONCE_HEADER } from '@/lib/csp';
 import { LocalStorageProvider, resetStorageProvider } from '@/utils/storage';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
@@ -545,7 +545,7 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
     s3SendSpy.mockRestore();
 
     // Middleware emits nonced CSP + x-nonce on page routes, while skipping /uploads/* and /api/uploads/*
-    const pageMwRes = await middleware(
+    const pageMwRes = await proxy(
       new NextRequest('http://localhost:3000/guest/login', {
         headers: { host: 'localhost:3000' },
       })
@@ -559,7 +559,7 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
       `http://localhost:3000/api/uploads/${testSubdirName}/legacy-vector.svg`,
       'http://localhost:3000/uploads/photos/approved.jpg',
     ]) {
-      const uploadMwRes = await middleware(
+      const uploadMwRes = await proxy(
         new NextRequest(uploadUrl, {
           headers: { host: 'localhost:3000', cookie: guestCookieHeader },
         })

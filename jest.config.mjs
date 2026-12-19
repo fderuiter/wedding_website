@@ -192,7 +192,7 @@ export default (async () => {
             lines: 85,
             statements: 85,
           },
-          './src/middleware.ts': {
+          './src/proxy.ts': {
             branches: 88,
             functions: 95,
             lines: 92,

@@ -181,7 +181,7 @@ describe('docs/3D_TECHNICAL_GUIDE.md specification & portal verification', () =>
         'scripts/generate-portal.ts',
         'scripts/verify-spec-contracts.ts',
         'src/env.ts',
-        'src/middleware.ts',
+        'src/proxy.ts',
         'src/lib/theme/presets.ts',
         'src/components/ThemeProvider.tsx',
         'src/components/demo/ActiveDemoProvider.tsx',

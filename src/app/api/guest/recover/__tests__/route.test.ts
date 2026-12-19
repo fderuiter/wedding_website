@@ -31,7 +31,7 @@ import { GET as recoverGet, POST as recoverPost } from '../route';
 import { POST as guestLoginPost } from '@/app/api/guest/login/route';
 import { POST as validateCodePost } from '@/app/api/registry/validate-code/route';
 import { POST as rsvpPost } from '@/app/api/rsvp/route';
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { env } from '@/env';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
@@ -164,7 +164,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           method: 'GET',
           headers,
         });
-        const mwGetRes = await middleware(getReq);
+        const mwGetRes = await proxy(getReq);
         expect(mwGetRes.status).not.toBe(401);
         expect(mwGetRes.status).not.toBe(307);
 
@@ -177,7 +177,7 @@ describe('/api/guest/recover — Self-Service One-Click Sign-In Link Recovery', 
           headers,
           body: JSON.stringify({ identifier: 'Unmatched Person' }),
         });
-        const mwPostRes = await middleware(postReq);
+        const mwPostRes = await proxy(postReq);
         expect(mwPostRes.status).not.toBe(401);
         expect(mwPostRes.status).not.toBe(307);
 

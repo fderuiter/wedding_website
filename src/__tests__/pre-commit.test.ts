@@ -2243,8 +2243,8 @@ for (const file of process.argv.slice(2)) {
         'const nextConfig = {};\nexport default nextConfig;\n'
       );
       fs.writeFileSync(
-        path.join(dir, 'src', 'middleware.ts'),
-        'export function middleware(): undefined {\n  return undefined;\n}\n'
+        path.join(dir, 'src', 'proxy.ts'),
+        'export function proxy(): undefined {\n  return undefined;\n}\n'
       );
       fs.writeFileSync(
         path.join(dir, 'src', 'app', 'layout.tsx'),

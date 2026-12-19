@@ -39,7 +39,7 @@ jest.mock('@/lib/prisma', () => ({
   },
 }));
 
-import { middleware } from '@/middleware';
+import { proxy } from '@/proxy';
 import { GET as getGuestSession } from '@/app/api/guest/session/route';
 import {
   GUEST_PHOTO_COOKIE,
@@ -91,7 +91,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
       );
 
       // 1. Edge middleware validates signature/expiry and rewrites to Node without minting cookies at Edge
-      const edgeRes = await middleware(req);
+      const edgeRes = await proxy(req);
       expect(edgeRes.status).toBe(200);
       expect(edgeRes.headers.get('set-cookie')).toBeNull();
       expect(edgeRes.headers.get('x-middleware-rewrite')).toBe(
@@ -193,7 +193,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
           { headers: { host: 'localhost:3000' } }
         );
 
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(303);
         expect(res.headers.get('location')).toBe(
           'http://localhost:3000/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest'
@@ -211,7 +211,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
         },
       });
 
-      const res = await middleware(req);
+      const res = await proxy(req);
       expect(res.status).toBe(303);
       expect(res.headers.get('location')).toBe('http://localhost:3000/photos?tab=guest');
     });
@@ -256,7 +256,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
       ];
 
       for (const req of allowedRequests) {
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(200);
         expect(res.headers.get('location')).toBeNull();
       }
@@ -270,7 +270,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
         const req = new NextRequest(`http://localhost:3000${blockedPath}`, {
           headers: { host: 'localhost:3000', cookie: cookieHeader },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(303);
         expect(res.headers.get('location')).toContain('http://localhost:3000/guest/login');
       }
@@ -279,7 +279,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
       const invitePortalReq = new NextRequest('http://localhost:3000/guest?code=DARCY26', {
         headers: { host: 'localhost:3000', cookie: cookieHeader },
       });
-      const portalRes = await middleware(invitePortalReq);
+      const portalRes = await proxy(invitePortalReq);
       expect(portalRes.status).toBe(200);
     });
 
@@ -302,7 +302,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
           method,
           headers: { host: 'localhost:3000', cookie: cookieHeader },
         });
-        const res = await middleware(req);
+        const res = await proxy(req);
         expect(res.status).toBe(401);
       }
 
@@ -372,7 +372,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
           },
         }
       );
-      const clearLoginRes = await middleware(clearLoginReq);
+      const clearLoginRes = await proxy(clearLoginReq);
       expect(clearLoginRes.headers.get('set-cookie') ?? '').toContain(`${GUEST_PHOTO_COOKIE}=;`);
 
       // GET /api/guest/session also clears stale guest_photo_session cookie when rotated

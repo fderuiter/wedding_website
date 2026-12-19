@@ -153,7 +153,7 @@ Both platforms support HTTP health check probes for zero-downtime deployment rol
 ### Stripe `payment_intent.succeeded` Webhook
 1. Configure `STRIPE_SECRET_KEY`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, and `STRIPE_WEBHOOK_SECRET` (`whsec_...`) in Railway **Variables** or Render **Environment**.
 2. In **Stripe Dashboard > Developers > Webhooks**, register `https://wedding.mydomain.com/api/registry/webhook/stripe` (ensuring the host is included in `ALLOWED_HOSTS`) and subscribe to **`payment_intent.succeeded`**.
-3. `src/middleware.ts` exempts `/api/registry/webhook/stripe` from session cookies while checking `ALLOWED_HOSTS`, and the webhook route verifies `stripe-signature` against `STRIPE_WEBHOOK_SECRET`.
+3. `src/proxy.ts` exempts `/api/registry/webhook/stripe` from session cookies while checking `ALLOWED_HOSTS`, and the webhook route verifies `stripe-signature` against `STRIPE_WEBHOOK_SECRET`.
 
 ### Scheduled Broadcast Cron (`CRON_SECRET`)
 1. Set `CRON_SECRET` on the web service in Railway or Render.

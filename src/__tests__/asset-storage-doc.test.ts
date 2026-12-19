@@ -44,7 +44,7 @@ describe('docs/ASSET_STORAGE.md Contract & Portal Staging Suite', () => {
       for (const relPath of [
         docRelPath,
         'src/env.ts',
-        'src/middleware.ts',
+        'src/proxy.ts',
         'src/lib/basePath.ts',
         'src/utils/storage.ts',
         'src/utils/pathContainment.ts',

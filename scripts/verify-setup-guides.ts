@@ -1920,11 +1920,11 @@ export function verifySetupGuides(
   if (
     !devSetupRaw.includes('isSiteInitialized') ||
     !devSetupRaw.includes('layout.tsx') ||
-    !devSetupRaw.includes('middleware.ts') ||
+    !devSetupRaw.includes('proxy.ts') ||
     !devSetupRaw.includes('/guest/login')
   ) {
     errors.push(
-      'docs/developer-setup.md: Must document that seeding AppConfig satisfies isSiteInitialized (src/lib/config.ts), skips SetupWizard (src/app/layout.tsx), and redirects / to /guest/login (src/middleware.ts)'
+      'docs/developer-setup.md: Must document that seeding AppConfig satisfies isSiteInitialized (src/lib/config.ts), skips SetupWizard (src/app/layout.tsx), and redirects / to /guest/login (src/proxy.ts)'
     );
   }
   for (const crossRef of ['TESTING.md', 'CONTRIBUTING.md']) {

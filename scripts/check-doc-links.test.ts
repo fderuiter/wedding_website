@@ -407,9 +407,9 @@ describe('check-doc-links', () => {
   it('verifies #L and (L...) slice contents against cited symbols, constants, and login/route blocks', async () => {
     fs.mkdirSync(path.join(tempDir, 'src/hooks'), { recursive: true });
     fs.writeFileSync(
-      path.join(tempDir, 'src/middleware.ts'),
+      path.join(tempDir, 'src/proxy.ts'),
       [
-        'export async function middleware(req: Request) {',
+        'export async function proxy(req: Request) {',
         '  if (req.url.includes("/admin")) {',
         "    return Response.redirect('https://example.com/admin/login');",
         '  }',
@@ -440,10 +440,10 @@ describe('check-doc-links', () => {
       [
         '# Slice Content Checks',
         '',
-        '- Valid guest gate: [src/middleware.ts](./src/middleware.ts#L5-L7) enforces guest login redirects.',
+        '- Valid guest gate: [src/proxy.ts](./src/proxy.ts#L5-L7) enforces guest login redirects.',
         '- Valid deep link: `resolveTargetItem` in [src/hooks/useRegistry.ts](./src/hooks/useRegistry.ts#L5-L7) fetches `GET /api/registry/items/[id]`.',
         '- Valid paired slices with prose echoes: Reads `loadCatalog()` via `resolveTargetItem` ([`src/hooks/useRegistry.ts`](./src/hooks/useRegistry.ts#L2-L4) (L2-L4) and [`src/hooks/useRegistry.ts`](./src/hooks/useRegistry.ts#L5-L7) (L5-L7)).',
-        '- Swapped login block: [src/middleware.ts](./src/middleware.ts#L2-L4) enforces guest passcode login redirects.',
+        '- Swapped login block: [src/proxy.ts](./src/proxy.ts#L2-L4) enforces guest passcode login redirects.',
         '- Missing constant in slice: Renders `REGISTRY_LOAD_MORE_INCREMENT = 8` items ([src/hooks/useRegistry.ts](./src/hooks/useRegistry.ts#L1-L4)).',
         '- Drifted route slice: Deep link fetches `GET /api/registry/items/[id]` ([src/hooks/useRegistry.ts](./src/hooks/useRegistry.ts#L2-L4)).',
         '- Drifted link-label symbol: [`resolveTargetItem`](./src/hooks/useRegistry.ts#L1-L3).',
@@ -458,7 +458,7 @@ describe('check-doc-links', () => {
       expect.objectContaining({
         sourceFile: 'SLICE_CHECKS.md',
         line: 6,
-        targetPath: './src/middleware.ts#L2-L4',
+        targetPath: './src/proxy.ts#L2-L4',
         resolvedPath: expect.stringContaining('"/admin/login" redirect block'),
       }),
       expect.objectContaining({

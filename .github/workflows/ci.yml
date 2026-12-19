@@ -1235,7 +1235,7 @@ jobs:
             --min-branches 68 \
             --min-functions 80 \
             --path-threshold "src/core/auth/:lines=85,branches=78,functions=90" \
-            --path-threshold "src/middleware.ts:lines=92,branches=88,functions=95" \
+            --path-threshold "src/proxy.ts:lines=92,branches=88,functions=95" \
             --path-threshold "src/utils/ssrf.ts:lines=86,branches=82,functions=90"
       - name: Upload Merged Test Coverage
         if: always() && !cancelled()
