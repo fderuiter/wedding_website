@@ -94,6 +94,8 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
   const isLightboxOpen = Boolean(currentPhoto && selectedPhotoIndex !== null);
   const isAtLoadedBoundary =
     selectedPhotoIndex !== null && selectedPhotoIndex === visiblePhotosCount - 1;
+  const isNextButtonBusy =
+    isAtLoadedBoundary && hasMore && (isLoadingMore || isAdvancingToNextPage);
 
   const clearPendingAdvance = useCallback(() => {
     pendingAdvanceFromLengthRef.current = null;
@@ -206,7 +208,7 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
   }, [clearPendingAdvance, selectedPhotoIndex, store, visiblePhotos, visiblePhotosCount]);
 
   const handleNext = useCallback(() => {
-    if (!hasMultiplePhotos || selectedPhotoIndex === null) return;
+    if (!hasMultiplePhotos || selectedPhotoIndex === null || isAdvancingToNextPage) return;
     if (selectedPhotoIndex === visiblePhotosCount - 1) {
       if (hasMore && onLoadMore) {
         triggerLoadMore(true);
@@ -232,6 +234,7 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
     clearPendingAdvance,
     hasMore,
     hasMultiplePhotos,
+    isAdvancingToNextPage,
     onLoadMore,
     selectedPhotoIndex,
     store,
@@ -239,6 +242,11 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
     visiblePhotos,
     visiblePhotosCount,
   ]);
+
+  const handleNextButtonClick = useCallback(() => {
+    if (isNextButtonBusy) return;
+    handleNext();
+  }, [handleNext, isNextButtonBusy]);
 
   const handleRetryLoadMore = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -252,6 +260,9 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
     if (!isLightboxOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) {
+        return;
+      }
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handlePrev();
@@ -266,8 +277,6 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isLightboxOpen, handlePrev, handleNext]);
-
-  const isNextButtonBusy = isAtLoadedBoundary && hasMore && (isLoadingMore || isAdvancingToNextPage);
 
   return (
     <Overlay
@@ -399,10 +408,11 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
             {/* Next Navigation Button */}
             <button
               type="button"
-              onClick={handleNext}
-              disabled={!hasMultiplePhotos || isNextButtonBusy}
+              onClick={handleNextButtonClick}
+              disabled={!hasMultiplePhotos}
+              aria-disabled={isNextButtonBusy || undefined}
               aria-busy={isNextButtonBusy || undefined}
-              className="absolute right-2 sm:right-4 z-10 p-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
+              className="absolute right-2 sm:right-4 z-10 p-2 rounded-full bg-stone-950/90 text-white hover:bg-stone-900 disabled:opacity-30 disabled:cursor-not-allowed aria-disabled:opacity-30 aria-disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white transition"
               aria-label={isNextButtonBusy ? 'Loading next photo' : 'Next photo'}
               data-testid="lightbox-next-btn"
             >
@@ -414,6 +424,7 @@ export const PhotoLightbox = React.memo(function PhotoLightbox({
             </button>
 
             <MediaImage
+              key={currentPhoto.id || currentPhoto.url}
               src={currentPhoto.url}
               alt={lightboxImageAlt}
               width={1200}

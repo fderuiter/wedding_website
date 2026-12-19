@@ -300,4 +300,131 @@ describe('useOverlay', () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     expect(screen.getByRole('button', { name: 'Back to Step 1' })).toHaveFocus();
   });
+
+  test('recovers focus inside the active dialog when the focused control becomes disabled, hidden, inert, or non-tabbable', async () => {
+    function DisablingControlsModal() {
+      const [isActionDisabled, setIsActionDisabled] = useState(false);
+      const [isSecondaryHidden, setIsSecondaryHidden] = useState(false);
+      const [isGroupInert, setIsGroupInert] = useState(false);
+      const [isNonTabbable, setIsNonTabbable] = useState(false);
+
+      return (
+        <Dialog isOpen={true} onClose={jest.fn()} title="State Transition Dialog">
+          <button type="button">Fallback Action</button>
+          <button
+            type="button"
+            disabled={isActionDisabled}
+            onClick={() => setIsActionDisabled(true)}
+          >
+            Disable Self
+          </button>
+          <button
+            type="button"
+            hidden={isSecondaryHidden}
+            onClick={() => setIsSecondaryHidden(true)}
+          >
+            Hide Self
+          </button>
+          <div inert={isGroupInert}>
+            <button type="button" onClick={() => setIsGroupInert(true)}>
+              Inert Self
+            </button>
+          </div>
+          <button
+            type="button"
+            tabIndex={isNonTabbable ? -1 : 0}
+            onClick={() => setIsNonTabbable(true)}
+          >
+            Make Non-Tabbable
+          </button>
+        </Dialog>
+      );
+    }
+
+    render(<DisablingControlsModal />);
+    const dialog = screen.getByRole('dialog', { name: 'State Transition Dialog' });
+    const fallbackBtn = screen.getByRole('button', { name: 'Fallback Action' });
+
+    // 1. Focused control becomes disabled
+    const disableSelfBtn = screen.getByRole('button', { name: 'Disable Self' });
+    disableSelfBtn.focus();
+    expect(disableSelfBtn).toHaveFocus();
+    fireEvent.click(disableSelfBtn);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(fallbackBtn).toHaveFocus();
+
+    // 2. Focused control becomes hidden
+    const hideSelfBtn = screen.getByRole('button', { name: 'Hide Self' });
+    hideSelfBtn.focus();
+    expect(hideSelfBtn).toHaveFocus();
+    fireEvent.click(hideSelfBtn);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(fallbackBtn).toHaveFocus();
+
+    // 3. Focused control's wrapper becomes inert
+    const inertSelfBtn = screen.getByRole('button', { name: 'Inert Self' });
+    inertSelfBtn.focus();
+    expect(inertSelfBtn).toHaveFocus();
+    fireEvent.click(inertSelfBtn);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(fallbackBtn).toHaveFocus();
+
+    // 4. Focused control becomes non-tabbable (tabindex="-1")
+    const nonTabbableBtn = screen.getByRole('button', { name: 'Make Non-Tabbable' });
+    nonTabbableBtn.focus();
+    expect(nonTabbableBtn).toHaveFocus();
+    fireEvent.click(nonTabbableBtn);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(fallbackBtn).toHaveFocus();
+
+    // 5. Imperative DOM attribute mutation (aria-hidden="true") recovered by MutationObserver
+    const extraBtn = document.createElement('button');
+    extraBtn.type = 'button';
+    extraBtn.textContent = 'Imperative Control';
+    dialog.appendChild(extraBtn);
+    extraBtn.focus();
+    expect(extraBtn).toHaveFocus();
+    extraBtn.setAttribute('aria-hidden', 'true');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallbackBtn).toHaveFocus();
+  });
+
+  test('falls back to modal container with tabindex="-1" without looping when no tabbable controls remain', async () => {
+    function AllDisabledModal() {
+      const [isDisabled, setIsDisabled] = useState(false);
+      const { overlayRef } = useOverlay(true, jest.fn());
+
+      return (
+        <div ref={overlayRef} role="dialog" aria-modal="true" aria-label="Empty Fallback Dialog">
+          <button type="button" disabled={isDisabled} onClick={() => setIsDisabled(true)}>
+            Only Control
+          </button>
+        </div>
+      );
+    }
+
+    render(<AllDisabledModal />);
+    const dialog = screen.getByRole('dialog', { name: 'Empty Fallback Dialog' });
+    const onlyBtn = screen.getByRole('button', { name: 'Only Control' });
+    const focusSpy = jest.spyOn(dialog, 'focus');
+
+    onlyBtn.focus();
+    expect(onlyBtn).toHaveFocus();
+
+    fireEvent.click(onlyBtn);
+
+    expect(dialog).toHaveAttribute('tabindex', '-1');
+    expect(dialog).toHaveFocus();
+    const callsAfterRecovery = focusSpy.mock.calls.length;
+    expect(callsAfterRecovery).toBe(1);
+
+    // Flush microtasks so MutationObserver callback from setting tabindex="-1" runs
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(dialog).toHaveFocus();
+    expect(focusSpy.mock.calls.length).toBe(callsAfterRecovery);
+    focusSpy.mockRestore();
+  });
 });

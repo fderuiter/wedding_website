@@ -687,6 +687,143 @@ describe('PhotoGalleryClient', () => {
       expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
     });
 
+    it('passes through modified ArrowLeft/ArrowRight shortcuts and defaultPrevented key events without changing slides', () => {
+      render(
+        <PhotoGalleryClient
+          initialPhotos={[
+            { id: 'p1', url: '/uploads/photo1.jpg', title: 'Photo One', category: 'curated' },
+            { id: 'p2', url: '/uploads/photo2.jpg', title: 'Photo Two', category: 'curated' },
+          ]}
+        />
+      );
+
+      fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
+      expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
+
+      const modifierEvents = [
+        new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true }),
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }),
+        new KeyboardEvent('keydown', { key: 'ArrowRight', ctrlKey: true, bubbles: true, cancelable: true }),
+        new KeyboardEvent('keydown', { key: 'ArrowRight', metaKey: true, bubbles: true, cancelable: true }),
+        new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }),
+      ];
+
+      for (const evt of modifierEvents) {
+        fireEvent(window, evt);
+        expect(evt.defaultPrevented).toBe(false);
+        expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
+      }
+
+      const prePreventedEvent = new KeyboardEvent('keydown', {
+        key: 'ArrowRight',
+        bubbles: true,
+        cancelable: true,
+      });
+      prePreventedEvent.preventDefault();
+      fireEvent(window, prePreventedEvent);
+      expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('1 / 2');
+    });
+
+    it('recovers lightbox image rendering on subsequent slides after one slide fails to load', () => {
+      render(
+        <PhotoGalleryClient
+          initialPhotos={[
+            { id: 'broken-slide', url: '/uploads/broken.jpg', title: 'Broken Slide', category: 'curated' },
+            { id: 'healthy-slide', url: '/uploads/healthy.jpg', title: 'Healthy Slide', category: 'curated' },
+          ]}
+        />
+      );
+
+      fireEvent.click(screen.getByTestId('photo-thumbnail-0'));
+      const firstImg = screen.getByTestId('lightbox-image');
+      expect(firstImg).toHaveAttribute('src', '/uploads/broken.jpg');
+
+      fireEvent.error(firstImg);
+      expect(screen.getByTestId('lightbox-image')).toHaveAttribute('src', '/images/placeholder.png');
+
+      fireEvent.click(screen.getByTestId('lightbox-next-btn'));
+      expect(screen.getByTestId('lightbox-counter')).toHaveTextContent('2 / 2');
+      expect(screen.getByTestId('lightbox-image')).toHaveAttribute('src', '/uploads/healthy.jpg');
+    });
+
+    it('keeps focus on lightbox-next-btn using aria-disabled during pagination fetch and ignores duplicate activations', async () => {
+      const firstPagePhotos = Array.from({ length: 24 }, (_, idx) => ({
+        id: `curated-${idx + 1}`,
+        url: `/uploads/curated-${idx + 1}.jpg`,
+        title: `Curated Photo ${idx + 1}`,
+        category: 'curated' as const,
+      }));
+      const secondPagePhotos = [
+        {
+          id: 'curated-25',
+          url: '/uploads/curated-25.jpg',
+          title: 'Curated Photo 25',
+          category: 'curated' as const,
+        },
+      ];
+
+      let resolvePage2!: (value: Response) => void;
+      const page2Promise = new Promise<Response>((resolve) => {
+        resolvePage2 = resolve;
+      });
+      const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() => page2Promise);
+
+      try {
+        render(
+          <PhotoGalleryClient
+            defaultTab="curated"
+            initialPhotos={firstPagePhotos}
+            initialCounts={{ curated: 25, guest: 0 }}
+            initialPagination={{
+              curated: { nextCursor: 'cursor-page-2', hasMore: true, loaded: true },
+              guest: { nextCursor: null, hasMore: false, loaded: true },
+            }}
+          />
+        );
+
+        // Open photo 24 directly (triggers boundary fetch so lightbox-next-btn is busy)
+        fireEvent.click(screen.getByTestId('photo-thumbnail-23'));
+        const nextBtn = screen.getByTestId('lightbox-next-btn');
+
+        expect(nextBtn).not.toBeDisabled();
+        expect(nextBtn).toHaveAttribute('aria-disabled', 'true');
+        expect(nextBtn).toHaveAttribute('aria-busy', 'true');
+
+        // Focus stays on lightbox-next-btn while busy and repeated clicks do not duplicate fetch
+        nextBtn.focus();
+        expect(nextBtn).toHaveFocus();
+        fireEvent.click(nextBtn);
+        fireEvent.click(nextBtn);
+        expect(nextBtn).toHaveFocus();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        // Resolve page 2 -> button clears busy/aria-disabled state and stays usable
+        await act(async () => {
+          resolvePage2({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              success: true,
+              photos: secondPagePhotos,
+              nextCursor: null,
+              hasMore: false,
+              counts: { curated: 25, guest: 0 },
+            }),
+          } as unknown as Response);
+        });
+
+        await waitFor(() => {
+          expect(nextBtn).not.toHaveAttribute('aria-disabled');
+          expect(nextBtn).not.toHaveAttribute('aria-busy');
+        });
+        expect(nextBtn).toHaveFocus();
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
     it('closes lightbox modal on Escape key press, close button click, and backdrop click', async () => {
       render(<PhotoGalleryClient initialPhotos={[]} />);
       await uploadHelper('p1', '/uploads/photo1.jpg', 'Photo One');
