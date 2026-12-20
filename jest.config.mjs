@@ -44,6 +44,7 @@ const JSDOM_TS_TEST_MATCH = [
   '<rootDir>/src/**/hooks/**/*.@(test|spec).ts',
   '<rootDir>/src/lib/staticDemo/__tests__/staticDemoConsolidated.test.ts',
   '<rootDir>/src/__tests__/generate-portal.test.ts',
+  '<rootDir>/src/utils/__tests__/clipboard.test.ts',
   '<rootDir>/src/utils/__tests__/exportDownload.test.ts',
   '<rootDir>/src/utils/__tests__/qrCanvasExport.test.ts',
 ];
@@ -59,6 +60,7 @@ const JSDOM_TS_IGNORE_PATTERNS = [
   '<rootDir>/src/(?:.+/)?hooks/',
   toPathIgnoreRegex('src/lib/staticDemo/__tests__/staticDemoConsolidated.test.ts'),
   toPathIgnoreRegex('src/__tests__/generate-portal.test.ts'),
+  toPathIgnoreRegex('src/utils/__tests__/clipboard.test.ts'),
   toPathIgnoreRegex('src/utils/__tests__/exportDownload.test.ts'),
   toPathIgnoreRegex('src/utils/__tests__/qrCanvasExport.test.ts'),
 ];
