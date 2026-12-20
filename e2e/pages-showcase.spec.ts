@@ -270,6 +270,36 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
       new RegExp(`Sitemap:\\s+https?://[^\\s]+${escapeRegExp(PORTAL_BASE_PATH)}sitemap\\.xml`)
     );
 
+    const llmsResponse = await page.request.get(`${origin}${PORTAL_BASE_PATH}llms.txt`);
+    expect(llmsResponse.status()).toBe(200);
+    const llmsBody = await llmsResponse.text();
+    expect(llmsBody).toContain('# Wedding Platform');
+    expect(llmsBody).toMatch(
+      new RegExp(`\\[Live Demo\\]\\(https?://[^)]+${escapeRegExp(PORTAL_BASE_PATH)}demo/\\)`)
+    );
+    expect(llmsBody).toMatch(
+      new RegExp(`\\[Storybook\\]\\(https?://[^)]+${escapeRegExp(PORTAL_BASE_PATH)}storybook/\\)`)
+    );
+    expect(llmsBody).toMatch(
+      new RegExp(`\\[API Explorer\\]\\(https?://[^)]+${escapeRegExp(PORTAL_BASE_PATH)}api/\\)`)
+    );
+    expect(llmsBody).toContain('https://github.com/fderuiter/wedding_website');
+    expect(llmsBody).toMatch(
+      new RegExp(`https?://[^)\\s]+${escapeRegExp(PORTAL_BASE_PATH)}architecture/architecture\\.html`)
+    );
+
+    const llmsFullResponse = await page.request.get(`${origin}${PORTAL_BASE_PATH}llms-full.txt`);
+    expect(llmsFullResponse.status()).toBe(200);
+    const llmsFullBody = await llmsFullResponse.text();
+    expect(llmsFullBody).toContain('# Wedding Platform');
+    expect(llmsFullBody).toContain('## System Architecture');
+    expect(llmsFullBody).toMatch(
+      new RegExp(
+        `Canonical URL:\\s+https?://[^\\s]+${escapeRegExp(PORTAL_BASE_PATH)}architecture/architecture\\.html`
+      )
+    );
+    expect(llmsFullBody).not.toContain('AUTO-GENERATED FILE:');
+
     await page.goto(`${origin}${PORTAL_BASE_PATH}`, { waitUntil: 'domcontentloaded' });
     await expect(page.getByRole('link', { name: 'Live Demo' }).first()).toHaveAttribute(
       'href',
@@ -358,6 +388,38 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     expect(homeTwitterCard).toBe('summary_large_image');
     expect(homeTwitterImage).toBe(homeOgImage);
 
+    // Verify root SoftwareApplication JSON-LD block on /
+    const rootJsonLdScripts = page.locator('script[type="application/ld+json"]');
+    await expect(rootJsonLdScripts).toHaveCount(1);
+    const rootJsonLd = JSON.parse((await rootJsonLdScripts.first().textContent()) || '{}') as {
+      '@context'?: string;
+      '@type'?: string;
+      name?: string;
+      applicationCategory?: string;
+      operatingSystem?: string;
+      description?: string;
+      url?: string;
+      image?: string;
+      license?: string;
+      codeRepository?: string;
+      offers?: { '@type'?: string; price?: string; priceCurrency?: string };
+    };
+    expect(rootJsonLd['@context']).toBe('https://schema.org');
+    expect(rootJsonLd['@type']).toBe('SoftwareApplication');
+    expect(rootJsonLd.name).toBe('Wedding Website & Custom Registry');
+    expect(rootJsonLd.applicationCategory).toBe('WebApplication');
+    expect(rootJsonLd.operatingSystem).toBe('Web, Docker, Node.js');
+    expect(rootJsonLd.description).toBe(homeMetaDescription);
+    expect(rootJsonLd.url).toBe(homeCanonical);
+    expect(rootJsonLd.image).toBe(homeOgImage);
+    expect(rootJsonLd.license).toBe('https://www.gnu.org/licenses/agpl-3.0.html');
+    expect(rootJsonLd.codeRepository).toBe('https://github.com/fderuiter/wedding_website');
+    expect(rootJsonLd.offers).toEqual({
+      '@type': 'Offer',
+      price: '0',
+      priceCurrency: 'USD',
+    });
+
     // Verify hero + 5 gallery preview images render cleanly in light mode with descriptive alt text
     const expectedPreviews = [
       'preview-home',
@@ -436,6 +498,7 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     expect(archOgUrl).toBe(archCanonical);
     expect(archOgTitle).toBeTruthy();
     expect(archOgTitle).not.toBe(homeOgTitle);
+    await expect(page.locator('script[type="application/ld+json"]')).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Edit this page on GitHub' })).toHaveAttribute(
       'href',
       'https://github.com/fderuiter/wedding_website/edit/main/ARCHITECTURE.md'
