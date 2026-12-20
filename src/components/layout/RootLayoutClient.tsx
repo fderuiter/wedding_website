@@ -249,6 +249,12 @@ function RootLayoutInner({
     normalizedPathname === '/admin/dashboard' ||
     Boolean(normalizedPathname?.startsWith('/admin/dashboard/')) ||
     isSetupPage;
+  const isAdminRoute =
+    normalizedPathname === '/admin' ||
+    Boolean(normalizedPathname?.startsWith('/admin/'));
+  const isProjectInfoPage = normalizedPathname === '/project-info';
+  const showSiteFooter =
+    !isStandalonePage && !isAdminRoute && !isProjectInfoPage;
   const delegatesMainLandmark =
     isAdminDashboardPage || (isSlideshowPage && !hasRouteError);
 
@@ -378,9 +384,19 @@ function RootLayoutInner({
                 }
               >
                 {children}
-                {isHomePage && (
-                  <SiteFooter suppressLandmark>
-                    <HomeFooterContent config={effectiveConfig} />
+                {showSiteFooter && (
+                  <SiteFooter
+                    suppressLandmark
+                    className={
+                      !isHomePage
+                        ? 'pt-6 gap-2 border-t border-gray-200/70 dark:border-gray-800'
+                        : undefined
+                    }
+                  >
+                    <HomeFooterContent
+                      config={effectiveConfig}
+                      compact={!isHomePage}
+                    />
                   </SiteFooter>
                 )}
               </MainLandmark>
@@ -388,14 +404,23 @@ function RootLayoutInner({
               <>
                 <MainLandmark
                   aria-label="Application Content"
-                  className={!isHomePage ? bottomToolbarClearance : undefined}
+                  className={!showSiteFooter ? bottomToolbarClearance : undefined}
                   style={{ paddingTop: isStandalonePage ? 0 : mainPaddingTop }}
                 >
                   {children}
                 </MainLandmark>
-                {isHomePage && (
-                  <SiteFooter className={footerBottomToolbarClearance}>
-                    <HomeFooterContent config={effectiveConfig} />
+                {showSiteFooter && (
+                  <SiteFooter
+                    className={
+                      isHomePage
+                        ? footerBottomToolbarClearance
+                        : `pt-6 gap-2 border-t border-gray-200/70 dark:border-gray-800 ${footerBottomToolbarClearance}`
+                    }
+                  >
+                    <HomeFooterContent
+                      config={effectiveConfig}
+                      compact={!isHomePage}
+                    />
                   </SiteFooter>
                 )}
               </>

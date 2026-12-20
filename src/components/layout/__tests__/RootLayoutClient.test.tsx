@@ -155,6 +155,48 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
     expect(main).toHaveAttribute('tabindex', '-1');
   });
 
+  it('renders a compact SiteFooter on secondary public routes (/registry, /guest) with About this site and Admin Login links', () => {
+    for (const route of ['/registry', '/guest']) {
+      mockPathname = route;
+      const { unmount } = render(
+        <RootLayoutClient config={mockConfig}>
+          <div>Secondary route content</div>
+        </RootLayoutClient>
+      );
+
+      const main = screen.getByRole('main', { name: 'Application Content' });
+      const footer = screen.getByRole('contentinfo');
+      expect(footer).toBeInTheDocument();
+      expect(main.contains(footer)).toBe(false);
+      expect(footer).toHaveTextContent(/Alice & Bob/);
+      expect(footer).not.toHaveTextContent('We look forward to celebrating with you!');
+      expect(screen.getByRole('link', { name: /About this site/i })).toHaveAttribute(
+        'href',
+        '/project-info'
+      );
+      expect(screen.getByRole('link', { name: /Admin Login/i })).toHaveAttribute(
+        'href',
+        '/admin/login'
+      );
+      expect(screen.queryByRole('link', { name: /Play with the Heart/i })).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it('suppresses SiteFooter on /project-info and /admin/* routes', () => {
+    for (const route of ['/project-info', '/admin/login', '/admin/setup', '/admin/dashboard/settings']) {
+      mockPathname = route;
+      const { unmount } = render(
+        <RootLayoutClient config={mockConfig}>
+          <div>Suppressed footer route content</div>
+        </RootLayoutClient>
+      );
+
+      expect(screen.queryByRole('contentinfo')).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+
   it('restores Navbar on /heart when RouteErrorFallback is mounted and hides it again when cleared', () => {
     const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const { RouteErrorFallback } = jest.requireActual('@/components/ui/RouteErrorFallback');
@@ -400,20 +442,38 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
     }
   });
 
-  it('applies dynamic CSS variable bottom clearance instead of hardcoded pb-16/pb-28 when !isPreview', () => {
-    mockPathname = '/things-to-do';
+  it('applies dynamic CSS variable bottom clearance to SiteFooter on footer routes and MainLandmark on non-footer routes when !isPreview', () => {
+    mockPathname = '/project-info';
     const { unmount } = render(
+      <RootLayoutClient config={mockConfig}>
+        <div>Project info content</div>
+      </RootLayoutClient>
+    );
+
+    const projectInfoMain = screen.getByRole('main', { name: 'Application Content' });
+    expect(projectInfoMain).toHaveClass(
+      'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
+    );
+    expect(projectInfoMain).not.toHaveClass('pb-16', 'pb-28');
+    expect(screen.queryByRole('contentinfo')).not.toBeInTheDocument();
+    unmount();
+
+    mockPathname = '/things-to-do';
+    const secondaryRender = render(
       <RootLayoutClient config={mockConfig}>
         <div>Things to do content</div>
       </RootLayoutClient>
     );
-
-    const main = screen.getByRole('main', { name: 'Application Content' });
-    expect(main).toHaveClass(
+    const secondaryMain = screen.getByRole('main', { name: 'Application Content' });
+    expect(secondaryMain).not.toHaveClass(
       'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
     );
-    expect(main).not.toHaveClass('pb-16', 'pb-28');
-    unmount();
+    const secondaryFooter = screen.getByRole('contentinfo');
+    expect(secondaryFooter).toHaveClass(
+      'pb-[max(2.5rem,calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px)))]'
+    );
+    expect(secondaryFooter).not.toHaveClass('pb-16', 'pb-28');
+    secondaryRender.unmount();
 
     mockPathname = '/';
     const homeRender = render(
@@ -438,6 +498,7 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
     expect(previewRegion).not.toHaveClass(
       'pb-[calc(var(--sticky-bottom-extra,0px)+var(--focus-scroll-clearance,8px))]'
     );
+    expect(screen.queryByRole('contentinfo')).not.toBeInTheDocument();
     previewRender.unmount();
   });
 

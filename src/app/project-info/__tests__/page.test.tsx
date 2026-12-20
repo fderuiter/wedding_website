@@ -76,12 +76,37 @@ describe('ProjectInfo Page', () => {
     document.documentElement.classList.remove('dark');
   });
 
-  it('renders the main heading, shipped stack, supported hosting targets, and npm ci bootstrap', () => {
+  it('renders the main heading, neutral platform copy, expanded features, architecture summary, shipped stack, supported hosting targets, and npm ci bootstrap', () => {
     const { container } = render(<ProjectInfo />);
 
     expect(
       screen.getByRole('heading', { level: 1, name: /about this project/i })
     ).toBeInTheDocument();
+
+    expect(
+      screen.getByText(/an open-source, self-hosted wedding website and event platform/i)
+    ).toBeInTheDocument();
+    expect(container.textContent).not.toMatch(/our wedding/i);
+
+    const expectedFeatures = [
+      'Multi-event RSVPs & guest portal',
+      'Interactive seating charts',
+      'Guest photo uploads & moderation',
+      'Scheduled email & SMS broadcasts',
+      'Interactive 3D scenes & theme presets',
+      'Customizable gift registry',
+      'WCAG 2.2 AA accessibility',
+      'AGPL-licensed open-source code',
+    ];
+    for (const featureLabel of expectedFeatures) {
+      expect(screen.getByText(featureLabel)).toBeInTheDocument();
+    }
+
+    expect(screen.getByText(/Guest Portal & Multi-Event RSVPs:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Interactive Seating Charts:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Photo Uploads & Moderation:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Scheduled Broadcasts:/i)).toBeInTheDocument();
+    expect(screen.getByText(/3D Scenes & Theme Presets:/i)).toBeInTheDocument();
 
     expect(container.textContent).not.toContain('Fuse.js');
     expect(container.textContent).not.toContain('Netlify');

@@ -124,42 +124,79 @@ export function DemoToolbar() {
             <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold uppercase tracking-wider bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950">
               Interactive Showcase
             </span>
-            {showShowcaseLinks && (
-              <nav
-                aria-label="Showcase navigation"
-                data-testid="demo-showcase-links"
-                className="inline-flex flex-wrap items-center gap-1.5"
+            <nav
+              aria-label="Showcase navigation"
+              data-testid="demo-showcase-links"
+              className="inline-flex flex-wrap items-center gap-1.5"
+            >
+              {showShowcaseLinks && (
+                <>
+                  <a
+                    href={docsHref}
+                    data-testid="demo-link-docs"
+                    data-static-demo-bypass="true"
+                    className={SHOWCASE_LINK_CLASS}
+                  >
+                    <Icon name="ArrowLeft" className="w-3.5 h-3.5" />
+                    <span>Docs Portal</span>
+                  </a>
+                  <a
+                    href={apiHref}
+                    data-testid="demo-link-api"
+                    data-static-demo-bypass="true"
+                    className={SHOWCASE_LINK_CLASS}
+                  >
+                    <Icon name="Globe" className="w-3.5 h-3.5" />
+                    <span>API Explorer</span>
+                  </a>
+                  <AccessibleExternalLink
+                    href={storybookHref}
+                    data-testid="demo-link-storybook"
+                    data-static-demo-bypass="true"
+                    showIcon
+                    iconClassName="w-3.5 h-3.5 ml-0.5"
+                    className={SHOWCASE_LINK_CLASS}
+                  >
+                    <span>Storybook</span>
+                  </AccessibleExternalLink>
+                </>
+              )}
+              <Link
+                href="/project-info"
+                data-testid="demo-link-project-info"
+                aria-current={
+                  persona !== 'setup' && normalizedPathname === '/project-info'
+                    ? 'page'
+                    : undefined
+                }
+                onClick={
+                  persona === 'setup'
+                    ? (e) => {
+                      if (
+                        e.metaKey ||
+                        e.ctrlKey ||
+                        e.shiftKey ||
+                        e.altKey ||
+                        e.button !== 0
+                      ) {
+                        setPersona('guest', { skipNavigation: true });
+                        return;
+                      }
+                      e.preventDefault();
+                      setPersona('guest', { navigateTo: '/project-info' });
+                    }
+                    : undefined
+                }
+                className={
+                  persona !== 'setup' && normalizedPathname === '/project-info'
+                    ? 'inline-flex items-center gap-1 min-h-[32px] min-w-[32px] px-2.5 py-1 rounded-md text-xs font-semibold border border-slate-900 dark:border-slate-100 bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 dark:focus-visible:ring-slate-100'
+                    : SHOWCASE_LINK_CLASS
+                }
               >
-                <a
-                  href={docsHref}
-                  data-testid="demo-link-docs"
-                  data-static-demo-bypass="true"
-                  className={SHOWCASE_LINK_CLASS}
-                >
-                  <Icon name="ArrowLeft" className="w-3.5 h-3.5" />
-                  <span>Docs Portal</span>
-                </a>
-                <a
-                  href={apiHref}
-                  data-testid="demo-link-api"
-                  data-static-demo-bypass="true"
-                  className={SHOWCASE_LINK_CLASS}
-                >
-                  <Icon name="Globe" className="w-3.5 h-3.5" />
-                  <span>API Explorer</span>
-                </a>
-                <AccessibleExternalLink
-                  href={storybookHref}
-                  data-testid="demo-link-storybook"
-                  data-static-demo-bypass="true"
-                  showIcon
-                  iconClassName="w-3.5 h-3.5 ml-0.5"
-                  className={SHOWCASE_LINK_CLASS}
-                >
-                  <span>Storybook</span>
-                </AccessibleExternalLink>
-              </nav>
-            )}
+                <Icon name="Info" className="w-3.5 h-3.5" />
+                <span>Project Info</span>
+              </Link>
+            </nav>
             {isToolbarCollapsed && (
               <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                 Role:{' '}
