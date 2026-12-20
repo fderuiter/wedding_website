@@ -9,6 +9,21 @@ import {
   Violation,
 } from './types';
 
+export function matchesActionRef(
+  usesRaw: string,
+  expectedAction: string
+): boolean {
+  const normalizedUses = usesRaw.trim().toLowerCase();
+  const normalizedExpected = expectedAction.trim().toLowerCase();
+  if (!normalizedUses || !normalizedExpected) {
+    return false;
+  }
+  return (
+    normalizedUses === normalizedExpected ||
+    normalizedUses.startsWith(`${normalizedExpected}@`)
+  );
+}
+
 export function validateUsesPair(
   usesPair: Pair,
   scopeRef: string,

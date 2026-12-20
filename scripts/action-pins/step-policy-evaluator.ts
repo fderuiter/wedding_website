@@ -11,7 +11,7 @@ import {
   PinnedActionOccurrence,
   Violation,
 } from './types';
-import { validateUsesPair } from './uses-validator';
+import { matchesActionRef, validateUsesPair } from './uses-validator';
 
 interface AstViolationContext {
   lineCounter: LineCounter;
@@ -222,10 +222,7 @@ export function evaluateStepPolicies(
   const stepEnvNode: unknown = stepNode.get('env', true);
 
   // Rule: Every actions/checkout step must set with.persist-credentials: false
-  if (
-    usesRaw === 'actions/checkout' ||
-    usesRaw.startsWith('actions/checkout@')
-  ) {
+  if (matchesActionRef(usesRaw, 'actions/checkout')) {
     const persistCredsNode: unknown = isMap(withNode)
       ? withNode.get('persist-credentials', true)
       : undefined;
@@ -254,12 +251,7 @@ export function evaluateStepPolicies(
   }
 
   // Rule: actions/github-script with.script must never interpolate ${{ ... }} expressions directly
-  const usesLower = usesRaw.toLowerCase();
-  if (
-    (usesLower === 'actions/github-script' ||
-      usesLower.startsWith('actions/github-script@')) &&
-    isMap(withNode)
-  ) {
+  if (matchesActionRef(usesRaw, 'actions/github-script') && isMap(withNode)) {
     const githubScriptNode: unknown = withNode.get('script', true);
     const githubScript = getScalarString(githubScriptNode);
     if (githubScript && /\$\{\{/.test(githubScript)) {
@@ -277,10 +269,7 @@ export function evaluateStepPolicies(
     getScopedDockerConfigBinding(stepEnvNode) ??
     getScopedDockerConfigBinding(parentEnvNode);
 
-  if (
-    usesRaw === 'docker/login-action' ||
-    usesRaw.startsWith('docker/login-action@')
-  ) {
+  if (matchesActionRef(usesRaw, 'docker/login-action')) {
     if (
       !effectiveStepDockerConfig ||
       !subsequentStepCleansDockerConfig(stepsItems, stepIdx)
@@ -578,8 +567,7 @@ export function evaluateCallerStepPolicies(
   // Rule 2a: crazy-max/ghaction-github-runtime must be guarded against untrusted triggers
   if (
     hasUntrustedTrigger &&
-    (usesRaw === 'crazy-max/ghaction-github-runtime' ||
-      usesRaw.startsWith('crazy-max/ghaction-github-runtime@')) &&
+    matchesActionRef(usesRaw, 'crazy-max/ghaction-github-runtime') &&
     !stepExcludesAllUntrustedTriggers
   ) {
     const guardHint = triggerInfos
@@ -598,7 +586,7 @@ export function evaluateCallerStepPolicies(
     hasUntrustedTrigger &&
     !stepExcludesAllUntrustedTriggers &&
     hasWritePermissions &&
-    (usesRaw === 'actions/checkout' || usesRaw.startsWith('actions/checkout@'))
+    matchesActionRef(usesRaw, 'actions/checkout')
   ) {
     pushDeduplicatedCallerViolation(
       params,
@@ -638,10 +626,7 @@ export function evaluateCallerStepPolicies(
   }
 
   // Rule 3: Every actions/deploy-pages step must execute inside github-pages concurrency
-  if (
-    usesRaw === 'actions/deploy-pages' ||
-    usesRaw.startsWith('actions/deploy-pages@')
-  ) {
+  if (matchesActionRef(usesRaw, 'actions/deploy-pages')) {
     if (!hasGithubPagesConcurrency(effectiveJobConcurrency)) {
       pushDeduplicatedCallerViolation(
         params,
@@ -654,7 +639,7 @@ export function evaluateCallerStepPolicies(
 
   // Rule 4: Workflow-only release cache isolation in publish-artifact.yml
   if (callerWorkflowFileName === 'publish-artifact.yml') {
-    if (usesRaw === 'actions/cache' || usesRaw.startsWith('actions/cache@')) {
+    if (matchesActionRef(usesRaw, 'actions/cache')) {
       const keyVal = isMap(withNode)
         ? getScalarString(withNode.get('key', true))?.trim() ?? ''
         : '';
@@ -676,10 +661,7 @@ export function evaluateCallerStepPolicies(
       }
     }
 
-    if (
-      usesRaw === 'docker/build-push-action' ||
-      usesRaw.startsWith('docker/build-push-action@')
-    ) {
+    if (matchesActionRef(usesRaw, 'docker/build-push-action')) {
       for (const cacheField of ['cache-from', 'cache-to'] as const) {
         const cacheFieldNode: unknown = isMap(withNode)
           ? withNode.get(cacheField, true)

@@ -16,6 +16,7 @@ import {
   getUntrustedWorkflowTriggers,
   permissionsHaveWriteScope,
 } from './condition-parser';
+import { matchesActionRef } from './uses-validator';
 
 const REPO_ROOT = process.cwd();
 const CHECK_SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'check-action-pins.ts');
@@ -127,6 +128,46 @@ describe('action-pins modular hardening', () => {
           parsePerms('permissions:\n  contents: read\n  actions: read\n')
         )
       ).toBe(false);
+    });
+  });
+
+  describe('matchesActionRef unit behavior', () => {
+    const validSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+
+    it('matches exact and @-pinned action references case-insensitively with whitespace trimming', () => {
+      expect(matchesActionRef('actions/checkout', 'actions/checkout')).toBe(true);
+      expect(
+        matchesActionRef(`actions/checkout@${validSha}`, 'actions/checkout')
+      ).toBe(true);
+      expect(
+        matchesActionRef(`Actions/Checkout@${validSha}`, 'actions/checkout')
+      ).toBe(true);
+      expect(
+        matchesActionRef(`  ACTIONS/CHECKOUT@${validSha}  `, '  Actions/Checkout  ')
+      ).toBe(true);
+      expect(
+        matchesActionRef('Docker/Login-Action', 'docker/login-action')
+      ).toBe(true);
+    });
+
+    it('rejects unrelated suffix repositories, subpaths, and empty inputs', () => {
+      expect(
+        matchesActionRef(`actions/checkout-extra@${validSha}`, 'actions/checkout')
+      ).toBe(false);
+      expect(
+        matchesActionRef(`Actions/Checkout-Extra@${validSha}`, 'actions/checkout')
+      ).toBe(false);
+      expect(
+        matchesActionRef('actions/checkout-extra', 'actions/checkout')
+      ).toBe(false);
+      expect(
+        matchesActionRef(`actions/checkout/sub@${validSha}`, 'actions/checkout')
+      ).toBe(false);
+      expect(matchesActionRef('', 'actions/checkout')).toBe(false);
+      expect(matchesActionRef('   ', 'actions/checkout')).toBe(false);
+      expect(matchesActionRef(`actions/checkout@${validSha}`, '')).toBe(false);
+      expect(matchesActionRef(`@${validSha}`, '')).toBe(false);
+      expect(matchesActionRef('', '')).toBe(false);
     });
   });
 
