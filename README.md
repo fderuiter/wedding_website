@@ -18,7 +18,7 @@ Open-source, self-hostable wedding platform with multi-event RSVPs, seating char
 [![Node.js 22 LTS](https://img.shields.io/badge/Node.js-22%20LTS-339933.svg)](./.nvmrc)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-Interactive%20Showcase-B45309.svg)](https://fderuiter.github.io/wedding_website/demo/)
 
-[Live Demo](https://fderuiter.github.io/wedding_website/demo/) | [Docs Portal](https://fderuiter.github.io/wedding_website/) | [Storybook](https://fderuiter.github.io/wedding_website/storybook/) | [Quick Start](#setup--installation) | [Architecture](#architecture) | [Contributing](./CONTRIBUTING.md)
+[Live Demo](https://fderuiter.github.io/wedding_website/demo/) | [Docs Portal](https://fderuiter.github.io/wedding_website/) | [API Explorer](https://fderuiter.github.io/wedding_website/api/) | [Storybook](https://fderuiter.github.io/wedding_website/storybook/) | [Quick Start](#setup--installation) | [Architecture](#architecture) | [Contributing](./CONTRIBUTING.md) | [Discussions](https://github.com/fderuiter/wedding_website/discussions)
 
 </div>
 
@@ -295,7 +295,7 @@ Deep-dive specifications:
 - [Asset Storage System (`docs/ASSET_STORAGE.md`)](./docs/ASSET_STORAGE.md)
 - [Guest Broadcasts (`docs/BROADCASTS.md`)](./docs/BROADCASTS.md)
 - [3D Technical Guide (`docs/3D_TECHNICAL_GUIDE.md`)](./docs/3D_TECHNICAL_GUIDE.md)
-- [OpenAPI Specification (`public/openapi.json`)](./public/openapi.json)
+- [OpenAPI Specification (`public/openapi.json`)](./public/openapi.json) | [Interactive API Explorer](https://fderuiter.github.io/wedding_website/api/) (zero-backend Browser Sandbox for interactive API testing)
 
 > [!TIP]
 > Regenerate light and dark README screenshots deterministically against the static showcase with `npx tsx scripts/capture-readme-assets.ts` (or via the manual `workflow_dispatch` trigger in `.github/workflows/readme-maintenance.yml`).
@@ -326,6 +326,7 @@ Deep-dive specifications:
 ## Contributing & Security
 
 - **Contributing:** Read [CONTRIBUTING.md](./CONTRIBUTING.md) for quick setup, Git hook, scaffolding (`npm run scaffold`), and code style rules.
+- **Community Discussions:** Ask self-hosting, deployment, or configuration questions in [GitHub Discussions](https://github.com/fderuiter/wedding_website/discussions).
 - **Code of Conduct:** Review [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md) for community expectations and enforcement guidelines.
 - **Security:** Review [SECURITY.md](./SECURITY.md) and [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) for security controls and responsible vulnerability disclosure instructions.
 
