@@ -8,12 +8,13 @@ import { Icon } from '@/components/ui/Icon';
 import { hasSiblingShowcasePortals, resolveShowcasePath } from '@/lib/basePath';
 
 const features = [
-  { icon: '📱', label: 'Responsive design for mobile devices' },
-  { icon: '🎯', label: 'Search engine optimization' },
-  { icon: '🎁', label: 'Structured registry system' },
-  { icon: '⚡', label: 'Interactive scroll animations' },
-  { icon: '🔍', label: 'Search and category filtering' },
-  { icon: '🛡️', label: 'Protected administrative interface' },
+  { icon: '📅', label: 'Multi-event RSVPs & guest portal' },
+  { icon: '🪑', label: 'Interactive seating charts' },
+  { icon: '📸', label: 'Guest photo uploads & moderation' },
+  { icon: '📣', label: 'Scheduled email & SMS broadcasts' },
+  { icon: '✨', label: 'Interactive 3D scenes & theme presets' },
+  { icon: '🎁', label: 'Customizable gift registry' },
+  { icon: '♿', label: 'WCAG 2.2 AA accessibility' },
   { icon: '🧩', label: 'AGPL-licensed open-source code' },
 ];
 
@@ -69,7 +70,7 @@ const ProjectInfo = () => {
         >
           <h1 className="text-5xl font-extrabold mb-4 bg-gradient-to-r from-primary to-secondary text-transparent bg-clip-text">About This Project</h1>
           <p className="text-lg text-gray-700 dark:text-gray-300 mb-6">
-            This website provides information about our wedding and demonstrates full-stack application architecture. It includes a landing page, multi-event RSVPs, a customizable gift registry, and open-source code available for reuse.
+            An open-source, self-hosted wedding website and event platform built for couples and developers. It combines multi-event RSVPs, a customizable gift registry, interactive seating charts, photo moderation, and scheduled guest broadcasts.
           </p>
           <AccessibleExternalLink
             href="https://github.com/fderuiter/wedding_website"
@@ -162,11 +163,13 @@ const ProjectInfo = () => {
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 sm:p-10 min-w-0 border border-gray-200 dark:border-gray-700">
             <h2 className="text-2xl font-bold mb-4 text-gray-900 dark:text-gray-100 tracking-tight">Architecture Overview</h2>
             <ul className="list-disc pl-6 text-gray-700 dark:text-gray-300 space-y-2">
-              <li><strong>Landing Page:</strong> A responsive landing page featuring a 3D heart animation.</li>
-              <li><strong>Registry Page:</strong> Users can browse, search, and filter gifts with an accompanying administrative interface.</li>
-              <li><strong>API Endpoints:</strong> Server Route Handlers that interact with PostgreSQL and include a product metadata scraper.</li>
-              <li><strong>Data Layer:</strong> Powered by Prisma with portable PostgreSQL database support (compatible with local PostgreSQL, Neon, Supabase, RDS, etc.).</li>
-              <li><strong>Styling:</strong> Styled using Tailwind CSS.</li>
+              <li><strong>Guest Portal &amp; Multi-Event RSVPs:</strong> Household invitation codes, per-event RSVP tracking, dietary notes, and postal address intake.</li>
+              <li><strong>Gift Registry &amp; Group Gifting:</strong> Browse, search, and filter physical gifts or cash funds with URL metadata scraping and administrative controls.</li>
+              <li><strong>Interactive Seating Charts:</strong> Floorplan layout editor with table capacity tracking, household assignments, and guest table lookup.</li>
+              <li><strong>Photo Uploads &amp; Moderation:</strong> Mobile-friendly guest photo gallery with HEIC/HEIF transcoding, local or S3/R2 storage, and admin moderation queues.</li>
+              <li><strong>Scheduled Broadcasts:</strong> Cohort-filtered email and SMS announcements via SMTP, Resend, SendGrid, and Twilio adapters.</li>
+              <li><strong>3D Scenes &amp; Theme Presets:</strong> Interactive React Three Fiber and Rapier 3D keepsake scenes with 2D fallbacks, 5 theme presets, light/dark modes, and automated WCAG 2.2 AA audits.</li>
+              <li><strong>API &amp; Data Layer:</strong> Next.js App Router Route Handlers backed by Prisma and portable PostgreSQL (compatible with local PostgreSQL, Neon, Supabase, RDS, etc.).</li>
               <li><strong>Open Source:</strong> Distributed under the GNU AGPLv3 license.</li>
             </ul>
           </div>

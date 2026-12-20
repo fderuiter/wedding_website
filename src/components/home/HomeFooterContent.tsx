@@ -9,9 +9,10 @@ import { cleanOptionalSetupText } from '@/lib/setupCopy';
 
 export interface HomeFooterContentProps {
   config: PublicAppConfig;
+  compact?: boolean;
 }
 
-export function HomeFooterContent({ config }: HomeFooterContentProps) {
+export function HomeFooterContent({ config, compact = false }: HomeFooterContentProps) {
   const { scene3d } = useTheme();
   const activeAsset = getAssetMetadata(scene3d?.asset);
   const partner1Display = (config.partner1Name || config.brideName || '').trim();
@@ -24,7 +25,7 @@ export function HomeFooterContent({ config }: HomeFooterContentProps) {
         © {new Date().getFullYear()} {partner1Display} &amp; {partner2Display}
         {cleanVenueState ? ` • Designed with ❤️ in ${cleanVenueState}` : ''}
       </p>
-      <p>We look forward to celebrating with you!</p>
+      {!compact && <p>We look forward to celebrating with you!</p>}
       <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
         <Link
           href="/project-info"
@@ -42,7 +43,7 @@ export function HomeFooterContent({ config }: HomeFooterContentProps) {
           Admin Login
         </Link>
       </div>
-      {isFeatureEnabled('interactive3D', config.modules) && (
+      {!compact && isFeatureEnabled('interactive3D', config.modules) && (
         <Link
           href="/heart"
           className="inline-block rounded-full bg-secondary bg-gradient-to-r from-secondary to-primary px-10 py-4 font-medium text-white visited:text-white shadow-lg transition hover:scale-105 hover:shadow-xl"

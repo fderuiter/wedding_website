@@ -179,6 +179,7 @@ describe('DemoToolbar & DemoProvider', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByTestId('demo-toolbar')).not.toBeInTheDocument();
     expect(screen.queryByTestId('demo-showcase-links')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('demo-link-project-info')).not.toBeInTheDocument();
     expect(screen.getByTestId('probe-persona')).toHaveTextContent('none');
     expect(isStaticDemoRuntimeActive()).toBe(false);
   });
@@ -230,20 +231,30 @@ describe('DemoToolbar & DemoProvider', () => {
     }
   });
 
-  it('renders subpath-safe showcase links only when NEXT_PUBLIC_SHOWCASE_PORTALS is true while keeping Star on GitHub persistent', async () => {
+  it('renders subpath-safe showcase links only when NEXT_PUBLIC_SHOWCASE_PORTALS is true while keeping Project Info and Star on GitHub persistent', async () => {
     process.env.NEXT_PUBLIC_BASE_PATH = '/wedding_website/demo';
 
     // Standalone static export without sibling portals mounted
     const standaloneDemo = renderDemoShell(true);
-    await screen.findByTestId('demo-toolbar-toggle');
-    expect(screen.queryByTestId('demo-showcase-links')).not.toBeInTheDocument();
+    const standaloneToggle = await screen.findByTestId('demo-toolbar-toggle');
+    expect(screen.getByTestId('demo-showcase-links')).toBeInTheDocument();
     expect(screen.queryByTestId('demo-link-docs')).not.toBeInTheDocument();
     expect(screen.queryByTestId('demo-link-api')).not.toBeInTheDocument();
     expect(screen.queryByTestId('demo-link-storybook')).not.toBeInTheDocument();
+    expect(screen.getByTestId('demo-link-project-info')).toHaveAttribute('href', '/project-info');
+    expect(screen.getByTestId('demo-link-project-info')).not.toHaveAttribute('aria-current');
     expect(screen.getByTestId('demo-link-github')).toHaveAttribute(
       'href',
       'https://github.com/fderuiter/wedding_website'
     );
+
+    // Collapsed standalone demo still keeps Project Info and Star on GitHub visible
+    fireEvent.click(standaloneToggle);
+    expect(standaloneToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByTestId('demo-link-project-info')).toBeVisible();
+    expect(screen.getByTestId('demo-link-project-info')).toHaveAttribute('href', '/project-info');
+    expect(screen.getByTestId('demo-link-github')).toBeVisible();
+    fireEvent.click(standaloneToggle);
     standaloneDemo.unmount();
 
     // Unified GitHub Pages bundle with sibling portals mounted
@@ -254,6 +265,7 @@ describe('DemoToolbar & DemoProvider', () => {
       const docsLink = screen.getByTestId('demo-link-docs');
       const apiLink = screen.getByTestId('demo-link-api');
       const storybookLink = screen.getByTestId('demo-link-storybook');
+      const projectInfoLink = screen.getByTestId('demo-link-project-info');
       const githubLink = screen.getByTestId('demo-link-github');
 
       expect(screen.queryByTestId('demo-portal-link')).not.toBeInTheDocument();
@@ -267,6 +279,9 @@ describe('DemoToolbar & DemoProvider', () => {
       expect(storybookLink).toHaveAttribute('data-static-demo-bypass', 'true');
       expect(storybookLink).toHaveAttribute('target', '_blank');
       expect(storybookLink).toHaveAttribute('rel', 'noopener noreferrer');
+
+      expect(projectInfoLink).toHaveAttribute('href', '/project-info');
+      expect(projectInfoLink).toHaveTextContent(/Project Info/i);
 
       expect(githubLink).toHaveAttribute('href', 'https://github.com/fderuiter/wedding_website');
       expect(githubLink).toHaveAttribute('data-static-demo-bypass', 'true');
@@ -643,6 +658,8 @@ describe('DemoToolbar & DemoProvider', () => {
       const toggleBtn = await screen.findByTestId('demo-toolbar-toggle');
       expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
       expect(screen.queryByTestId('demo-explore-links')).not.toBeInTheDocument();
+      expect(screen.getByTestId('demo-link-project-info')).toBeVisible();
+      expect(screen.getByTestId('demo-link-project-info')).toHaveAttribute('href', '/project-info');
       expect(screen.getByTestId('demo-link-github')).toBeVisible();
       expect(screen.getByTestId('demo-link-github')).toHaveAttribute(
         'href',
@@ -684,5 +701,24 @@ describe('DemoToolbar & DemoProvider', () => {
         process.env.NEXT_PUBLIC_SHOWCASE_PORTALS = prevShowcasePortals;
       }
     }
+  });
+
+  it('marks demo-link-project-info with aria-current="page" on /project-info and exits setup mode when clicked', async () => {
+    mockPathname = '/project-info/';
+    renderDemoShell(true);
+    expect(await screen.findByTestId('demo-toolbar')).toBeInTheDocument();
+
+    const projectInfoLink = screen.getByTestId('demo-link-project-info');
+    expect(projectInfoLink).toHaveAttribute('href', '/project-info');
+    expect(projectInfoLink).toHaveAttribute('aria-current', 'page');
+
+    // Entering setup mode clears aria-current; clicking exits setup mode and navigates to /project-info
+    fireEvent.click(screen.getByTestId('demo-persona-setup'));
+    expect(projectInfoLink).not.toHaveAttribute('aria-current');
+
+    fireEvent.click(projectInfoLink);
+    expect(screen.getByTestId('demo-persona-guest')).toHaveAttribute('aria-pressed', 'true');
+    expect(mockPush).toHaveBeenCalledWith('/project-info');
+    expect(projectInfoLink).toHaveAttribute('aria-current', 'page');
   });
 });
