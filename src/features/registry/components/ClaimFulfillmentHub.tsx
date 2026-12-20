@@ -16,6 +16,7 @@ import { AccessibleExternalLink } from '@/components/ui/AccessibleExternalLink';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { apiClient, ApiError } from '@/lib/apiClient';
 import { formatCurrency } from '@/utils/intl';
+import { copyTextToClipboard } from '@/utils/clipboard';
 import { useGuestSession } from '../context/GuestSessionContext';
 import { ClaimUnitConfirmationSelect } from './ClaimUnitConfirmationSelect';
 import { ContributorLifecycleBadge } from './ContributorLifecycleBadge';
@@ -508,32 +509,7 @@ export const ClaimFulfillmentHub: React.FC<ClaimFulfillmentHubProps> = ({
 
   const handleCopyShippingAddress = async () => {
     if (!formattedShippingText) return;
-    let copySucceeded = false;
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(formattedShippingText);
-        copySucceeded = true;
-      } catch {
-        // Fallback below
-      }
-    }
-
-    if (!copySucceeded && typeof document !== 'undefined') {
-      try {
-        const textarea = document.createElement('textarea');
-        textarea.value = formattedShippingText;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-        copySucceeded = true;
-      } catch {
-        // Fallback failed
-      }
-    }
+    const copySucceeded = await copyTextToClipboard(formattedShippingText);
 
     if (copySucceeded) {
       setCopiedAddress(true);

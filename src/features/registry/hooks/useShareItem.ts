@@ -2,6 +2,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
+import { copyTextToClipboard } from '@/utils/clipboard';
 import type { RegistryItem } from '../types';
 
 export interface UseShareItemReturn {
@@ -61,29 +62,8 @@ export function useShareItem(item: Pick<RegistryItem, 'id' | 'name'>): UseShareI
         }
       }
 
-      if (!success && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(permalink);
-          success = true;
-        } catch {
-          // Fallback
-        }
-      }
-
-      if (!success && typeof document !== 'undefined') {
-        try {
-          const textarea = document.createElement('textarea');
-          textarea.value = permalink;
-          textarea.style.position = 'fixed';
-          textarea.style.opacity = '0';
-          document.body.appendChild(textarea);
-          textarea.select();
-          document.execCommand('copy');
-          document.body.removeChild(textarea);
-          success = true;
-        } catch {
-          // Fallback failed
-        }
+      if (!success) {
+        success = await copyTextToClipboard(permalink);
       }
 
       if (success) {

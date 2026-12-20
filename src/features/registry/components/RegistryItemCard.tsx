@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/forms';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { formatCurrency, formatDate } from '@/utils/intl';
+import { copyTextToClipboard } from '@/utils/clipboard';
 import { Button } from '@/components/ui/Button';
 import { useDialogRequestClose } from '@/components/ui/Dialog';
 import { useOptionalToast } from '@/components/ui/ToastProvider';
@@ -1593,32 +1594,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
     }
 
     const receiptText = lines.join('\n');
-    let copySucceeded = false;
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(receiptText);
-        copySucceeded = true;
-      } catch {
-        // Fallback to execCommand below
-      }
-    }
-
-    if (!copySucceeded && typeof document !== 'undefined') {
-      try {
-        const textarea = document.createElement('textarea');
-        textarea.value = receiptText;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-        copySucceeded = true;
-      } catch {
-        // Fallback failed
-      }
-    }
+    const copySucceeded = await copyTextToClipboard(receiptText);
 
     if (copySucceeded) {
       setCopiedReceiptKey(activeReceiptKey);
@@ -1650,32 +1626,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
 
   const handleCopyShippingAddress = async () => {
     if (!formattedShippingText) return;
-    let copySucceeded = false;
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(formattedShippingText);
-        copySucceeded = true;
-      } catch {
-        // Fallback below
-      }
-    }
-
-    if (!copySucceeded && typeof document !== 'undefined') {
-      try {
-        const textarea = document.createElement('textarea');
-        textarea.value = formattedShippingText;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-        copySucceeded = true;
-      } catch {
-        // Fallback failed
-      }
-    }
+    const copySucceeded = await copyTextToClipboard(formattedShippingText);
 
     if (copySucceeded) {
       setCopiedAddress(true);
@@ -1696,32 +1647,7 @@ const RegistryItemCard: React.FC<RegistryItemCardProps> = ({
   const handleCopyPaymentHandle = async () => {
     const handleToCopy = (paymentDescriptor.copyValue || effectiveHandleValue || '').trim();
     if (!handleToCopy) return;
-    let copySucceeded = false;
-
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(handleToCopy);
-        copySucceeded = true;
-      } catch {
-        // Fallback below
-      }
-    }
-
-    if (!copySucceeded && typeof document !== 'undefined') {
-      try {
-        const textarea = document.createElement('textarea');
-        textarea.value = handleToCopy;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand('copy');
-        document.body.removeChild(textarea);
-        copySucceeded = true;
-      } catch {
-        // Fallback failed
-      }
-    }
+    const copySucceeded = await copyTextToClipboard(handleToCopy);
 
     if (copySucceeded) {
       setCopiedHandle(true);
