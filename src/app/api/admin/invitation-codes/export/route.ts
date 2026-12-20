@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { prisma } from '@/lib/prisma';
 import { escapeCsvCell } from '@/utils/csv';
+import { parseExtraFieldsOrNull } from '@/utils/extraFields';
 import { resolveRequestOrigin } from '@/utils/hostValidation';
 import {
   matchDietaryCategory,
@@ -42,27 +43,8 @@ type InvitationCodeExportRow = Prisma.InvitationCodeGetPayload<{
   select: typeof INVITATION_CODE_EXPORT_SELECT;
 }>;
 
-function parseExtraFieldsRecord(extraFields: unknown): Record<string, unknown> | null {
-  if (!extraFields) return null;
-
-  let parsed: unknown = extraFields;
-  if (typeof extraFields === 'string') {
-    try {
-      parsed = JSON.parse(extraFields);
-    } catch {
-      return null;
-    }
-  }
-
-  if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-    return parsed as Record<string, unknown>;
-  }
-
-  return null;
-}
-
 function extractPhoneNumber(extraFields: unknown): string {
-  const record = parseExtraFieldsRecord(extraFields);
+  const record = parseExtraFieldsOrNull(extraFields);
   if (!record) return '';
 
   const candidate = [
@@ -91,7 +73,7 @@ function resolveExportPlusOneCount(item: {
     return 0;
   }
 
-  const record = parseExtraFieldsRecord(item.extraFields);
+  const record = parseExtraFieldsOrNull(item.extraFields);
   const hasResponded = Boolean(item.used) || attendanceStatus === 'attending';
 
   if (record && record.plusOneCount !== undefined && record.plusOneCount !== null) {

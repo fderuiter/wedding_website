@@ -1,5 +1,6 @@
 import type { HouseholdMemberDTO, HouseholdMemberRole } from '../schemas';
 import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
+import { parseExtraFieldsOrNull } from '@/utils/extraFields';
 import { splitMemberFullName } from '@/utils/invitationValidation';
 import { OPEN_PLUS_ONE_PLACEHOLDER, isPlaceholderPlusOneName } from '@/utils/rsvpPrompts';
 
@@ -30,24 +31,6 @@ const STANDARD_DIETARY_TAG_SET = new Set([
   'nut-free',
 ]);
 
-function parseExtraFieldsObject(raw: unknown): Record<string, any> | null {
-  if (!raw) return null;
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, any>)
-        : null;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, any>;
-  }
-  return null;
-}
-
 /**
  * Extracts normalized lowercase dietary tags from a tag array, InvitationCode.extraFields,
  * or an item containing extraFields / mealSelections.
@@ -69,11 +52,11 @@ export function extractDietaryTags(source?: unknown): string[] {
     return collected;
   }
 
-  const record = parseExtraFieldsObject(source);
+  const record = parseExtraFieldsOrNull(source);
   if (!record) return [];
 
   const extra =
-    record.extraFields !== undefined ? parseExtraFieldsObject(record.extraFields) ?? record : record;
+    record.extraFields !== undefined ? parseExtraFieldsOrNull(record.extraFields) ?? record : record;
 
   if (Array.isArray(extra.dietaryTags)) {
     extra.dietaryTags.forEach(pushTag);
@@ -208,7 +191,7 @@ export function getAttendanceStatus(item: AttendanceStatusItem): AttendanceStatu
       }
     }
 
-    const extra = parseExtraFieldsObject(rawExtra);
+    const extra = parseExtraFieldsOrNull(rawExtra);
     if (extra) {
       const directStatus = extra.attendanceStatus;
       if (
@@ -280,7 +263,7 @@ export function deriveHouseholdMembersFromInvitation(item: {
   members?: ReadonlyArray<Partial<HouseholdMemberDTO>> | null;
 }): HouseholdMemberDTO[] {
   const inviteId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : 'inv';
-  const extra = parseExtraFieldsObject(item.extraFields);
+  const extra = parseExtraFieldsOrNull(item.extraFields);
   const extraNames =
     extra && Array.isArray(extra.plusOneNames)
       ? extra.plusOneNames
@@ -455,7 +438,7 @@ export function formatGuestPlusOneNames(item: {
       return sortedCompanions.join(', ');
     }
   }
-  const extra = parseExtraFieldsObject(item.extraFields);
+  const extra = parseExtraFieldsOrNull(item.extraFields);
   if (extra && Array.isArray(extra.plusOneNames)) {
     const names = extra.plusOneNames
       .filter((val): val is string => typeof val === 'string')
@@ -489,7 +472,7 @@ export function formatGuestPlusOneNames(item: {
  * Formats guest entrée selections across attending sub-events for CSV exports.
  */
 export function formatGuestMealSelections(item: { extraFields?: unknown }): string {
-  const extra = parseExtraFieldsObject(item.extraFields);
+  const extra = parseExtraFieldsOrNull(item.extraFields);
   if (!extra) return '';
 
   if (typeof extra.mealSummary === 'string' && extra.mealSummary.trim()) {
@@ -546,7 +529,7 @@ export function formatGuestMealSelections(item: { extraFields?: unknown }): stri
  * Formats guest custom RSVP question answers across attending sub-events for CSV exports.
  */
 export function formatGuestCustomAnswers(item: { extraFields?: unknown }): string {
-  const extra = parseExtraFieldsObject(item.extraFields);
+  const extra = parseExtraFieldsOrNull(item.extraFields);
   if (!extra) return '';
 
   if (typeof extra.customAnswersSummary === 'string' && extra.customAnswersSummary.trim()) {
@@ -596,10 +579,10 @@ export function formatGuestCustomAnswers(item: { extraFields?: unknown }): strin
  */
 export function extractHouseholdNotes(source?: unknown): string {
   if (!source) return '';
-  const record = parseExtraFieldsObject(source);
+  const record = parseExtraFieldsOrNull(source);
   if (!record) return '';
   const extra =
-    record.extraFields !== undefined ? parseExtraFieldsObject(record.extraFields) ?? record : record;
+    record.extraFields !== undefined ? parseExtraFieldsOrNull(record.extraFields) ?? record : record;
   return typeof extra.householdNotes === 'string' ? extra.householdNotes.trim() : '';
 }
 

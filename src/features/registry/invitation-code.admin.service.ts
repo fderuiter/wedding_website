@@ -19,6 +19,7 @@ import { executeInTransaction } from '@/lib/transaction';
 import { createAuditSnapshot } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { stripAddressCollectionTag } from '@/utils/addressCollectionTag';
+import { parseExtraFields } from '@/utils/extraFields';
 import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { Prisma } from '@prisma/client';
 import {
@@ -613,7 +614,7 @@ export async function projectHouseholdScalarsInTx(
   };
 
   if (options?.syncExtraPlusOneNames !== false && existingInvite) {
-    const nextExtra = parseExtraObject(existingInvite.extraFields);
+    const nextExtra = parseExtraFields(existingInvite.extraFields, { clone: true });
     const hadPlusOneNames = Array.isArray(nextExtra.plusOneNames);
     if (hadPlusOneNames || projected.namedCompanionNames.length > 0) {
       nextExtra.plusOneNames = projected.namedCompanionNames;
@@ -681,7 +682,7 @@ async function projectHouseholdScalarsBatchInTx(
     let hasExtraFields = false;
     let extraFields: Prisma.InputJsonValue | null = null;
     if (options?.syncExtraPlusOneNames !== false && existingInvite) {
-      const nextExtra = parseExtraObject(existingInvite.extraFields);
+      const nextExtra = parseExtraFields(existingInvite.extraFields, { clone: true });
       const hadPlusOneNames = Array.isArray(nextExtra.plusOneNames);
       if (hadPlusOneNames || projected.namedCompanionNames.length > 0) {
         nextExtra.plusOneNames = projected.namedCompanionNames;
@@ -1283,24 +1284,6 @@ function buildDesiredMembersFromExistingAndScalarPatch(
   }
 
   return desired;
-}
-
-function parseExtraObject(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    } catch {
-      return {};
-    }
-  }
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return { ...(raw as Record<string, unknown>) };
-  }
-  return {};
 }
 
 function areLikelySameHouseholdPerson(
@@ -2042,7 +2025,7 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
         }
       }
 
-      const extraObj = parseExtraObject(record.extraFields);
+      const extraObj = parseExtraFields(record.extraFields);
       const hasExistingLegacyCompanionProjection =
         Array.isArray(extraObj.plusOneNames) || Array.isArray(extraObj.eventRsvps);
       const hasPrimaryNameChange =

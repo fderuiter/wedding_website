@@ -4,26 +4,8 @@ import {
   matchDietaryCategory,
 } from '@/features/registry';
 import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
+import { parseExtraFields } from '@/utils/extraFields';
 import type { BroadcastChannel, BroadcastTargetFilters } from './types';
-
-function parseGuestExtraFields(extraFields: unknown): Record<string, unknown> {
-  if (!extraFields) return {};
-  if (typeof extraFields === 'string') {
-    try {
-      const parsed = JSON.parse(extraFields);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-      return {};
-    } catch {
-      return {};
-    }
-  }
-  if (typeof extraFields === 'object' && !Array.isArray(extraFields)) {
-    return extraFields as Record<string, unknown>;
-  }
-  return {};
-}
 
 interface BroadcastMemberCandidate {
   fullName?: string | null;
@@ -71,7 +53,7 @@ export function getGuestPhone(
   guest: { extraFields?: unknown; members?: unknown } | null | undefined
 ): string {
   if (!guest) return '';
-  const extra = parseGuestExtraFields(guest.extraFields);
+  const extra = parseExtraFields(guest.extraFields);
   const candidates = [extra.phone, extra.mobile, extra.phoneNumber, extra['Phone Number']];
   for (const val of candidates) {
     if (typeof val === 'string' && val.trim()) {

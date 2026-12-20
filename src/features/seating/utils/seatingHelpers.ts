@@ -8,6 +8,7 @@ import {
   ADDRESS_COLLECTION_TAG,
   hasAddressCollectionTag,
 } from '@/utils/addressCollectionTag';
+import { parseExtraFieldsOrNull } from '@/utils/extraFields';
 
 export { ADDRESS_COLLECTION_TAG };
 
@@ -142,25 +143,6 @@ interface TableMealSummary {
   formattedDietary: string;
 }
 
-function normalizeExtraFields(extraFields: unknown): Record<string, unknown> | null {
-  if (!extraFields) return null;
-  if (typeof extraFields === 'string') {
-    try {
-      const parsed = JSON.parse(extraFields);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-  if (typeof extraFields === 'object' && !Array.isArray(extraFields)) {
-    return extraFields as Record<string, unknown>;
-  }
-  return null;
-}
-
 /**
  * Safely derives guest attendance status ('attending' | 'declined' | 'pending')
  * via the public `@/features/registry` barrel helper.
@@ -168,7 +150,7 @@ function normalizeExtraFields(extraFields: unknown): Record<string, unknown> | n
 export function getGuestAttendanceStatus(guest: SeatingGuestCandidate): AttendanceStatus {
   return getAttendanceStatus({
     used: Boolean(guest.used),
-    extraFields: normalizeExtraFields(guest.extraFields),
+    extraFields: parseExtraFieldsOrNull(guest.extraFields),
   });
 }
 
@@ -236,7 +218,7 @@ export function getAttendingHouseholdMembersForSeating(
     return [];
   }
 
-  const extra = normalizeExtraFields(guest.extraFields);
+  const extra = parseExtraFieldsOrNull(guest.extraFields);
   if (extra && Array.isArray(extra.attendingMemberIds) && extra.attendingMemberIds.length > 0) {
     const idSet = new Set(
       extra.attendingMemberIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -435,7 +417,7 @@ function getLegacyGuestPlusOneCount(guest: SeatingPartyGuestCandidate): number {
     return 0;
   }
 
-  const extra = normalizeExtraFields(guest.extraFields);
+  const extra = parseExtraFieldsOrNull(guest.extraFields);
   const explicitExtraCount = extra ? toNonNegativeInt(extra.plusOneCount) : null;
   const rawTopCount = (guest as Record<string, unknown>).plusOneCount;
   const topCount = toNonNegativeInt(rawTopCount);
@@ -582,7 +564,7 @@ function extractRawCompanionNames(guest: SeatingGuestCandidate): Array<string | 
     return [];
   }
 
-  const extra = normalizeExtraFields(guest.extraFields);
+  const extra = parseExtraFieldsOrNull(guest.extraFields);
   let rawNames: string[] = [];
 
   if (extra && Array.isArray(extra.plusOneNames)) {
@@ -776,7 +758,7 @@ export function getDefaultShapeDimensions(shape: string): {
  * or legacy `plusOneFirstName` / `plusOneLastName`.
  */
 export function getGuestPlusOneNamesList(guest: SeatingPartyGuestCandidate): string[] {
-  const extra = normalizeExtraFields(guest.extraFields);
+  const extra = parseExtraFieldsOrNull(guest.extraFields);
   if (extra && Array.isArray(extra.plusOneNames)) {
     const names = extra.plusOneNames
       .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
@@ -852,7 +834,7 @@ function extractAttendeeMeals(
     dietaryNoteHint: null,
   }));
 
-  const extra = normalizeExtraFields(guest.extraFields);
+  const extra = parseExtraFieldsOrNull(guest.extraFields);
   if (!extra) return results;
 
   // 1. Structured `extraFields.mealSelections` synced from SubEventService
@@ -1010,7 +992,7 @@ function resolveRelationalMemberMealAndNotes(
 
   pushUniqueNote(member.dietaryNotes);
 
-  const extra = normalizeExtraFields(guest.extraFields);
+  const extra = parseExtraFieldsOrNull(guest.extraFields);
   const structuredMealLookup = new Map<
     string,
     { label: string; dietaryTags: string[] }

@@ -11,6 +11,7 @@ import {
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { executeInTransaction } from '@/lib/transaction';
 import { ApiError } from '@/utils/ApiError';
+import { parseExtraFields } from '@/utils/extraFields';
 import {
   evaluateRsvpCutoff,
   type RsvpCutoffConfigInput,
@@ -115,25 +116,6 @@ function mapDbMemberRsvps(
       };
     })
     .filter((entry) => Boolean(entry.householdMemberId));
-}
-
-function parseExtraFieldsObject(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-      return {};
-    } catch {
-      return {};
-    }
-  }
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  return {};
 }
 
 function splitFullName(fullName: string): { firstName: string | null; lastName: string | null } {
@@ -577,7 +559,7 @@ export class SubEventService {
       return null;
     }
 
-    const extra = parseExtraFieldsObject(invite.extraFields);
+    const extra = parseExtraFields(invite.extraFields);
     if (extra.rsvpDraft && typeof extra.rsvpDraft === 'object' && !Array.isArray(extra.rsvpDraft)) {
       return extra.rsvpDraft as RsvpDraftData;
     }
@@ -618,7 +600,7 @@ export class SubEventService {
 
     await this.assertRsvpsOpen(now);
 
-    const existingExtra = parseExtraFieldsObject(invite.extraFields);
+    const existingExtra = parseExtraFields(invite.extraFields);
     const nextExtra: Record<string, unknown> = { ...existingExtra };
 
     if (patch.clear) {
@@ -2765,7 +2747,7 @@ export class SubEventService {
           })
           .join(' | ');
 
-        const existingExtra = parseExtraFieldsObject(existingInvite?.extraFields);
+        const existingExtra = parseExtraFields(existingInvite?.extraFields);
         const cleanedExtra = { ...existingExtra };
         if (
           cleanedExtra.rsvpDraft &&
@@ -3757,7 +3739,7 @@ export class SubEventService {
         .filter(Boolean)
         .join(' ')
         .trim();
-      const extra = parseExtraFieldsObject(c.extraFields);
+      const extra = parseExtraFields(c.extraFields);
       const extraPlusOneNames = Array.isArray(extra.plusOneNames)
         ? extra.plusOneNames
           .filter((v): v is string => typeof v === 'string')
@@ -4204,7 +4186,7 @@ export class SubEventService {
         status = getAttendanceStatus(inv);
       }
 
-      const extra = parseExtraFieldsObject(inv.extraFields);
+      const extra = parseExtraFields(inv.extraFields);
       const memberCount =
         typeof inv._count?.members === 'number'
           ? inv._count.members
@@ -5851,7 +5833,7 @@ export class SubEventService {
         status = getAttendanceStatus(inv);
       }
 
-      const extra = parseExtraFieldsObject(inv.extraFields);
+      const extra = parseExtraFields(inv.extraFields);
       const invMembers: HouseholdMemberDTO[] = Array.isArray(inv.members) ? inv.members : [];
       const invMemberById = new Map<string, HouseholdMemberDTO>(invMembers.map((m) => [m.id, m]));
       const allocatedPlusOnes =
@@ -6352,7 +6334,7 @@ export class SubEventService {
         const guestRsvps = rsvpsByInviteId.get(inv.id) || [];
         if (guestRsvps.length > 0) continue;
         if (getAttendanceStatus(inv) === 'declined') continue;
-        const extra = parseExtraFieldsObject(inv.extraFields);
+        const extra = parseExtraFields(inv.extraFields);
         if (!Array.isArray(extra.mealSelections)) continue;
         for (const entry of extra.mealSelections) {
           if (!entry || typeof entry !== 'object') continue;
@@ -6429,7 +6411,7 @@ export class SubEventService {
           plusOneFirstName: invite.plusOneFirstName ?? null,
           plusOneLastName: invite.plusOneLastName ?? null,
           dietaryNotes: invite.dietaryNotes ?? null,
-          extraFields: parseExtraFieldsObject(invite.extraFields),
+          extraFields: parseExtraFields(invite.extraFields),
         },
         subEvents: seed.subEvents.map((se) => ({
           id: se.id,
@@ -6499,7 +6481,7 @@ export class SubEventService {
         plusOneFirstName: invite.plusOneFirstName ?? null,
         plusOneLastName: invite.plusOneLastName ?? null,
         dietaryNotes: invite.dietaryNotes ?? null,
-        extraFields: parseExtraFieldsObject(invite.extraFields),
+        extraFields: parseExtraFields(invite.extraFields),
       },
       members: deriveHouseholdMembersFromInvitation({
         ...invite,
@@ -6557,7 +6539,7 @@ export class SubEventService {
     dietaryNotes: string | null;
     extraFields: Record<string, unknown>;
   } {
-    const existingExtra = parseExtraFieldsObject(invite.extraFields);
+    const existingExtra = parseExtraFields(invite.extraFields);
     const existingUsedAt =
       invite.usedAt instanceof Date && !Number.isNaN(invite.usedAt.getTime())
         ? invite.usedAt

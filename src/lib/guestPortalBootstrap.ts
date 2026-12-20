@@ -8,28 +8,11 @@ import {
   type GuestBootstrapHouseholdMember,
   type GuestWorkspaceBootstrapSnapshot,
 } from '@/types/guestBootstrap';
+import { parseExtraFields } from '@/utils/extraFields';
 import { evaluateRsvpCutoff } from '@/utils/rsvpDeadline';
 import type { RsvpDraftData } from '@/utils/rsvpPrompts';
 
 export { isBootstrapFlagEnabled };
-
-function parseExtraObject(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : {};
-    } catch {
-      return {};
-    }
-  }
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  return {};
-}
 
 function normalizeBootstrapMembers(
   rawMembers: unknown
@@ -105,7 +88,7 @@ export async function buildGuestWorkspaceBootstrap(
 
   let rsvpDraft: RsvpDraftData | null = fallbackRsvpDraft;
   if (hydrated) {
-    const extraRecord = parseExtraObject(hydrated.extraFields);
+    const extraRecord = parseExtraFields(hydrated.extraFields);
     rsvpDraft =
       extraRecord.rsvpDraft &&
       typeof extraRecord.rsvpDraft === 'object' &&
