@@ -323,7 +323,7 @@ jobs:
 
           bash scripts/release-integrity.sh extract-changelog-notes \
             "$TARGET_CHANGELOG" \
-            "$TAG_NAME" \
+            "$EXPECTED_VERSION" \
             /tmp/release-bundle/release-notes.md
 
           {
