@@ -1361,7 +1361,7 @@ describe('verify-deployment-runbooks', () => {
       changelogPath,
       fs
         .readFileSync(changelogPath, 'utf8')
-        .replace('> **Adopter Action Required**: Yes', '> **Adopter Action Required**: No')
+        .replace(/> \*\*Adopter Action Required\*\*: Yes/g, '> **Adopter Action Required**: No')
     );
 
     const exportRoutePath = path.join(tempDir, 'src/app/api/admin/maintenance/export/route.ts');

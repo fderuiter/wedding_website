@@ -3826,11 +3826,37 @@ process.exit(1);
       });
       expect(prepRes.status).toBe(0);
 
+      const renderedOverlayPath = path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml');
+      const renderedOverlay = fs.readFileSync(renderedOverlayPath, 'utf8');
+      expect(renderedOverlay).toContain(`image: ghcr.io/fderuiter/wedding_website@${indexDigest}`);
+      expect(
+        renderedOverlay.match(
+          new RegExp(`image: ghcr\\.io/fderuiter/wedding_website@${indexDigest}`, 'g')
+        ) ?? []
+      ).toHaveLength(2);
+      expect(renderedOverlay).not.toContain(':latest');
+      expect(renderedOverlay).not.toContain('${');
+
+      const releaseNotesContent = fs.readFileSync(
+        path.join(releaseBundleDir, 'release-notes.md'),
+        'utf8'
+      );
+      expect(releaseNotesContent).toContain(
+        `pinned to \`ghcr.io/fderuiter/wedding_website@${indexDigest}\``
+      );
+
+      const verifyPublishEnv = {
+        ...process.env,
+        TAG_NAME: 'v0.2.0',
+        INDEX_DIGEST: indexDigest,
+        REPO: 'fderuiter/wedding_website',
+      };
+
       // Checkout-free publish-release verification succeeds on untampered bundle
       const verifyOkRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyPublishScript!], {
         cwd: tempDir,
         encoding: 'utf8',
-        env: { ...process.env, TAG_NAME: 'v0.2.0' },
+        env: verifyPublishEnv,
       });
       expect(verifyOkRes.status).toBe(0);
       const releaseSumsContent = fs.readFileSync(
@@ -3840,28 +3866,91 @@ process.exit(1);
       expect(releaseSumsContent).toContain('  docker-compose.ghcr.yml');
 
       // Tampering with docker-compose.ghcr.yml fails checkout-free publish-release verification before signing/publishing
-      const origGhcrOverlay = fs.readFileSync(
-        path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml'),
-        'utf8'
-      );
-      fs.writeFileSync(
-        path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml'),
-        `${origGhcrOverlay}\n# tampered\n`
-      );
+      const origGhcrOverlay = fs.readFileSync(renderedOverlayPath, 'utf8');
+      fs.writeFileSync(renderedOverlayPath, `${origGhcrOverlay}\n# tampered\n`);
       const verifyOverlayTamperRes = spawnSync(
         'bash',
         ['-eo', 'pipefail', '-c', verifyPublishScript!],
         {
           cwd: tempDir,
           encoding: 'utf8',
-          env: { ...process.env, TAG_NAME: 'v0.2.0' },
+          env: verifyPublishEnv,
         }
       );
       expect(verifyOverlayTamperRes.status).not.toBe(0);
-      fs.writeFileSync(
-        path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml'),
-        origGhcrOverlay
+
+      // Even if SHA256SUMS is recomputed to match an unpinned or wrong-digest overlay, publish-release rejects it before signing
+      const origSums = fs.readFileSync(path.join(releaseBundleDir, 'assets', 'SHA256SUMS'), 'utf8');
+      const unpinnedOverlay = origGhcrOverlay.replaceAll(
+        `@${indexDigest}`,
+        '${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}'
       );
+      fs.writeFileSync(renderedOverlayPath, unpinnedOverlay);
+      execFileSync(
+        'bash',
+        [
+          integrityScript,
+          'generate-sums',
+          '--dir',
+          path.join(releaseBundleDir, 'assets'),
+          '--output',
+          path.join(releaseBundleDir, 'assets', 'SHA256SUMS'),
+          'docker-compose.ghcr.yml',
+          'sbom-amd64.spdx.json',
+          'sbom-arm64.spdx.json',
+          'sbom-index.spdx.json',
+          'wedding-website-v0.2.0.tar.gz',
+        ],
+        { cwd: releaseRepoDir }
+      );
+      const verifyUnpinnedOverlayRes = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', verifyPublishScript!],
+        {
+          cwd: tempDir,
+          encoding: 'utf8',
+          env: verifyPublishEnv,
+        }
+      );
+      expect(verifyUnpinnedOverlayRes.status).not.toBe(0);
+
+      // Wrong digest also fails publish-release verification even with matching SHA256SUMS
+      const wrongDigest = `sha256:${'9'.repeat(64)}`;
+      fs.writeFileSync(
+        renderedOverlayPath,
+        origGhcrOverlay.replaceAll(indexDigest, wrongDigest)
+      );
+      execFileSync(
+        'bash',
+        [
+          integrityScript,
+          'generate-sums',
+          '--dir',
+          path.join(releaseBundleDir, 'assets'),
+          '--output',
+          path.join(releaseBundleDir, 'assets', 'SHA256SUMS'),
+          'docker-compose.ghcr.yml',
+          'sbom-amd64.spdx.json',
+          'sbom-arm64.spdx.json',
+          'sbom-index.spdx.json',
+          'wedding-website-v0.2.0.tar.gz',
+        ],
+        { cwd: releaseRepoDir }
+      );
+      const verifyWrongDigestRes = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', verifyPublishScript!],
+        {
+          cwd: tempDir,
+          encoding: 'utf8',
+          env: verifyPublishEnv,
+        }
+      );
+      expect(verifyWrongDigestRes.status).not.toBe(0);
+
+      // Restore original overlay and SHA256SUMS
+      fs.writeFileSync(renderedOverlayPath, origGhcrOverlay);
+      fs.writeFileSync(path.join(releaseBundleDir, 'assets', 'SHA256SUMS'), origSums);
 
       // Tampering with sbom-index.spdx.json fails checkout-free publish-release verification before signing/publishing
       const origIndexSbom = fs.readFileSync(
@@ -3875,7 +3964,7 @@ process.exit(1);
       const verifyTamperRes = spawnSync('bash', ['-eo', 'pipefail', '-c', verifyPublishScript!], {
         cwd: tempDir,
         encoding: 'utf8',
-        env: { ...process.env, TAG_NAME: 'v0.2.0' },
+        env: verifyPublishEnv,
       });
       expect(verifyTamperRes.status).not.toBe(0);
       fs.writeFileSync(
@@ -5833,6 +5922,53 @@ process.exit(1);
       expect(validResult.stdout).toContain(
         'GHCR and GitHub Release parity verified for fderuiter/wedding_website (v2.1.0 and latest).'
       );
+
+      // 7. Digest-pinned release overlay passes anonymous multi-platform parity verification
+      const pinnedDigest = `sha256:${'5'.repeat(64)}`;
+      fs.writeFileSync(
+        path.join(fixtureDir, 'docker-compose.ghcr.yml'),
+        [
+          'services:',
+          '  migration:',
+          `    image: ghcr.io/fderuiter/wedding_website@${pinnedDigest}`,
+          '    pull_policy: always',
+          '  app:',
+          '    build: !reset null',
+          `    image: ghcr.io/fderuiter/wedding_website@${pinnedDigest}`,
+          '    pull_policy: always',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: multiPlatformIndex },
+        [pinnedDigest]: { status: 200, body: multiPlatformIndex },
+      };
+      const digestPinnedResult = await runParity();
+      expect(digestPinnedResult.status).toBe(0);
+      expect(digestPinnedResult.stdout).toContain(
+        `Verified anonymous pullability for ghcr.io/fderuiter/wedding_website@${pinnedDigest}`
+      );
+
+      // 8. Mismatched migration/app image references fail parity verification
+      fs.writeFileSync(
+        path.join(fixtureDir, 'docker-compose.ghcr.yml'),
+        [
+          'services:',
+          '  migration:',
+          `    image: ghcr.io/fderuiter/wedding_website@${pinnedDigest}`,
+          '    pull_policy: always',
+          '  app:',
+          '    build: !reset null',
+          '    image: ghcr.io/fderuiter/wedding_website${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}',
+          '    pull_policy: always',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      const mismatchedResult = await runParity();
+      expect(mismatchedResult.status).not.toBe(0);
+      expect(mismatchedResult.stderr).toContain('services disagree on GHCR image reference');
     } finally {
       fs.rmSync(fixtureDir, { recursive: true, force: true });
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));

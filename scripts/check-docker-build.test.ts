@@ -1730,7 +1730,8 @@ describe('check-docker-build', () => {
     );
   });
 
-  it('allows the parameterized first-party GHCR image and !reset build clear in docker-compose.ghcr.yml while rejecting unpinned third-party images and forbidden builds', () => {
+  it('allows the fail-closed WEDDING_IMAGE_REF template and literal @sha256 digests in docker-compose.ghcr.yml while rejecting :latest, WEDDING_IMAGE_TAG, unpinned third-party images, and forbidden builds', () => {
+    const validGhcrDigest = `sha256:${'a'.repeat(64)}`;
     fs.writeFileSync(
       path.join(tempDir, 'docker-compose.yml'),
       [
@@ -1750,6 +1751,43 @@ describe('check-docker-build', () => {
       ].join('\n')
     );
 
+    // 1. Fail-closed WEDDING_IMAGE_REF template passes
+    fs.writeFileSync(
+      path.join(tempDir, 'docker-compose.ghcr.yml'),
+      [
+        'services:',
+        '  migration:',
+        '    image: ghcr.io/fderuiter/wedding_website${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}',
+        '    pull_policy: always',
+        '  app:',
+        '    build: !reset null',
+        '    image: ghcr.io/fderuiter/wedding_website${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}',
+        '    pull_policy: always',
+        '',
+      ].join('\n')
+    );
+
+    expect(checkDockerBuild(tempDir).violations).toEqual([]);
+
+    // 2. Literal immutable @sha256 digest pin passes
+    fs.writeFileSync(
+      path.join(tempDir, 'docker-compose.ghcr.yml'),
+      [
+        'services:',
+        '  migration:',
+        `    image: ghcr.io/fderuiter/wedding_website@${validGhcrDigest}`,
+        '    pull_policy: always',
+        '  app:',
+        '    build: !reset null',
+        `    image: ghcr.io/fderuiter/wedding_website@${validGhcrDigest}`,
+        '    pull_policy: always',
+        '',
+      ].join('\n')
+    );
+
+    expect(checkDockerBuild(tempDir).violations).toEqual([]);
+
+    // 3. Mutable :latest default and legacy :${WEDDING_IMAGE_TAG:-latest} are rejected
     fs.writeFileSync(
       path.join(tempDir, 'docker-compose.ghcr.yml'),
       [
@@ -1759,14 +1797,27 @@ describe('check-docker-build', () => {
         '    pull_policy: always',
         '  app:',
         '    build: !reset null',
-        '    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}',
+        '    image: ghcr.io/fderuiter/wedding_website:latest',
         '    pull_policy: always',
         '',
       ].join('\n')
     );
 
-    expect(checkDockerBuild(tempDir).violations).toEqual([]);
+    const mutableResult = checkDockerBuild(tempDir);
+    expect(mutableResult.violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: 'docker-compose.ghcr.yml',
+          imageRef: 'ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}',
+        }),
+        expect.objectContaining({
+          filePath: 'docker-compose.ghcr.yml',
+          imageRef: 'ghcr.io/fderuiter/wedding_website:latest',
+        }),
+      ])
+    );
 
+    // 4. Forbidden migration build and unpinned third-party sidecar are rejected
     fs.writeFileSync(
       path.join(tempDir, 'docker-compose.ghcr.yml'),
       [
@@ -1774,7 +1825,7 @@ describe('check-docker-build', () => {
         '  migration:',
         '    build:',
         '      context: .',
-        '    image: ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}',
+        '    image: ghcr.io/fderuiter/wedding_website${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}',
         '    pull_policy: always',
         '  sidecar:',
         '    image: alpine:latest',

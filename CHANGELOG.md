@@ -16,7 +16,16 @@ Release entries distinguish between:
 
 ## [Unreleased]
 
-> **Adopter Action Required**: No
+> **Adopter Action Required**: Yes (Git-clone deployments using `docker-compose.ghcr.yml` must replace `WEDDING_IMAGE_TAG` with required `WEDDING_IMAGE_REF`, e.g., `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` or `WEDDING_IMAGE_REF=:v2.1.0`; GitHub Release `docker-compose.ghcr.yml` assets are now pinned to the immutable OCI index digest automatically)
+
+### 🐳 Deployment & Infrastructure Changes
+
+- Pinned the attested `docker-compose.ghcr.yml` GitHub Release asset in [`.github/workflows/release.yml`](./.github/workflows/release.yml) (`prepare-release` and checkout-free `publish-release` verification) to the exact multi-platform OCI index digest (`ghcr.io/fderuiter/wedding_website@sha256:<64-hex>`) verified by SLSA provenance and `SHA256SUMS`.
+- Switched [`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml) from `:${WEDDING_IMAGE_TAG:-latest}` to fail-closed `${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}` and tightened [`scripts/check-docker-build.ts`](./scripts/check-docker-build.ts) and [`scripts/verify-ghcr-release-parity.sh`](./scripts/verify-ghcr-release-parity.sh) to eliminate silent `:latest` pulls.
+
+### ⚠️ Breaking Changes & Migration Guide
+
+- **Git-Clone `docker-compose.ghcr.yml` Invocations**: Replace `WEDDING_IMAGE_TAG=<tag>` with `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` (recommended) or `WEDDING_IMAGE_REF=:<tag>` in `.env` or your shell. Running `docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d` from a git clone without `WEDDING_IMAGE_REF` now fails fast instead of pulling `:latest`. Operators deploying the attested `docker-compose.ghcr.yml` asset downloaded from a GitHub Release do not need to set `WEDDING_IMAGE_REF`.
 
 ---
 

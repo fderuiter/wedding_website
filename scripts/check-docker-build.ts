@@ -891,7 +891,10 @@ const COMPOSE_YAML_CUSTOM_TAGS = [
 ];
 
 const ALLOWED_GHCR_OVERLAY_IMAGE_REF =
-  'ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}';
+  'ghcr.io/fderuiter/wedding_website${WEDDING_IMAGE_REF:?Set WEDDING_IMAGE_REF to @sha256:<digest> or :<tag>}';
+
+const ALLOWED_GHCR_OVERLAY_DIGEST_REGEX =
+  /^ghcr\.io\/fderuiter\/wedding_website@sha256:[a-f0-9]{64}$/;
 
 const ALLOWED_GHCR_OVERLAY_SERVICES = new Set(['migration', 'app']);
 
@@ -1109,12 +1112,33 @@ function checkDockerComposeFile(
         continue;
       }
 
-      if (
-        relPath === 'docker-compose.ghcr.yml' &&
-        ALLOWED_GHCR_OVERLAY_SERVICES.has(serviceName) &&
-        imageNode.value.trim() === ALLOWED_GHCR_OVERLAY_IMAGE_REF &&
-        pullPolicyVal === 'always'
-      ) {
+      if (relPath === 'docker-compose.ghcr.yml' && ALLOWED_GHCR_OVERLAY_SERVICES.has(serviceName)) {
+        const trimmedImage = imageNode.value.trim();
+        if (trimmedImage === ALLOWED_GHCR_OVERLAY_IMAGE_REF && pullPolicyVal === 'always') {
+          continue;
+        }
+        const offset = imageNode.range?.[0] ?? 0;
+        const lineNumber = lineCounter.linePos(offset).line;
+        const lineContent = (lines[lineNumber - 1] ?? '').trim();
+        if (ALLOWED_GHCR_OVERLAY_DIGEST_REGEX.test(trimmedImage)) {
+          validateExternalImageRef(
+            trimmedImage,
+            relPath,
+            lineNumber,
+            lineContent,
+            violations,
+            pinnedOccurrences
+          );
+          continue;
+        }
+        violations.push({
+          filePath: relPath,
+          lineNumber,
+          lineContent,
+          imageRef: trimmedImage,
+          reason:
+            `docker-compose.ghcr.yml service "${serviceName}" must use "${ALLOWED_GHCR_OVERLAY_IMAGE_REF}" (with pull_policy: always) or an immutable "ghcr.io/fderuiter/wedding_website@sha256:<64-hex>" digest (found "${trimmedImage}").`,
+        });
         continue;
       }
 

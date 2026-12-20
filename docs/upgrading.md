@@ -106,8 +106,11 @@ Choose the track matching your deployment topology (**Track A: Docker Compose**,
 # 1. Validate local .env against production & Docker Compose ":?" guards (see Step 7)
 npx tsx scripts/preflight-env.ts --mode production --env-file .env
 
-# 2a. Prebuilt GHCR overlay (recommended for zero local builds; optionally set WEDDING_IMAGE_TAG=v2.1.0)
+# 2a. Prebuilt GHCR overlay (recommended for zero local builds)
+#     - Using the digest-pinned docker-compose.ghcr.yml asset from a verified GitHub Release:
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+#     - Or from a git clone, set WEDDING_IMAGE_REF=@sha256:<64-hex-digest> (recommended) or WEDDING_IMAGE_REF=:v2.1.0:
+#       WEDDING_IMAGE_REF=@sha256:<64-hex-digest> docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 
 # 2b. Local source build (preserves db_data & uploads_data while running migration before app)
 docker compose up -d --build
