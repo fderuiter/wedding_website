@@ -24,8 +24,9 @@ To preview the interactive static showcase without Docker or PostgreSQL, run `np
 
 ## Before Filing an Issue
 
-1. **Check Existing Issues:** Review [open issues](https://github.com/fderuiter/wedding_website/issues) before creating a new report or proposal so duplicate discussions stay consolidated.
-2. **Use the Issue Forms:** When opening a new issue, select the matching YAML Issue Form in [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE) ([`Bug Report`](./.github/ISSUE_TEMPLATE/bug_report.yml), [`Feature Request`](./.github/ISSUE_TEMPLATE/feature_request.yml), [`Deployment Support`](./.github/ISSUE_TEMPLATE/deployment_support.yml), [`Documentation Improvement`](./.github/ISSUE_TEMPLATE/documentation.yml), or [`Accessibility & UX`](./.github/ISSUE_TEMPLATE/accessibility_ux.yml)).
+1. **Ask Questions in Discussions:** For self-hosting, deployment, or configuration questions, start a thread in [GitHub Discussions](https://github.com/fderuiter/wedding_website/discussions) instead of opening an issue.
+2. **Check Existing Issues:** Review [open issues](https://github.com/fderuiter/wedding_website/issues) before creating a new report or proposal so duplicate discussions stay consolidated.
+3. **Use the Issue Forms:** When opening a new issue, select the matching YAML Issue Form in [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE) ([`Bug Report`](./.github/ISSUE_TEMPLATE/bug_report.yml), [`Feature Request`](./.github/ISSUE_TEMPLATE/feature_request.yml), [`Deployment Support`](./.github/ISSUE_TEMPLATE/deployment_support.yml), [`Documentation Improvement`](./.github/ISSUE_TEMPLATE/documentation.yml), or [`Accessibility & UX`](./.github/ISSUE_TEMPLATE/accessibility_ux.yml)).
 
 ## Development Workflow
 
