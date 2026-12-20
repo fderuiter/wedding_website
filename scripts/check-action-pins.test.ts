@@ -2478,4 +2478,161 @@ describe('check-action-pins', () => {
 
     expect(checkActionPins(workflowsDir).violations).toEqual([]);
   });
+
+  it('enforces all action-identity policies case-insensitively while preserving original uses casing in diagnostics', () => {
+    const checkoutSha = '3d3c42e5aac5ba805825da76410c181273ba90b1';
+    const githubScriptSha = 'ed597411d8f924073f98dfc5c65a23a2325f34cd';
+    const dockerLoginSha = 'c94ce9fb468520275223c153574b00df6fe4bcc9';
+    const runtimeSha = '1b1b88a7a7a6a1a4b68c9a8d402685602d73f337';
+    const deployPagesSha = 'd6db90164ac5ed86f2b6aed7e0febac5b3c0c03e';
+    const cacheSha = '5a3cc84eff668545956fd180a8a553ed6d5e0d41';
+    const buildPushSha = '10e5be3b05d86f2b6aed7e0febac5b3c0c03e111';
+    const extraSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+    const mixedCompositeDir = path.join(
+      tempDir,
+      '.github',
+      'actions',
+      'mixed-case-helper'
+    );
+    fs.mkdirSync(mixedCompositeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(mixedCompositeDir, 'action.yml'),
+      [
+        'name: Mixed Case Composite Helper',
+        'runs:',
+        '  using: composite',
+        '  steps:',
+        `    - uses: Actions/Checkout@${checkoutSha} # v7.0.1`,
+        `    - uses: Actions/Deploy-Pages@${deployPagesSha} # v4.0.5`,
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'mixed-case-policies.yml'),
+      [
+        'name: Mixed Case Policy Violations',
+        'on:',
+        '  pull_request:',
+        'permissions:',
+        '  contents: write',
+        'jobs:',
+        '  mixed:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        `      - uses: Actions/Checkout@${checkoutSha} # v7.0.1`,
+        `      - uses: Actions/Checkout-Extra@${extraSha} # v1.0.0`,
+        `      - uses: Actions/GitHub-Script@${githubScriptSha} # v7.0.1`,
+        '        with:',
+        '          script: |',
+        '            console.log("${{ github.ref }}")',
+        `      - uses: Docker/Login-Action@${dockerLoginSha} # v3.4.0`,
+        `      - uses: Crazy-Max/GHAction-GitHub-Runtime@${runtimeSha} # v3.0.0`,
+        `      - uses: Actions/Deploy-Pages@${deployPagesSha} # v4.0.5`,
+        '      - uses: ./.github/actions/mixed-case-helper',
+        '',
+      ].join('\n')
+    );
+
+    fs.writeFileSync(
+      path.join(workflowsDir, 'publish-artifact.yml'),
+      [
+        'name: Publish Artifact Mixed Case',
+        'on:',
+        '  workflow_dispatch:',
+        'permissions:',
+        '  contents: read',
+        'jobs:',
+        '  build:',
+        '    runs-on: ubuntu-latest',
+        '    timeout-minutes: 10',
+        '    steps:',
+        `      - uses: Actions/Cache@${cacheSha} # v4.2.0`,
+        '        with:',
+        '          path: ~/.npm',
+        '          key: shared-cache-key',
+        '          restore-keys: |',
+        '            shared-cache-',
+        `      - uses: Docker/Build-Push-Action@${buildPushSha} # v6.15.0`,
+        '        with:',
+        '          cache-from: type=gha,scope=shared-build',
+        '          cache-to: type=gha,mode=max',
+        '',
+      ].join('\n')
+    );
+
+    const { violations } = checkActionPins(workflowsDir);
+
+    expect(violations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          filePath: '.github/workflows/mixed-case-policies.yml',
+          actionRef: `Actions/Checkout@${checkoutSha}`,
+          reason: expect.stringContaining('persist-credentials: false'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/mixed-case-policies.yml',
+          actionRef: 'jobs.mixed.permissions',
+          reason: expect.stringContaining('executes actions/checkout on pull_request'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/mixed-case-policies.yml',
+          actionRef: 'jobs.mixed.steps[2].with.script',
+          reason: expect.stringContaining('actions/github-script'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/mixed-case-policies.yml',
+          actionRef: `Docker/Login-Action@${dockerLoginSha}`,
+          reason: expect.stringContaining('docker/login-action'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/mixed-case-policies.yml',
+          actionRef: `Crazy-Max/GHAction-GitHub-Runtime@${runtimeSha}`,
+          reason: expect.stringContaining('crazy-max/ghaction-github-runtime'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/mixed-case-policies.yml',
+          actionRef: `Actions/Deploy-Pages@${deployPagesSha}`,
+          reason: expect.stringContaining('actions/deploy-pages'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/mixed-case-helper/action.yml',
+          actionRef: `Actions/Checkout@${checkoutSha}`,
+          reason: expect.stringContaining('persist-credentials: false'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/actions/mixed-case-helper/action.yml',
+          actionRef: `Actions/Deploy-Pages@${deployPagesSha}`,
+          reason: expect.stringContaining('actions/deploy-pages'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/publish-artifact.yml',
+          actionRef: `Actions/Cache@${cacheSha}`,
+          reason: expect.stringContaining('release-'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/publish-artifact.yml',
+          actionRef: `Actions/Cache@${cacheSha}`,
+          reason: expect.stringContaining('restore-keys'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/publish-artifact.yml',
+          actionRef: `Docker/Build-Push-Action@${buildPushSha}`,
+          reason: expect.stringContaining('"cache-from"'),
+        }),
+        expect.objectContaining({
+          filePath: '.github/workflows/publish-artifact.yml',
+          actionRef: `Docker/Build-Push-Action@${buildPushSha}`,
+          reason: expect.stringContaining('"cache-to"'),
+        }),
+      ])
+    );
+
+    // Ensure unrelated suffix repository did not trigger actions/checkout rules
+    expect(
+      violations.some((v) => v.actionRef.includes('Actions/Checkout-Extra'))
+    ).toBe(false);
+  });
 });
