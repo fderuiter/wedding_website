@@ -90,4 +90,6 @@ docs-portal/guides
 docs-portal/public/docs/
 docs-portal/public/openapi.json
 docs-portal/public/robots.txt
+docs-portal/public/llms.txt
+docs-portal/public/llms-full.txt
 

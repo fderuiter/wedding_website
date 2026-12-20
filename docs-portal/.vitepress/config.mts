@@ -6,10 +6,12 @@ import { ARCHITECTURAL_DOCS } from '../../scripts/check-doc-links';
 const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
 
 const SITE_TITLE = 'Wedding Platform — Self-Hosted Wedding Website & Custom Gift Registry';
+const SOFTWARE_APPLICATION_NAME = 'Wedding Website & Custom Registry';
 const SITE_DESCRIPTION =
   'Open-source, self-hosted wedding website and custom gift registry with 0% fees, multi-event RSVPs, interactive seating charts, and photo moderation built with Next.js and PostgreSQL.';
 const DEFAULT_SITE_ORIGIN = 'https://fderuiter.github.io';
 const REPO_URL = 'https://github.com/fderuiter/wedding_website';
+const LICENSE_URL = 'https://www.gnu.org/licenses/agpl-3.0.html';
 
 export function normalizeBasePath(rawBase?: string): string {
   const normalized = (rawBase ?? '').trim().replace(/\/+/g, '/').replace(/^\/+|\/+$/g, '');
@@ -97,7 +99,7 @@ export default withMermaid(
           : SITE_TITLE;
       const pageDescription = pageData.description || context.description || SITE_DESCRIPTION;
 
-      return [
+      const headTags: HeadConfig[] = [
         ['link', { rel: 'canonical', href: canonicalUrl }],
         ['meta', { property: 'og:type', content: isHome ? 'website' : 'article' }],
         ['meta', { property: 'og:site_name', content: SITE_TITLE }],
@@ -112,6 +114,30 @@ export default withMermaid(
         ['meta', { name: 'twitter:description', content: pageDescription }],
         ['meta', { name: 'twitter:image', content: socialPreviewUrl }]
       ];
+
+      if (isHome) {
+        const rootJsonLd = {
+          '@context': 'https://schema.org',
+          '@type': 'SoftwareApplication',
+          name: SOFTWARE_APPLICATION_NAME,
+          applicationCategory: 'WebApplication',
+          operatingSystem: 'Web, Docker, Node.js',
+          description: pageDescription,
+          url: canonicalUrl,
+          image: socialPreviewUrl,
+          license: LICENSE_URL,
+          codeRepository: REPO_URL,
+          offers: {
+            '@type': 'Offer',
+            price: '0',
+            priceCurrency: 'USD'
+          }
+        };
+        const serializedJsonLd = JSON.stringify(rootJsonLd).replace(/</g, '\\u003c');
+        headTags.push(['script', { type: 'application/ld+json' }, serializedJsonLd]);
+      }
+
+      return headTags;
     },
     ignoreDeadLinks: [/^\/demo(?:\/|$)/, /^\/storybook(?:\/|$)/],
     markdown: {
