@@ -21,6 +21,7 @@ import {
 import { SubEventService } from '@/features/sub-events';
 import { mergeDietaryNotes, splitMemberFullName } from '@/utils/invitationValidation';
 import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
+import { parseExtraFields } from '@/utils/extraFields';
 
 interface HouseholdMemberDelegate {
   findMany?: (args: {
@@ -205,24 +206,6 @@ async function bulkUpdateHouseholdMembers(
   }
 }
 
-function parseExtraObject(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? { ...(parsed as Record<string, unknown>) }
-        : {};
-    } catch {
-      return {};
-    }
-  }
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return { ...(raw as Record<string, unknown>) };
-  }
-  return {};
-}
-
 export const GET = withApiMiddleware(async (req: NextRequest) => {
   const session = await getGuestInviteSession(req);
   if (!session) {
@@ -290,7 +273,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     }
   }
 
-  const extraRecord = parseExtraObject(record.extraFields);
+  const extraRecord = parseExtraFields(record.extraFields);
   const rsvpDraft =
     extraRecord.rsvpDraft &&
     typeof extraRecord.rsvpDraft === 'object' &&
@@ -530,7 +513,7 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
 
     const companions = nextMembers.filter((m) => m.id !== primary?.id);
     const namedCompanions = companions.filter((c) => !isPlaceholderPlusOneName(c.fullName));
-    const nextExtra = parseExtraObject(existing.extraFields);
+    const nextExtra = parseExtraFields(existing.extraFields, { clone: true });
     if (companions.length > 0) {
       const firstNamedCompanion = namedCompanions[0] ?? null;
       updateData.plusOneFirstName = firstNamedCompanion?.firstName ?? null;
@@ -573,7 +556,7 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     }
     updateData.extraFields = nextExtra as Prisma.InputJsonValue;
   } else {
-    const nextExtra = parseExtraObject(existing.extraFields);
+    const nextExtra = parseExtraFields(existing.extraFields, { clone: true });
     if (
       nextExtra.rsvpDraft &&
       typeof nextExtra.rsvpDraft === 'object' &&

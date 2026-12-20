@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { cache } from 'react';
 import type { NextRequest } from 'next/server';
+import { parseExtraFields } from '@/utils/extraFields';
 import { isPlaceholderPlusOneName, normalizePlusOneNames } from '@/utils/rsvpPrompts';
 
 interface HydratedGuestHouseholdMember {
@@ -84,31 +85,12 @@ function resolveRequestContextStore(req?: NextRequest): RequestContextStore {
   return getServerRenderContextStore();
 }
 
-function parseExtraFieldsRecord(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-      return {};
-    } catch {
-      return {};
-    }
-  }
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  return {};
-}
-
 export function computeSavedPlusOneNames(invite: {
   plusOneFirstName?: unknown;
   plusOneLastName?: unknown;
   extraFields?: unknown;
 }): string[] {
-  const extra = parseExtraFieldsRecord(invite.extraFields);
+  const extra = parseExtraFields(invite.extraFields);
   const extraNames = normalizePlusOneNames(extra.plusOneNames).filter(
     (name) => Boolean(name) && !isPlaceholderPlusOneName(name)
   );
