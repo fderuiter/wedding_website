@@ -244,8 +244,60 @@ jobs:
             exit 1
           fi
 
-          git show "${TARGET_SHA}:docker-compose.ghcr.yml" > "${ASSETS_DIR}/docker-compose.ghcr.yml"
+          if [[ ! "$INDEX_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid GHCR index digest '${INDEX_DIGEST}' in prepare-release (expected sha256:<64-hex>)."
+            exit 1
+          fi
+          REPO_LOWER=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
+          PINNED_GHCR_IMAGE="ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}"
+
+          git show "${TARGET_SHA}:docker-compose.ghcr.yml" | awk -v pinned_image="$PINNED_GHCR_IMAGE" '
+            /^[[:space:]]*image:[[:space:]]*ghcr\.io\// {
+              match($0, /^[[:space:]]*/)
+              indent = substr($0, RSTART, RLENGTH)
+              print indent "image: " pinned_image
+              next
+            }
+            { print }
+          ' > "${ASSETS_DIR}/docker-compose.ghcr.yml"
           chmod 0644 "${ASSETS_DIR}/docker-compose.ghcr.yml"
+
+          if grep -q ':latest' "${ASSETS_DIR}/docker-compose.ghcr.yml"; then
+            echo "::error::Rendered docker-compose.ghcr.yml must not contain mutable ':latest' references."
+            exit 1
+          fi
+          if grep -Fq '${' "${ASSETS_DIR}/docker-compose.ghcr.yml"; then
+            echo "::error::Rendered docker-compose.ghcr.yml must not contain unexpanded '\${' template expressions."
+            exit 1
+          fi
+          if ! awk -v expected="$PINNED_GHCR_IMAGE" '
+            /^[[:space:]]*services:[[:space:]]*$/ { in_services = 1; svc = ""; next }
+            in_services && /^[^[:space:]#]/ { in_services = 0; svc = ""; next }
+            in_services && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+              svc = $0
+              sub(/^[[:space:]]*/, "", svc)
+              sub(/:[[:space:]]*$/, "", svc)
+              next
+            }
+            in_services && /^[[:space:]]+image:[[:space:]]*/ {
+              img = $0
+              sub(/^[[:space:]]+image:[[:space:]]*/, "", img)
+              sub(/[[:space:]]*$/, "", img)
+              total_images++
+              if (img == expected) {
+                if (svc == "migration") migration_ok = 1
+                if (svc == "app") app_ok = 1
+              } else {
+                bad_image = 1
+              }
+            }
+            END {
+              exit (migration_ok == 1 && app_ok == 1 && total_images == 2 && bad_image == 0) ? 0 : 1
+            }
+          ' "${ASSETS_DIR}/docker-compose.ghcr.yml"; then
+            echo "::error::Rendered docker-compose.ghcr.yml must pin both migration and app to '${PINNED_GHCR_IMAGE}'."
+            exit 1
+          fi
 
           git archive \
             --format=tar.gz \
@@ -274,12 +326,11 @@ jobs:
             "$TAG_NAME" \
             /tmp/release-bundle/release-notes.md
 
-          REPO_LOWER=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
           {
             echo ""
             echo "### 🔐 Attested Release Artifacts & Verification"
             echo "- **Multi-Platform Container Image**: \`ghcr.io/${REPO_LOWER}:${TAG_NAME}\` (\`ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}\`)"
-            echo "- **Prebuilt GHCR Compose Overlay**: \`docker-compose.ghcr.yml\` (run \`docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d\`)"
+            echo "- **Prebuilt GHCR Compose Overlay**: \`docker-compose.ghcr.yml\` (pinned to \`ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}\`; run \`docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d\`)"
             echo "- **Source Revision**: \`${TARGET_SHA}\`"
             echo "- **Track C Host Archive**: \`${SOURCE_TARBALL}\` (verify via \`gh attestation verify\` and \`sha256sum --check --strict SHA256SUMS\`)"
             echo "- **SPDX 2.3 SBOMs**: \`sbom-index.spdx.json\`, \`sbom-amd64.spdx.json\`, \`sbom-arm64.spdx.json\`"
@@ -312,10 +363,16 @@ jobs:
       - name: Verify SHA256SUMS & Release Assets Before Signing
         env:
           TAG_NAME: ${{ needs.prepare-release.outputs.tag_name }}
+          INDEX_DIGEST: ${{ needs.prepare-release.outputs.index_digest }}
+          REPO: ${{ github.repository }}
         run: |
           SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
           if [[ ! "$TAG_NAME" =~ $SEMVER_TAG_PATTERN ]]; then
             echo "::error::Invalid release tag '${TAG_NAME}' in publish-release."
+            exit 1
+          fi
+          if [[ ! "$INDEX_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid GHCR index digest '${INDEX_DIGEST}' in publish-release (expected sha256:<64-hex>)."
             exit 1
           fi
 
@@ -369,6 +426,46 @@ jobs:
               (.packages | type == "array" and length > 0)
             ' "${ASSETS_DIR}/${sbom_name}" >/dev/null
           done
+
+          REPO_LOWER=$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')
+          PINNED_GHCR_IMAGE="ghcr.io/${REPO_LOWER}@${INDEX_DIGEST}"
+          OVERLAY_FILE="${ASSETS_DIR}/docker-compose.ghcr.yml"
+          if grep -q ':latest' "$OVERLAY_FILE"; then
+            echo "::error::Release asset docker-compose.ghcr.yml contains mutable ':latest' reference."
+            exit 1
+          fi
+          if grep -Fq '${' "$OVERLAY_FILE"; then
+            echo "::error::Release asset docker-compose.ghcr.yml contains unexpanded '\${' template expression."
+            exit 1
+          fi
+          if ! awk -v expected="$PINNED_GHCR_IMAGE" '
+            /^[[:space:]]*services:[[:space:]]*$/ { in_services = 1; svc = ""; next }
+            in_services && /^[^[:space:]#]/ { in_services = 0; svc = ""; next }
+            in_services && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+              svc = $0
+              sub(/^[[:space:]]*/, "", svc)
+              sub(/:[[:space:]]*$/, "", svc)
+              next
+            }
+            in_services && /^[[:space:]]+image:[[:space:]]*/ {
+              img = $0
+              sub(/^[[:space:]]+image:[[:space:]]*/, "", img)
+              sub(/[[:space:]]*$/, "", img)
+              total_images++
+              if (img == expected) {
+                if (svc == "migration") migration_ok = 1
+                if (svc == "app") app_ok = 1
+              } else {
+                bad_image = 1
+              }
+            }
+            END {
+              exit (migration_ok == 1 && app_ok == 1 && total_images == 2 && bad_image == 0) ? 0 : 1
+            }
+          ' "$OVERLAY_FILE"; then
+            echo "::error::Release asset docker-compose.ghcr.yml must pin both migration and app to '${PINNED_GHCR_IMAGE}'."
+            exit 1
+          fi
 
       - name: Attest SHA256SUMS, SPDX SBOMs & Track C Archive Provenance
         timeout-minutes: 3

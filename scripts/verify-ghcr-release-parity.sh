@@ -60,12 +60,14 @@ EXPECTED_TAG="v${PKG_VERSION}"
 
 # Extract GHCR image references from docker-compose.ghcr.yml (e.g. migration and app services).
 IMAGE_REPO=""
+IMAGE_RAW_REF=""
 DEFAULT_TAG=""
 IMAGE_COUNT=0
 
 while IFS= read -r raw_line; do
-  if [[ "$raw_line" =~ ^[[:space:]]*image:[[:space:]]*([^[:space:]#]+) ]]; then
+  if [[ "$raw_line" =~ ^[[:space:]]*image:[[:space:]]*(.+)$ ]]; then
     raw_ref="${BASH_REMATCH[1]}"
+    raw_ref="$(printf '%s' "$raw_ref" | sed -E 's/[[:space:]]+#.*$//; s/[[:space:]]+$//')"
     raw_ref="${raw_ref#\"}"
     raw_ref="${raw_ref%\"}"
     raw_ref="${raw_ref#\'}"
@@ -77,30 +79,39 @@ while IFS= read -r raw_line; do
     fi
 
     without_registry="${raw_ref#ghcr.io/}"
-    if [[ "$without_registry" != *:* ]]; then
-      echo "Error: docker-compose.ghcr.yml image reference '${raw_ref}' is missing a tag." >&2
+    parsed_repo=""
+    parsed_default_tag=""
+
+    if [[ "$without_registry" =~ ^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\$\{[A-Za-z_][A-Za-z0-9_]*:\?[^}]+\}$ ]]; then
+      parsed_repo="${BASH_REMATCH[1]}"
+      parsed_default_tag="latest"
+    elif [[ "$without_registry" =~ ^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)@(sha256:[a-f0-9]{64})$ ]]; then
+      parsed_repo="${BASH_REMATCH[1]}"
+      parsed_default_tag="${BASH_REMATCH[2]}"
+    elif [[ "$without_registry" =~ ^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+):(.+)$ ]]; then
+      parsed_repo="${BASH_REMATCH[1]}"
+      parsed_tag_expr="${BASH_REMATCH[2]}"
+      if [[ "$parsed_tag_expr" =~ ^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}$ ]]; then
+        parsed_default_tag="${BASH_REMATCH[1]}"
+      else
+        parsed_default_tag="$parsed_tag_expr"
+      fi
+    else
+      echo "Error: docker-compose.ghcr.yml image reference '${raw_ref}' is missing a valid tag, digest, or fail-closed variable reference." >&2
       exit 1
     fi
 
-    parsed_repo="${without_registry%%:*}"
-    parsed_tag_expr="${without_registry#*:}"
-
-    if [[ "$parsed_tag_expr" =~ ^\$\{[A-Za-z_][A-Za-z0-9_]*:-([^}]+)\}$ ]]; then
-      parsed_default_tag="${BASH_REMATCH[1]}"
-    else
-      parsed_default_tag="$parsed_tag_expr"
-    fi
-
     if [ -z "$parsed_repo" ] || [ -z "$parsed_default_tag" ]; then
-      echo "Error: failed to parse GHCR repository or default tag from '${raw_ref}'." >&2
+      echo "Error: failed to parse GHCR repository or reference from '${raw_ref}'." >&2
       exit 1
     fi
 
     if [ -z "$IMAGE_REPO" ]; then
       IMAGE_REPO="$parsed_repo"
+      IMAGE_RAW_REF="$raw_ref"
       DEFAULT_TAG="$parsed_default_tag"
-    elif [ "$IMAGE_REPO" != "$parsed_repo" ] || [ "$DEFAULT_TAG" != "$parsed_default_tag" ]; then
-      echo "Error: docker-compose.ghcr.yml services disagree on GHCR image reference ('${IMAGE_REPO}:${DEFAULT_TAG}' vs '${parsed_repo}:${parsed_default_tag}')." >&2
+    elif [ "$IMAGE_REPO" != "$parsed_repo" ] || [ "$IMAGE_RAW_REF" != "$raw_ref" ]; then
+      echo "Error: docker-compose.ghcr.yml services disagree on GHCR image reference ('${IMAGE_RAW_REF}' vs '${raw_ref}')." >&2
       exit 1
     fi
 
@@ -217,9 +228,16 @@ fi
 # 3. Verify anonymous multi-platform GHCR manifests for :v<version> and default compose tag (:latest).
 verify_anonymous_manifest() {
   local ref_tag="$1"
+  local ref_display=""
+  local safe_ref_name="${ref_tag//:/-}"
+  if [[ "$ref_tag" == sha256:* ]]; then
+    ref_display="ghcr.io/${IMAGE_REPO_LOWER}@${ref_tag}"
+  else
+    ref_display="ghcr.io/${IMAGE_REPO_LOWER}:${ref_tag}"
+  fi
   local manifest_url="${GHCR_REGISTRY_BASE_URL%/}/v2/${IMAGE_REPO_LOWER}/manifests/${ref_tag}"
-  local manifest_body="${TMP_DIR}/manifest-${ref_tag}.json"
-  local manifest_err="${TMP_DIR}/manifest-${ref_tag}.err"
+  local manifest_body="${TMP_DIR}/manifest-${safe_ref_name}.json"
+  local manifest_err="${TMP_DIR}/manifest-${safe_ref_name}.err"
   local http_status=""
   local curl_exit=0
 
@@ -238,12 +256,12 @@ verify_anonymous_manifest() {
   if [ "$curl_exit" -ne 0 ]; then
     local curl_err_detail
     curl_err_detail="$(tr '\n' ' ' < "$manifest_err" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
-    echo "Error: Anonymous GHCR manifest request for 'ghcr.io/${IMAGE_REPO_LOWER}:${ref_tag}' failed or timed out (curl exit ${curl_exit}: ${curl_err_detail}). Check network connectivity or retry." >&2
+    echo "Error: Anonymous GHCR manifest request for '${ref_display}' failed or timed out (curl exit ${curl_exit}: ${curl_err_detail}). Check network connectivity or retry." >&2
     exit 1
   fi
 
   if [ "$http_status" != "200" ]; then
-    echo "Error: Anonymous GHCR manifest check for 'ghcr.io/${IMAGE_REPO_LOWER}:${ref_tag}' returned HTTP ${http_status} (expected 200). Ensure tag '${EXPECTED_TAG}' has been published and GHCR package visibility is set to Public." >&2
+    echo "Error: Anonymous GHCR manifest check for '${ref_display}' returned HTTP ${http_status} (expected 200). Ensure tag '${EXPECTED_TAG}' has been published and GHCR package visibility is set to Public." >&2
     exit 1
   fi
 
@@ -252,11 +270,11 @@ verify_anonymous_manifest() {
     ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | length > 0) and
     ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")] | length > 0)
   ' "$manifest_body" >/dev/null 2>&1; then
-    echo "Error: Anonymous GHCR manifest for 'ghcr.io/${IMAGE_REPO_LOWER}:${ref_tag}' is not a valid linux/amd64 + linux/arm64 multi-platform OCI index." >&2
+    echo "Error: Anonymous GHCR manifest for '${ref_display}' is not a valid linux/amd64 + linux/arm64 multi-platform OCI index." >&2
     exit 1
   fi
 
-  echo "Verified anonymous pullability for ghcr.io/${IMAGE_REPO_LOWER}:${ref_tag} (HTTP 200, multi-platform OCI index)."
+  echo "Verified anonymous pullability for ${ref_display} (HTTP 200, multi-platform OCI index)."
 }
 
 verify_anonymous_manifest "$EXPECTED_TAG"

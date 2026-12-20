@@ -249,13 +249,17 @@ Validate your local `.env` at any time with `npm run preflight:env`. Full variab
 <details>
 <summary><strong>Docker Compose &amp; Production Deployment Recipes</strong></summary>
 
-Start PostgreSQL locally with bare `docker compose up -d db` (credentials come from `.env`). For production self-hosting, deploy prebuilt multi-platform GHCR images with zero local builds using [`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml):
+Start PostgreSQL locally with bare `docker compose up -d db` (credentials come from `.env`). For production self-hosting, deploy prebuilt multi-platform GHCR images with zero local builds using the digest-pinned [`docker-compose.ghcr.yml`](./docker-compose.ghcr.yml) asset attached to each GitHub Release:
 
 ```bash
+# Using the digest-pinned docker-compose.ghcr.yml from a verified GitHub Release:
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+
+# Or from a git clone (fails closed unless WEDDING_IMAGE_REF is set to @sha256:<digest> or :<tag>):
+WEDDING_IMAGE_REF=@sha256:<64-hex-digest> docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 ```
 
-Set `WEDDING_IMAGE_TAG=v2.1.0` in your environment or `.env` to pin a specific SemVer release tag instead of `latest`, or build from local source with `docker compose up -d --build`.
+Set `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` (recommended) or `WEDDING_IMAGE_REF=:v2.1.0` in your environment or `.env` when deploying from a git clone, or build from local source with `docker compose up -d --build`.
 
 Production deployment guides are available in [DEPLOYMENT.md](./DEPLOYMENT.md) (see [One-Click Cloud Deploy](#one-click-cloud-deploy) above for Render, Railway, and Vercel launch buttons):
 

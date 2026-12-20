@@ -163,20 +163,34 @@ sudo certbot --nginx -d wedding.mydomain.com
 ## 6. Build & Deploy Commands
 
 ### Prebuilt GHCR Deployment (Zero Local Build)
-To deploy without compiling Next.js or Prisma on the VPS, layer `docker-compose.ghcr.yml` on top of `docker-compose.yml`. The overlay clears `build` on `app` and pulls the multi-platform `ghcr.io/fderuiter/wedding_website:${WEDDING_IMAGE_TAG:-latest}` image with `pull_policy: always` for both `migration` and `app`:
+To deploy without compiling Next.js or Prisma on the VPS, layer `docker-compose.ghcr.yml` on top of `docker-compose.yml`. The overlay clears `build` on `app` and pulls the multi-platform `ghcr.io/fderuiter/wedding_website` image with `pull_policy: always` for both `migration` and `app`.
+
+- **Verified GitHub Release (recommended):** Each GitHub Release attaches a digest-pinned `docker-compose.ghcr.yml` (`ghcr.io/fderuiter/wedding_website@sha256:<64-hex>`) covered by `SHA256SUMS` and SLSA provenance (`gh attestation verify`). After verifying checksums and provenance, run `docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d` with no extra image variables:
 ```bash
-# Pull the published multi-platform image, generate an admin password hash, and configure .env
-docker pull ghcr.io/fderuiter/wedding_website:latest
-ADMIN_HASH=$(docker run --rm ghcr.io/fderuiter/wedding_website:latest node scripts/generate-password-hash.mjs "replace-with-strong-admin-password")
+# Download and verify the digest-pinned overlay from the target GitHub Release (e.g., v2.1.0)
+gh release download v2.1.0 --repo fderuiter/wedding_website -p docker-compose.ghcr.yml -p SHA256SUMS
+sha256sum --check --strict --ignore-missing SHA256SUMS
+gh attestation verify docker-compose.ghcr.yml --owner fderuiter
+
+# Generate secrets using the exact pinned digest from docker-compose.ghcr.yml, then start services
+PINNED_IMAGE=$(awk '/^[[:space:]]*image:[[:space:]]*ghcr\.io\// { print $2; exit }' docker-compose.ghcr.yml)
+docker pull "$PINNED_IMAGE"
+ADMIN_HASH=$(docker run --rm "$PINNED_IMAGE" node scripts/generate-password-hash.mjs "replace-with-strong-admin-password")
 GUEST_SECRET=$(openssl rand -hex 32)
 DB_SECRET=$(openssl rand -hex 24)
 
 # Populate .env with DB_PASSWORD, ADMIN_PASSWORD, GUEST_PASSCODE, GUEST_SESSION_SECRET, and ALLOWED_HOSTS
-# Then run migrations and start the app using the prebuilt GHCR overlay:
+# Then run migrations and start the app using the digest-pinned release overlay:
 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+```
 
-# Optionally pin a specific SemVer release tag instead of latest:
-WEDDING_IMAGE_TAG=v2.1.0 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+- **From a git clone:** The repository's `docker-compose.ghcr.yml` fails closed unless `WEDDING_IMAGE_REF` is set to an immutable `@sha256:<64-hex>` digest (recommended) or an explicit `:<tag>` (never silently pulling `:latest`):
+```bash
+# Pin an immutable OCI index digest (recommended):
+WEDDING_IMAGE_REF=@sha256:<64-hex-digest> docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
+
+# Or pin an explicit SemVer release tag:
+WEDDING_IMAGE_REF=:v2.1.0 docker compose -f docker-compose.yml -f docker-compose.ghcr.yml up -d
 ```
 
 ### Initial Local Build & Start
