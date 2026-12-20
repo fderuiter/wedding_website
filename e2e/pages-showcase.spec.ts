@@ -559,6 +559,14 @@ test.describe(`Unified GitHub Pages Showcase (${PORTAL_BASE_PATH})`, () => {
     await expect(
       page.locator('a[href="https://github.com/fderuiter/wedding_website"]').first()
     ).toBeVisible({ timeout: 15_000 });
+    const storybookStarLink = page.getByRole('link', { name: 'Star on GitHub' });
+    await expect(storybookStarLink).toBeVisible({ timeout: 15_000 });
+    await expect(storybookStarLink).toHaveAttribute(
+      'href',
+      'https://github.com/fderuiter/wedding_website'
+    );
+    await expect(storybookStarLink).toHaveAttribute('target', '_blank');
+    await expect(storybookStarLink).toHaveAttribute('rel', 'noopener noreferrer');
     const firstStoryItem = page
       .locator(
         '#storybook-explorer-tree [data-nodetype="story"] a, #storybook-explorer-tree [data-nodetype="story"], #storybook-explorer-tree a[href*="/story/"]'
