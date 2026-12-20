@@ -376,10 +376,12 @@ cmd_extract_changelog_notes() {
   fi
 
   local normalized_version="${raw_version#v}"
-  if [[ ! "$normalized_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$ ]]; then
+  local semver_pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+  if [[ ! "$normalized_version" =~ $semver_pattern ]]; then
     echo "::error::Invalid SemVer release version '${raw_version}' for changelog extraction." >&2
     exit 1
   fi
+  normalized_version="${normalized_version%%+*}"
 
   local abs_output extracted=""
   abs_output=$(resolve_abs_file_target "$output_file")

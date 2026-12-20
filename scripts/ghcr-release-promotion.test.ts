@@ -1,7 +1,7 @@
 /**
  * @jest-environment node
  */
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -343,6 +343,9 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
       expect(releaseWorkflow).toContain('bash scripts/release-integrity.sh verify-sums');
       expect(releaseWorkflow).toContain(
         'bash scripts/release-integrity.sh extract-changelog-notes'
+      );
+      expect(releaseWorkflow).toMatch(
+        /bash scripts\/release-integrity\.sh extract-changelog-notes \\\n\s+"\$TARGET_CHANGELOG" \\\n\s+"\$EXPECTED_VERSION"/
       );
     });
   });
@@ -1354,6 +1357,83 @@ process.exit(0);
           { stdio: 'pipe' }
         );
         expect(fs.readFileSync(notesNext, 'utf8')).toContain('Adopter Action Required');
+
+        // 5. extract-changelog-notes strips +build metadata for versioned headings
+        const notesBuildMeta = path.join(tmpDir, 'notes-2.1.0-build.md');
+        execFileSync(
+          'bash',
+          [
+            INTEGRITY_SCRIPT,
+            'extract-changelog-notes',
+            path.join(REPO_ROOT, 'CHANGELOG.md'),
+            'v2.1.0+build.1',
+            notesBuildMeta,
+          ],
+          { stdio: 'pipe' }
+        );
+        const buildMetaContent = fs.readFileSync(notesBuildMeta, 'utf8');
+        expect(buildMetaContent).toContain('20261214000200_add_appconfig_admin_password_hash');
+        expect(buildMetaContent).not.toContain('WEDDING_IMAGE_REF');
+
+        // 6. extract-changelog-notes supports combined -prerelease+build tags (with or without leading v)
+        const syntheticChangelog = path.join(tmpDir, 'CHANGELOG.synthetic.md');
+        fs.writeFileSync(
+          syntheticChangelog,
+          [
+            '# Changelog',
+            '',
+            '## [Unreleased]',
+            '',
+            '> **Adopter Action Required**: No (Unreleased marker)',
+            '',
+            '- Unreleased-only entry',
+            '',
+            '---',
+            '',
+            '## [2.1.0-rc.1] - 2026-12-16',
+            '',
+            '> **Adopter Action Required**: Yes (Prerelease rc.1 migration)',
+            '',
+            '- Prerelease rc.1 entry',
+            '',
+          ].join('\n')
+        );
+
+        for (const prereleaseTag of ['v2.1.0-rc.1+build.42', '2.1.0-rc.1+build.42']) {
+          const notesPrerelease = path.join(tmpDir, `notes-${prereleaseTag}.md`);
+          execFileSync(
+            'bash',
+            [
+              INTEGRITY_SCRIPT,
+              'extract-changelog-notes',
+              syntheticChangelog,
+              prereleaseTag,
+              notesPrerelease,
+            ],
+            { stdio: 'pipe' }
+          );
+          const prereleaseContent = fs.readFileSync(notesPrerelease, 'utf8');
+          expect(prereleaseContent).toContain('Prerelease rc.1 entry');
+          expect(prereleaseContent).not.toContain('Unreleased-only entry');
+        }
+
+        // 7. extract-changelog-notes rejects malformed +build metadata and leading zeros with exit code 1
+        for (const invalidVersion of ['v2.1.0+', 'v2.1.0+bad$meta', 'v01.2.3']) {
+          const invalidOut = path.join(tmpDir, 'notes-invalid.md');
+          const invalidRes = spawnSync(
+            'bash',
+            [
+              INTEGRITY_SCRIPT,
+              'extract-changelog-notes',
+              syntheticChangelog,
+              invalidVersion,
+              invalidOut,
+            ],
+            { encoding: 'utf8' }
+          );
+          expect(invalidRes.status).toBe(1);
+          expect(invalidRes.stderr).toContain('Invalid SemVer release version');
+        }
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
