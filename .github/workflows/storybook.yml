@@ -19,6 +19,9 @@ on:
       storybook_base_path:
         description: 'Resolved GitHub Pages Storybook base path'
         value: ${{ jobs.build.outputs.storybook_base_path }}
+      storybook_sums_sha256:
+        description: 'SHA-256 digest of storybook-static/SHA256SUMS'
+        value: ${{ jobs.build.outputs.storybook_sums_sha256 }}
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +37,7 @@ jobs:
       contents: read
     outputs:
       storybook_base_path: ${{ steps.base-path.outputs.storybook_base }}
+      storybook_sums_sha256: ${{ steps.checksums.outputs.storybook_sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,9 +125,16 @@ jobs:
           retention-days: 7
 
       - name: Generate and Verify Storybook Bundle Checksums
+        id: checksums
         run: |
           bash scripts/release-integrity.sh generate-tree-sums storybook-static
           bash scripts/release-integrity.sh verify-tree-sums storybook-static
+          STORYBOOK_SUMS_SHA256=$(sha256sum storybook-static/SHA256SUMS | awk '{print $1}')
+          if [[ ! "$STORYBOOK_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for storybook-static/SHA256SUMS."
+            exit 1
+          fi
+          echo "storybook_sums_sha256=${STORYBOOK_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Storybook Static Showcase Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

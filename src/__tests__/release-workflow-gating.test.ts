@@ -419,7 +419,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     expect(pagesVerifySection).toContain('name: storybook-static');
     expect(pagesVerifySection).toContain('run: npm run pages:verify');
     expect(pagesVerifySection).toContain(
-      'run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook'
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook'
     );
     expect(pagesVerifySection).toContain(
       'SITE_BASE_URL: ${{ needs.changes.outputs.demo_site_base_url }}'
@@ -3812,11 +3812,14 @@ process.exit(1);
       expect(ghReleaseScript).toBeDefined();
 
       const indexDigest = `sha256:${'4'.repeat(64)}`;
+      const bundleOutputFile = path.join(tempDir, 'release-bundle-output.txt');
+      fs.writeFileSync(bundleOutputFile, '');
       const prepRes = spawnSync('bash', ['-eo', 'pipefail', '-c', prepareBundleScript!], {
         cwd: releaseRepoDir,
         encoding: 'utf8',
         env: {
           ...process.env,
+          GITHUB_OUTPUT: bundleOutputFile,
           TAG_NAME: 'v0.2.0',
           TARGET_SHA: targetSha,
           INDEX_DIGEST: indexDigest,
@@ -3824,6 +3827,19 @@ process.exit(1);
         },
       });
       expect(prepRes.status).toBe(0);
+      const bundleOutputs = Object.fromEntries(
+        fs
+          .readFileSync(bundleOutputFile, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => {
+            const idx = line.indexOf('=');
+            return [line.slice(0, idx), line.slice(idx + 1)];
+          })
+      );
+      expect(bundleOutputs.sums_sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(bundleOutputs.release_notes_sha256).toMatch(/^[a-f0-9]{64}$/);
 
       const renderedOverlayPath = path.join(releaseBundleDir, 'assets', 'docker-compose.ghcr.yml');
       const renderedOverlay = fs.readFileSync(renderedOverlayPath, 'utf8');
@@ -3848,6 +3864,8 @@ process.exit(1);
         ...process.env,
         TAG_NAME: 'v0.2.0',
         INDEX_DIGEST: indexDigest,
+        EXPECTED_SUMS_SHA256: bundleOutputs.sums_sha256,
+        EXPECTED_RELEASE_NOTES_SHA256: bundleOutputs.release_notes_sha256,
         REPO: 'fderuiter/wedding_website',
       };
 
@@ -3858,6 +3876,37 @@ process.exit(1);
         env: verifyPublishEnv,
       });
       expect(verifyOkRes.status).toBe(0);
+
+      // Missing or tampered out-of-band release-notes.md digest fails closed before signing
+      const verifyMissingDigestRes = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', verifyPublishScript!],
+        {
+          cwd: tempDir,
+          encoding: 'utf8',
+          env: {
+            ...verifyPublishEnv,
+            EXPECTED_SUMS_SHA256: '',
+          },
+        }
+      );
+      expect(verifyMissingDigestRes.status).not.toBe(0);
+
+      fs.writeFileSync(
+        path.join(releaseBundleDir, 'release-notes.md'),
+        `${releaseNotesContent}\n# tampered notes\n`
+      );
+      const verifyTamperedNotesRes = spawnSync(
+        'bash',
+        ['-eo', 'pipefail', '-c', verifyPublishScript!],
+        {
+          cwd: tempDir,
+          encoding: 'utf8',
+          env: verifyPublishEnv,
+        }
+      );
+      expect(verifyTamperedNotesRes.status).not.toBe(0);
+      fs.writeFileSync(path.join(releaseBundleDir, 'release-notes.md'), releaseNotesContent);
       const releaseSumsContent = fs.readFileSync(
         path.join(releaseBundleDir, 'assets', 'SHA256SUMS'),
         'utf8'
@@ -5058,6 +5107,7 @@ process.exit(1);
           env: {
             ...process.env,
             RUNNER_TEMP: runnerTemp,
+            GITHUB_OUTPUT: outFile,
             TAG_NAME: tag,
             TARGET_SHA: sha,
             INDEX_DIGEST: indexDigest,

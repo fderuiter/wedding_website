@@ -44,6 +44,8 @@ jobs:
       is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
       make_latest: ${{ steps.resolve.outputs.make_latest }}
       index_digest: ${{ steps.sboms.outputs.index_digest }}
+      sums_sha256: ${{ steps.bundle.outputs.sums_sha256 }}
+      release_notes_sha256: ${{ steps.bundle.outputs.release_notes_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -186,6 +188,7 @@ jobs:
           bash scripts/ghcr-release-promotion.sh extract-release-sboms
 
       - name: Build Track C Source Bundle, Compute SHA256SUMS & Extract Changelog Notes
+        id: bundle
         timeout-minutes: 5
         env:
           TAG_NAME: ${{ steps.resolve.outputs.tag_name }}
@@ -336,6 +339,21 @@ jobs:
             echo "- **SPDX 2.3 SBOMs**: \`sbom-index.spdx.json\`, \`sbom-amd64.spdx.json\`, \`sbom-arm64.spdx.json\`"
           } >> /tmp/release-bundle/release-notes.md
 
+          SUMS_SHA256=$(sha256sum "${ASSETS_DIR}/SHA256SUMS" | awk '{print $1}')
+          if [[ ! "$SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for ${ASSETS_DIR}/SHA256SUMS."
+            exit 1
+          fi
+          RELEASE_NOTES_SHA256=$(sha256sum /tmp/release-bundle/release-notes.md | awk '{print $1}')
+          if [[ ! "$RELEASE_NOTES_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for /tmp/release-bundle/release-notes.md."
+            exit 1
+          fi
+          {
+            echo "sums_sha256=${SUMS_SHA256}"
+            echo "release_notes_sha256=${RELEASE_NOTES_SHA256}"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload Prepared Release Bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -364,6 +382,8 @@ jobs:
         env:
           TAG_NAME: ${{ needs.prepare-release.outputs.tag_name }}
           INDEX_DIGEST: ${{ needs.prepare-release.outputs.index_digest }}
+          EXPECTED_SUMS_SHA256: ${{ needs.prepare-release.outputs.sums_sha256 }}
+          EXPECTED_RELEASE_NOTES_SHA256: ${{ needs.prepare-release.outputs.release_notes_sha256 }}
           REPO: ${{ github.repository }}
         run: |
           SEMVER_TAG_PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
@@ -373,6 +393,14 @@ jobs:
           fi
           if [[ ! "$INDEX_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo "::error::Invalid GHCR index digest '${INDEX_DIGEST}' in publish-release (expected sha256:<64-hex>)."
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected SHA256SUMS digest '${EXPECTED_SUMS_SHA256:-}' in publish-release."
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_RELEASE_NOTES_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected release-notes.md digest '${EXPECTED_RELEASE_NOTES_SHA256:-}' in publish-release."
             exit 1
           fi
 
@@ -387,6 +415,17 @@ jobs:
           fi
           if [ ! -s "$NOTES_FILE" ] || [ ! -s "$SUMS_FILE" ]; then
             echo "::error::Missing or empty release-notes.md or SHA256SUMS in release-bundle."
+            exit 1
+          fi
+
+          ACTUAL_SUMS_SHA256=$(sha256sum "$SUMS_FILE" | awk '{print $1}')
+          if [ "$ACTUAL_SUMS_SHA256" != "$EXPECTED_SUMS_SHA256" ]; then
+            echo "::error::SHA256SUMS digest mismatch (expected '${EXPECTED_SUMS_SHA256}', got '${ACTUAL_SUMS_SHA256}')."
+            exit 1
+          fi
+          ACTUAL_RELEASE_NOTES_SHA256=$(sha256sum "$NOTES_FILE" | awk '{print $1}')
+          if [ "$ACTUAL_RELEASE_NOTES_SHA256" != "$EXPECTED_RELEASE_NOTES_SHA256" ]; then
+            echo "::error::release-notes.md digest mismatch (expected '${EXPECTED_RELEASE_NOTES_SHA256}', got '${ACTUAL_RELEASE_NOTES_SHA256}')."
             exit 1
           fi
 

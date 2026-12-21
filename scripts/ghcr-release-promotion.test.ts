@@ -348,6 +348,141 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
         /bash scripts\/release-integrity\.sh extract-changelog-notes \\\n\s+"\$TARGET_CHANGELOG" \\\n\s+"\$EXPECTED_VERSION"/
       );
     });
+
+    it('exports and enforces out-of-band manifest digests across release.yml, storybook.yml, and ci.yml', () => {
+      // release.yml: prepare-release exports sums_sha256 and release_notes_sha256; checkout-free publish-release enforces both via env:
+      const prepareReleaseIdx = releaseWorkflow.indexOf('  prepare-release:');
+      const publishReleaseIdx = releaseWorkflow.indexOf('  publish-release:');
+      expect(prepareReleaseIdx).toBeGreaterThan(-1);
+      expect(publishReleaseIdx).toBeGreaterThan(prepareReleaseIdx);
+      const prepareReleaseJob = releaseWorkflow.slice(prepareReleaseIdx, publishReleaseIdx);
+      const publishReleaseJob = releaseWorkflow.slice(publishReleaseIdx);
+
+      expect(prepareReleaseJob).toContain('sums_sha256: ${{ steps.bundle.outputs.sums_sha256 }}');
+      expect(prepareReleaseJob).toContain(
+        'release_notes_sha256: ${{ steps.bundle.outputs.release_notes_sha256 }}'
+      );
+      expect(prepareReleaseJob).toContain('SUMS_SHA256=$(sha256sum "${ASSETS_DIR}/SHA256SUMS"');
+      expect(prepareReleaseJob).toContain(
+        'RELEASE_NOTES_SHA256=$(sha256sum /tmp/release-bundle/release-notes.md'
+      );
+      expect(prepareReleaseJob).toContain('echo "sums_sha256=${SUMS_SHA256}"');
+      expect(prepareReleaseJob).toContain('echo "release_notes_sha256=${RELEASE_NOTES_SHA256}"');
+      const generateSumsSection = prepareReleaseJob.slice(
+        prepareReleaseJob.indexOf('generate-sums'),
+        prepareReleaseJob.indexOf('verify-sums')
+      );
+      expect(generateSumsSection).not.toContain('release-notes.md');
+
+      expect(publishReleaseJob).not.toContain('actions/checkout');
+      expect(publishReleaseJob).toContain(
+        'EXPECTED_SUMS_SHA256: ${{ needs.prepare-release.outputs.sums_sha256 }}'
+      );
+      expect(publishReleaseJob).toContain(
+        'EXPECTED_RELEASE_NOTES_SHA256: ${{ needs.prepare-release.outputs.release_notes_sha256 }}'
+      );
+      expect(publishReleaseJob).toContain(
+        'if [[ ! "${EXPECTED_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then'
+      );
+      expect(publishReleaseJob).toContain(
+        'if [[ ! "${EXPECTED_RELEASE_NOTES_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then'
+      );
+      const sumsCompareIdx = publishReleaseJob.indexOf(
+        'if [ "$ACTUAL_SUMS_SHA256" != "$EXPECTED_SUMS_SHA256" ]; then'
+      );
+      const notesCompareIdx = publishReleaseJob.indexOf(
+        'if [ "$ACTUAL_RELEASE_NOTES_SHA256" != "$EXPECTED_RELEASE_NOTES_SHA256" ]; then'
+      );
+      const releaseCheckSumsIdx = publishReleaseJob.indexOf('sha256sum --check --strict SHA256SUMS');
+      const releaseAttestIdx = publishReleaseJob.indexOf('actions/attest-build-provenance@');
+      expect(sumsCompareIdx).toBeGreaterThan(-1);
+      expect(notesCompareIdx).toBeGreaterThan(-1);
+      expect(sumsCompareIdx).toBeLessThan(releaseCheckSumsIdx);
+      expect(notesCompareIdx).toBeLessThan(releaseCheckSumsIdx);
+      expect(releaseCheckSumsIdx).toBeLessThan(releaseAttestIdx);
+
+      // storybook.yml: read-only workflow exports storybook_sums_sha256 from build and workflow_call without attest-storybook
+      expect(storybookWorkflow).not.toContain('attest-storybook:');
+      expect(storybookWorkflow).not.toContain('attestations: write');
+      expect(storybookWorkflow).toContain(
+        'value: ${{ jobs.build.outputs.storybook_sums_sha256 }}'
+      );
+      expect(storybookWorkflow).toContain(
+        'storybook_sums_sha256: ${{ steps.checksums.outputs.storybook_sums_sha256 }}'
+      );
+      expect(storybookWorkflow).toContain(
+        'STORYBOOK_SUMS_SHA256=$(sha256sum storybook-static/SHA256SUMS'
+      );
+      expect(storybookWorkflow).toContain('if [[ ! "$STORYBOOK_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then');
+      expect(storybookWorkflow).toContain(
+        'echo "storybook_sums_sha256=${STORYBOOK_SUMS_SHA256}" >> "$GITHUB_OUTPUT"'
+      );
+
+      // ci.yml: pages-verify, checkout-free attest-bundles, and prepare-docs enforce out-of-band digests
+      const pagesVerifyIdx = ciWorkflow.indexOf('  pages-verify:');
+      const ciCompleteIdx = ciWorkflow.indexOf('  ci-complete:');
+      const attestBundlesIdx = ciWorkflow.indexOf('  attest-bundles:');
+      const prepareDocsIdx = ciWorkflow.indexOf('  prepare-docs:');
+      const deployDocsIdx = ciWorkflow.indexOf('  deploy-docs:');
+      expect(pagesVerifyIdx).toBeGreaterThan(-1);
+      expect(ciCompleteIdx).toBeGreaterThan(pagesVerifyIdx);
+      expect(attestBundlesIdx).toBeGreaterThan(ciCompleteIdx);
+      expect(prepareDocsIdx).toBeGreaterThan(attestBundlesIdx);
+      expect(deployDocsIdx).toBeGreaterThan(prepareDocsIdx);
+
+      const pagesVerifyJob = ciWorkflow.slice(pagesVerifyIdx, ciCompleteIdx);
+      const attestBundlesJob = ciWorkflow.slice(attestBundlesIdx, prepareDocsIdx);
+      const prepareDocsJob = ciWorkflow.slice(prepareDocsIdx, deployDocsIdx);
+
+      expect(pagesVerifyJob).toContain(
+        'pages_sums_sha256: ${{ steps.pages-checksums.outputs.pages_sums_sha256 }}'
+      );
+      expect(pagesVerifyJob).toContain(
+        'EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}'
+      );
+      expect(pagesVerifyJob).toContain(
+        'if [ "$ACTUAL_STORYBOOK_SUMS_SHA256" != "$EXPECTED_STORYBOOK_SUMS_SHA256" ]; then'
+      );
+      expect(pagesVerifyJob).toContain(
+        'PAGES_SUMS_SHA256=$(sha256sum docs-portal/.vitepress/dist/SHA256SUMS'
+      );
+      expect(pagesVerifyJob).toContain('echo "pages_sums_sha256=${PAGES_SUMS_SHA256}" >> "$GITHUB_OUTPUT"');
+
+      expect(attestBundlesJob).not.toContain('actions/checkout');
+      expect(attestBundlesJob).toContain(
+        'EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}'
+      );
+      expect(attestBundlesJob).toContain(
+        'EXPECTED_PAGES_SUMS_SHA256: ${{ needs.pages-verify.outputs.pages_sums_sha256 }}'
+      );
+      expect(attestBundlesJob).toContain(
+        'if [[ ! "${EXPECTED_STORYBOOK_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then'
+      );
+      expect(attestBundlesJob).toContain(
+        'if [[ ! "${EXPECTED_PAGES_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then'
+      );
+      const attestCompareIdx = attestBundlesJob.indexOf(
+        'if [ "$ACTUAL_SUMS_SHA256" != "$expected_sums_sha256" ]; then'
+      );
+      const attestCheckSumsIdx = attestBundlesJob.indexOf('sha256sum --check --strict SHA256SUMS');
+      const attestActionIdx = attestBundlesJob.indexOf('actions/attest-build-provenance@');
+      expect(attestCompareIdx).toBeGreaterThan(-1);
+      expect(attestCompareIdx).toBeLessThan(attestCheckSumsIdx);
+      expect(attestCheckSumsIdx).toBeLessThan(attestActionIdx);
+
+      expect(prepareDocsJob).toContain(
+        'EXPECTED_PAGES_SUMS_SHA256: ${{ needs.pages-verify.outputs.pages_sums_sha256 }}'
+      );
+      expect(prepareDocsJob).toContain(
+        'if [ "$ACTUAL_PAGES_SUMS_SHA256" != "$EXPECTED_PAGES_SUMS_SHA256" ]; then'
+      );
+      expect(prepareDocsJob).toContain(
+        'EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}'
+      );
+      expect(prepareDocsJob).toContain(
+        'if [ "$ACTUAL_STORYBOOK_SUMS_SHA256" != "$EXPECTED_STORYBOOK_SUMS_SHA256" ]; then'
+      );
+    });
   });
 
   describe('scripts/ghcr-release-promotion.sh inspect-preflight', () => {

@@ -1394,6 +1394,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      pages_sums_sha256: ${{ steps.pages-checksums.outputs.pages_sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1418,7 +1420,24 @@ jobs:
           path: docs-portal/.vitepress/dist/storybook
       - name: Verify Storybook Static Showcase Checksums
         timeout-minutes: 3
-        run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
+        env:
+          EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}
+        run: |
+          if [[ ! "${EXPECTED_STORYBOOK_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected Storybook SHA256SUMS digest '${EXPECTED_STORYBOOK_SUMS_SHA256:-}'."
+            exit 1
+          fi
+          SUMS_FILE="docs-portal/.vitepress/dist/storybook/SHA256SUMS"
+          if [ ! -s "$SUMS_FILE" ]; then
+            echo "::error::Missing or empty Storybook checksum manifest '${SUMS_FILE}'."
+            exit 1
+          fi
+          ACTUAL_STORYBOOK_SUMS_SHA256=$(sha256sum "$SUMS_FILE" | awk '{print $1}')
+          if [ "$ACTUAL_STORYBOOK_SUMS_SHA256" != "$EXPECTED_STORYBOOK_SUMS_SHA256" ]; then
+            echo "::error::Storybook SHA256SUMS digest mismatch (expected '${EXPECTED_STORYBOOK_SUMS_SHA256}', got '${ACTUAL_STORYBOOK_SUMS_SHA256}')."
+            exit 1
+          fi
+          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
       - name: Assemble and verify unified Pages bundle files
         timeout-minutes: 5
         env:
@@ -1478,12 +1497,19 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       - name: Generate and verify unified Pages bundle checksums
+        id: pages-checksums
         timeout-minutes: 3
         run: |
           bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist/storybook
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
           bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist
           bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
+          PAGES_SUMS_SHA256=$(sha256sum docs-portal/.vitepress/dist/SHA256SUMS | awk '{print $1}')
+          if [[ ! "$PAGES_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for docs-portal/.vitepress/dist/SHA256SUMS."
+            exit 1
+          fi
+          echo "pages_sums_sha256=${PAGES_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
       - name: Upload Unified Pages Bundle Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1637,14 +1663,34 @@ jobs:
           path: /tmp/pages-bundle
 
       - name: Verify Bundle SHA256SUMS Before Signing
+        env:
+          EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}
+          EXPECTED_PAGES_SUMS_SHA256: ${{ needs.pages-verify.outputs.pages_sums_sha256 }}
         run: |
-          for bundle_dir in /tmp/storybook-static /tmp/pages-bundle; do
+          if [[ ! "${EXPECTED_STORYBOOK_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected Storybook SHA256SUMS digest '${EXPECTED_STORYBOOK_SUMS_SHA256:-}'."
+            exit 1
+          fi
+          if [[ ! "${EXPECTED_PAGES_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected Pages SHA256SUMS digest '${EXPECTED_PAGES_SUMS_SHA256:-}'."
+            exit 1
+          fi
+          for pair in \
+            "/tmp/storybook-static:${EXPECTED_STORYBOOK_SUMS_SHA256}" \
+            "/tmp/pages-bundle:${EXPECTED_PAGES_SUMS_SHA256}"; do
+            bundle_dir="${pair%%:*}"
+            expected_sums_sha256="${pair#*:}"
             if [ -n "$(find "$bundle_dir" -type l -print -quit 2>/dev/null || true)" ]; then
               echo "::error::Symbolic links are forbidden inside '${bundle_dir}'."
               exit 1
             fi
             if [ ! -s "${bundle_dir}/SHA256SUMS" ]; then
               echo "::error::Missing or empty '${bundle_dir}/SHA256SUMS'."
+              exit 1
+            fi
+            ACTUAL_SUMS_SHA256=$(sha256sum "${bundle_dir}/SHA256SUMS" | awk '{print $1}')
+            if [ "$ACTUAL_SUMS_SHA256" != "$expected_sums_sha256" ]; then
+              echo "::error::SHA256SUMS digest mismatch for '${bundle_dir}' (expected '${expected_sums_sha256}', got '${ACTUAL_SUMS_SHA256}')."
               exit 1
             fi
             (
@@ -1774,7 +1820,24 @@ jobs:
           path: docs-portal/.vitepress/dist
       - name: Verify Reused Pages Bundle Checksums
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle == 'true'
-        run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
+        env:
+          EXPECTED_PAGES_SUMS_SHA256: ${{ needs.pages-verify.outputs.pages_sums_sha256 }}
+        run: |
+          if [[ ! "${EXPECTED_PAGES_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected Pages SHA256SUMS digest '${EXPECTED_PAGES_SUMS_SHA256:-}'."
+            exit 1
+          fi
+          SUMS_FILE="docs-portal/.vitepress/dist/SHA256SUMS"
+          if [ ! -s "$SUMS_FILE" ]; then
+            echo "::error::Missing or empty Pages checksum manifest '${SUMS_FILE}'."
+            exit 1
+          fi
+          ACTUAL_PAGES_SUMS_SHA256=$(sha256sum "$SUMS_FILE" | awk '{print $1}')
+          if [ "$ACTUAL_PAGES_SUMS_SHA256" != "$EXPECTED_PAGES_SUMS_SHA256" ]; then
+            echo "::error::Pages SHA256SUMS digest mismatch (expected '${EXPECTED_PAGES_SUMS_SHA256}', got '${ACTUAL_PAGES_SUMS_SHA256}')."
+            exit 1
+          fi
+          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist
       - name: Setup Node.js and install dependencies for fallback Pages rebuild
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         timeout-minutes: 5
@@ -1836,7 +1899,24 @@ jobs:
           path: docs-portal/.vitepress/dist/storybook
       - name: Verify Downloaded Storybook Static Showcase Checksums
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
-        run: bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
+        env:
+          EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}
+        run: |
+          if [[ ! "${EXPECTED_STORYBOOK_SUMS_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Missing or invalid expected Storybook SHA256SUMS digest '${EXPECTED_STORYBOOK_SUMS_SHA256:-}'."
+            exit 1
+          fi
+          SUMS_FILE="docs-portal/.vitepress/dist/storybook/SHA256SUMS"
+          if [ ! -s "$SUMS_FILE" ]; then
+            echo "::error::Missing or empty Storybook checksum manifest '${SUMS_FILE}'."
+            exit 1
+          fi
+          ACTUAL_STORYBOOK_SUMS_SHA256=$(sha256sum "$SUMS_FILE" | awk '{print $1}')
+          if [ "$ACTUAL_STORYBOOK_SUMS_SHA256" != "$EXPECTED_STORYBOOK_SUMS_SHA256" ]; then
+            echo "::error::Storybook SHA256SUMS digest mismatch (expected '${EXPECTED_STORYBOOK_SUMS_SHA256}', got '${ACTUAL_STORYBOOK_SUMS_SHA256}')."
+            exit 1
+          fi
+          bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook
       - name: Align Storybook base path with Pages configuration
         if: steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'
         timeout-minutes: 10
