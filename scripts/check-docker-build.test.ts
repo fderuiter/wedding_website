@@ -2450,8 +2450,29 @@ describe('check-docker-build', () => {
           '  build:',
           '    runs-on: ubuntu-latest',
           '    steps:',
+          '      - name: Set up Node.js',
+          '        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+          '        with:',
+          "          node-version-file: '.nvmrc'",
+          '      - name: Cache BuildKit Next.js mount (amd64)',
+          '        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+          '        with:',
+          '          path: /tmp/buildkit-mounts/next',
+          "          key: buildkit-next-amd64-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'src/**', 'public/**') }}",
           '      - run: bash scripts/persist-buildkit-mounts.sh',
           '      - run: node scripts/test-container.mjs --container-migration',
+          '  container-arm64:',
+          '    runs-on: ubuntu-24.04-arm',
+          '    steps:',
+          '      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+          '        with:',
+          "          node-version-file: '.nvmrc'",
+          '      - name: Cache BuildKit Next.js mount (arm64)',
+          '        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9',
+          '        with:',
+          '          path: /tmp/buildkit-mounts/next',
+          "          key: buildkit-next-arm64-${{ hashFiles('package-lock.json') }}-${{ hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'src/**') }}",
+          '      - run: bash scripts/persist-buildkit-mounts.sh',
           '',
         ].join('\n')
       );
@@ -2482,6 +2503,78 @@ describe('check-docker-build', () => {
           }),
         ])
       );
+    });
+
+    it.each([
+      ['next.config.ts', "  'next.config.ts',\n"],
+      ['postcss.config.mjs', "  'postcss.config.mjs',\n"],
+      ['tsconfig.json', "  'tsconfig.json',\n"],
+      ['tsconfig.build.json', "  'tsconfig.build.json',\n"],
+      ['assets', "  'assets/',\n"],
+    ])(
+      'fails when Dockerfile build config or asset source "%s" is omitted from scripts/classify-ci-changes.mjs',
+      (expectedRef, lineToRemove) => {
+        const classifierDest = installClassifierFixture(tempDir);
+        const original = fs.readFileSync(classifierDest, 'utf8');
+        expect(original).toContain(lineToRemove);
+        fs.writeFileSync(classifierDest, original.replace(lineToRemove, ''));
+
+        const { violations } = checkDockerBuild(tempDir);
+        expect(violations).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              filePath: 'Dockerfile',
+              imageRef: expectedRef,
+              reason: expect.stringContaining('not classified with docker_or_deps=true'),
+            }),
+          ])
+        );
+      }
+    );
+
+    it('fails when a ci.yml with.node-version-file input is omitted from scripts/classify-ci-changes.mjs', () => {
+      const classifierDest = installClassifierFixture(tempDir);
+      const original = fs.readFileSync(classifierDest, 'utf8');
+      expect(original).toContain("  '.nvmrc',\n");
+      fs.writeFileSync(classifierDest, original.replace("  '.nvmrc',\n", ''));
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/workflows/ci.yml',
+            imageRef: '.nvmrc',
+            reason: expect.stringContaining('with.node-version-file'),
+          }),
+        ])
+      );
+    });
+
+    it('fails when a non-wildcard ci.yml hashFiles(...) config input is omitted while ignoring src/** and public/** globs', () => {
+      installClassifierFixture(tempDir);
+      const ciPath = path.join(tempDir, '.github', 'workflows', 'ci.yml');
+      const ciContent = fs.readFileSync(ciPath, 'utf8');
+      fs.writeFileSync(
+        ciPath,
+        ciContent.replace(
+          "hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'src/**')",
+          "hashFiles('next.config.ts', 'postcss.config.mjs', 'tsconfig.json', 'tsconfig.build.json', 'prisma/schema.prisma', 'tailwind.config.ts', 'src/**', 'public/**')"
+        )
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/workflows/ci.yml',
+            imageRef: 'tailwind.config.ts',
+            reason: expect.stringContaining('hashFiles'),
+          }),
+        ])
+      );
+      expect(
+        violations.some((v) => v.imageRef === 'src/**' || v.imageRef === 'public/**')
+      ).toBe(false);
     });
 
     it('fails when a compose or env file from scripts/test-container.mjs is omitted from scripts/classify-ci-changes.mjs', () => {

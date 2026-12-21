@@ -2562,13 +2562,8 @@ interface ExtractedContainerInput {
 }
 
 const DOCKERFILE_APP_ONLY_COPY_SOURCES: ReadonlySet<string> = new Set([
-  'assets',
   'public',
   'src',
-  'next.config.ts',
-  'postcss.config.mjs',
-  'tsconfig.json',
-  'tsconfig.build.json',
 ]);
 
 function normalizeExtractedRepoPath(rawPath: string): string {
@@ -2589,7 +2584,11 @@ function toClassifierProbePath(rootDir: string, normalizedRelPath: string): stri
   if (fs.existsSync(absPath) && fs.statSync(absPath).isDirectory()) {
     return `${normalizedRelPath}/__probe__`;
   }
-  if (normalizedRelPath === 'prisma' || normalizedRelPath === 'docker') {
+  if (
+    normalizedRelPath === 'assets' ||
+    normalizedRelPath === 'prisma' ||
+    normalizedRelPath === 'docker'
+  ) {
     return `${normalizedRelPath}/__probe__`;
   }
   return normalizedRelPath;
@@ -2650,6 +2649,41 @@ function extractScriptPathsFromShellText(shellText: string): string[] {
   while (match !== null) {
     results.push(normalizeExtractedRepoPath(match[1]));
     match = pattern.exec(shellText);
+  }
+  return results;
+}
+
+function isWildcardOrAppOnlyHashPath(rawArg: string, normalized: string): boolean {
+  const trimmed = rawArg.trim();
+  if (!normalized || trimmed.startsWith('!') || trimmed.includes('${{')) {
+    return true;
+  }
+  if (/[*?[\]{}]/.test(normalized)) {
+    return true;
+  }
+  if (DOCKERFILE_APP_ONLY_COPY_SOURCES.has(normalized)) {
+    return true;
+  }
+  return false;
+}
+
+function extractHashFilesConfigPaths(text: string): string[] {
+  const results: string[] = [];
+  const hashFilesPattern = /\bhashFiles\s*\(([^)]*)\)/g;
+  let callMatch: RegExpExecArray | null = hashFilesPattern.exec(text);
+  while (callMatch !== null) {
+    const argsText = callMatch[1];
+    const argPattern = /['"]([^'"]+)['"]/g;
+    let argMatch: RegExpExecArray | null = argPattern.exec(argsText);
+    while (argMatch !== null) {
+      const rawArg = argMatch[1];
+      const normalized = normalizeExtractedRepoPath(rawArg);
+      if (!isWildcardOrAppOnlyHashPath(rawArg, normalized)) {
+        results.push(normalized);
+      }
+      argMatch = argPattern.exec(argsText);
+    }
+    callMatch = hashFilesPattern.exec(text);
   }
   return results;
 }
@@ -2841,6 +2875,7 @@ function extractContainerClassifierInputs(
               id?: string;
               name?: string;
               run?: string;
+              with?: Record<string, unknown>;
             }>;
           }
         >;
@@ -2850,6 +2885,41 @@ function extractContainerClassifierInputs(
       for (const jobId of containerJobs) {
         const steps = parsed.jobs?.[jobId]?.steps ?? [];
         for (const step of steps) {
+          if (step.with && typeof step.with === 'object') {
+            const rawNodeVersionFile = step.with['node-version-file'];
+            if (typeof rawNodeVersionFile === 'string') {
+              const normalizedNodeVersionFile = normalizeExtractedRepoPath(rawNodeVersionFile);
+              if (
+                normalizedNodeVersionFile &&
+                !rawNodeVersionFile.includes('${{') &&
+                !/[*?[\]{}]/.test(normalizedNodeVersionFile)
+              ) {
+                addInput(
+                  normalizedNodeVersionFile,
+                  ciRelPath,
+                  findLineNumberContaining(ciContent, normalizedNodeVersionFile),
+                  `node-version-file: ${rawNodeVersionFile.trim()}`,
+                  `.github/workflows/ci.yml job "${jobId}" (with.node-version-file)`
+                );
+              }
+            }
+
+            for (const [withKey, withVal] of Object.entries(step.with)) {
+              if (typeof withVal !== 'string') {
+                continue;
+              }
+              for (const configPath of extractHashFilesConfigPaths(withVal)) {
+                addInput(
+                  configPath,
+                  ciRelPath,
+                  findLineNumberContaining(ciContent, configPath),
+                  `${withKey}: ${withVal.trim().split(/\r?\n/)[0] ?? ''}`,
+                  `.github/workflows/ci.yml job "${jobId}" (with.${withKey} hashFiles)`
+                );
+              }
+            }
+          }
+
           if (typeof step.run !== 'string') {
             continue;
           }
