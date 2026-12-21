@@ -204,7 +204,16 @@ describe('check-quality', () => {
     );
     expect(scriptsStep).toBeDefined();
     expect(scriptsStep?.remediation).toContain('npm run check:scripts');
-    expect(ciWorkflow).toMatch(/ruff==\d+\.\d+\.\d+/);
+    const ruffInstallStepMatch = ciWorkflow.match(
+      /- name: Install pinned ruff for Python script linting[\s\S]*?(?=\n {6}- (?:name|uses): |\n {2}[a-zA-Z0-9_-]+:|$)/
+    );
+    expect(ruffInstallStepMatch).not.toBeNull();
+    const ruffInstallStep = ruffInstallStepMatch?.[0] ?? '';
+    expect(ruffInstallStep).toMatch(/ruff==\d+\.\d+\.\d+/);
+    expect(ruffInstallStep).toContain('--require-hashes');
+    expect(ruffInstallStep).toContain('--only-binary=:all:');
+    expect(ruffInstallStep).toContain('--no-deps');
+    expect(ruffInstallStep).toMatch(/--hash=sha256:[a-f0-9]{64}/);
     const readmeMaintenanceWorkflow = fs.readFileSync(
       path.join(repoRoot, '.github', 'workflows', 'readme-maintenance.yml'),
       'utf8'
