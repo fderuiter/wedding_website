@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { parse as parseYaml } from 'yaml';
 
 export type RuntimeProduct = 'node' | 'debian' | 'postgres';
 
@@ -169,80 +170,290 @@ function diffDaysUtc(fromUtcMs: number, toIsoDate: string): number {
   return Math.floor((targetUtcMs - fromUtcMs) / MS_PER_DAY);
 }
 
-export function parseDockerfilePins(dockerfileContent: string): {
+const FLOATING_DEBIAN_TAGS = new Set([
+  'latest',
+  'stable',
+  'oldstable',
+  'testing',
+  'unstable',
+  'slim',
+]);
+
+function splitImageRef(imageRef: string): { imageName: string; tag: string } {
+  const atIdx = imageRef.indexOf('@');
+  const nameAndTag = atIdx === -1 ? imageRef : imageRef.slice(0, atIdx);
+  const lastSlash = nameAndTag.lastIndexOf('/');
+  const lastSegment = lastSlash === -1 ? nameAndTag : nameAndTag.slice(lastSlash + 1);
+  const colonIdx = lastSegment.indexOf(':');
+  const imageName = (colonIdx === -1 ? lastSegment : lastSegment.slice(0, colonIdx)).toLowerCase();
+  const tag = colonIdx === -1 ? '' : lastSegment.slice(colonIdx + 1).toLowerCase();
+  return { imageName, tag };
+}
+
+function parseContainerImagePins(
+  imageRef: string,
+  source: string,
+  rawValue: string,
+  allowedProducts: readonly RuntimeProduct[]
+): {
+  imageProduct: RuntimeProduct | null;
   pins: DetectedRuntimePin[];
   errors: string[];
 } {
-  const pins: DetectedRuntimePin[] = [];
-  const errors: string[] = [];
+  const { imageName, tag } = splitImageRef(imageRef);
 
-  const nodeMatch = /^\s*FROM\s+node:(\d+)(?:-([a-z]+)-slim)?(?:@sha256:[a-f0-9]+)?/im.exec(
-    dockerfileContent
-  );
-  if (nodeMatch) {
+  if (imageName === 'node' && allowedProducts.includes('node')) {
+    const pins: DetectedRuntimePin[] = [];
+    const errors: string[] = [];
+    const tagMatch = /^(\d+)(?:\.\d+){0,2}(?:-(.+))?$/.exec(tag);
+    if (!tagMatch) {
+      errors.push(`${source}: Unable to parse Node.js major version from "${imageRef}".`);
+      return { imageProduct: 'node', pins, errors };
+    }
+
     pins.push({
       product: 'node',
-      cycle: nodeMatch[1],
-      rawValue: nodeMatch[0].trim(),
-      source: 'Dockerfile (base)',
+      cycle: tagMatch[1],
+      rawValue,
+      source,
     });
-  } else {
-    errors.push('Dockerfile: Unable to find a pinned "FROM node:<major>..." base image.');
+
+    const variant = tagMatch[2];
+    if (variant && !variant.startsWith('alpine')) {
+      const codename = variant.replace(/-slim$/, '').replace(/-\d+$/, '');
+      if (variant === 'slim' || !/^[a-z]+$/.test(codename) || FLOATING_DEBIAN_TAGS.has(codename)) {
+        errors.push(`${source}: Unable to parse Debian codename from "${imageRef}".`);
+      } else {
+        pins.push({
+          product: 'debian',
+          cycle: codename,
+          rawValue,
+          source,
+        });
+      }
+    }
+
+    return { imageProduct: 'node', pins, errors };
   }
 
-  const debianMatch = /^\s*FROM\s+debian:([a-z0-9.-]+)(?:@sha256:[a-f0-9]+)?/im.exec(
-    dockerfileContent
-  );
-  if (debianMatch) {
-    const tag = debianMatch[1].toLowerCase();
+  if (imageName === 'debian' && allowedProducts.includes('debian')) {
     const codename = tag.replace(/-slim$/, '').replace(/-\d+$/, '');
-    pins.push({
-      product: 'debian',
-      cycle: codename,
-      rawValue: debianMatch[0].trim(),
-      source: 'Dockerfile (runner)',
-    });
-  } else {
-    errors.push('Dockerfile: Unable to find a pinned "FROM debian:<codename>..." runner image.');
+    if (!tag || !/^[a-z]+$/.test(codename) || FLOATING_DEBIAN_TAGS.has(codename)) {
+      return {
+        imageProduct: 'debian',
+        pins: [],
+        errors: [`${source}: Unable to parse Debian codename from "${imageRef}".`],
+      };
+    }
+
+    return {
+      imageProduct: 'debian',
+      pins: [
+        {
+          product: 'debian',
+          cycle: codename,
+          rawValue,
+          source,
+        },
+      ],
+      errors: [],
+    };
+  }
+
+  if (imageName === 'postgres' && allowedProducts.includes('postgres')) {
+    const pgMatch = /^(\d+)(?:[.-].*)?$/.exec(tag);
+    if (!pgMatch) {
+      return {
+        imageProduct: 'postgres',
+        pins: [],
+        errors: [`${source}: Unable to parse PostgreSQL major version from "${imageRef}".`],
+      };
+    }
+
+    return {
+      imageProduct: 'postgres',
+      pins: [
+        {
+          product: 'postgres',
+          cycle: pgMatch[1],
+          rawValue,
+          source,
+        },
+      ],
+      errors: [],
+    };
+  }
+
+  return { imageProduct: null, pins: [], errors: [] };
+}
+
+export function parseDockerfilePins(
+  dockerfileContent: string,
+  filePath = 'Dockerfile',
+  requiredProducts: readonly ('node' | 'debian')[] = ['node', 'debian']
+): {
+  pins: DetectedRuntimePin[];
+  errors: string[];
+} {
+  const pins: DetectedRuntimePin[] = [];
+  const errors: string[] = [];
+  const seenImageProducts = new Set<RuntimeProduct>();
+  const declaredStages = new Set<string>();
+  let stageIndex = 0;
+
+  for (const rawLine of dockerfileContent.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      continue;
+    }
+    if (!/^FROM\s+/i.test(trimmed)) {
+      continue;
+    }
+
+    stageIndex += 1;
+    const tokens = trimmed.replace(/^FROM\s+/i, '').trim().split(/\s+/);
+    let idx = 0;
+    while (idx < tokens.length && tokens[idx].startsWith('--')) {
+      idx += 1;
+    }
+
+    const imageRef = tokens[idx];
+    if (!imageRef) {
+      errors.push(`${filePath} (stage ${stageIndex}): Missing base image in "${trimmed}".`);
+      continue;
+    }
+
+    let stageName: string | undefined;
+    if (
+      tokens[idx + 1] &&
+      tokens[idx + 1].toLowerCase() === 'as' &&
+      tokens[idx + 2]
+    ) {
+      stageName = tokens[idx + 2];
+    }
+
+    const isStageReference =
+      !imageRef.includes(':') &&
+      !imageRef.includes('@') &&
+      !imageRef.includes('/') &&
+      declaredStages.has(imageRef.toLowerCase());
+
+    if (stageName) {
+      declaredStages.add(stageName.toLowerCase());
+    }
+
+    if (isStageReference) {
+      continue;
+    }
+
+    const source = stageName ? `${filePath} (${stageName})` : `${filePath} (stage ${stageIndex})`;
+    const parsed = parseContainerImagePins(imageRef, source, trimmed, ['node', 'debian']);
+    if (parsed.imageProduct) {
+      seenImageProducts.add(parsed.imageProduct);
+    }
+    pins.push(...parsed.pins);
+    errors.push(...parsed.errors);
+  }
+
+  if (requiredProducts.includes('node') && !seenImageProducts.has('node')) {
+    errors.push(`${filePath}: Unable to find a pinned "FROM node:<major>..." base image.`);
+  }
+  if (requiredProducts.includes('debian') && !seenImageProducts.has('debian')) {
+    errors.push(`${filePath}: Unable to find a pinned "FROM debian:<codename>..." runner image.`);
   }
 
   return { pins, errors };
 }
 
-export function parseDockerComposePins(composeContent: string): {
+export function parseDockerComposePins(
+  composeContent: string,
+  filePath = 'docker-compose.yml',
+  requiredProducts: readonly RuntimeProduct[] = ['postgres']
+): {
   pins: DetectedRuntimePin[];
   errors: string[];
 } {
   const pins: DetectedRuntimePin[] = [];
   const errors: string[] = [];
 
-  const pgMatch = /^\s*image:\s*["']?(?:[^/\s"']+\/)*postgres:(\d+)(?:[^\s"']*)["']?/im.exec(
-    composeContent
-  );
-  if (pgMatch) {
-    pins.push({
-      product: 'postgres',
-      cycle: pgMatch[1],
-      rawValue: pgMatch[0].trim(),
-      source: 'docker-compose.yml (db)',
-    });
-  } else {
-    errors.push('docker-compose.yml: Unable to find a pinned "postgres:<major>..." image.');
+  let parsedDoc: unknown;
+  try {
+    parsedDoc = parseYaml(composeContent);
+  } catch (err) {
+    return {
+      pins: [],
+      errors: [
+        `${filePath}: Failed to parse YAML (${err instanceof Error ? err.message : String(err)}).`,
+      ],
+    };
+  }
+
+  if (!parsedDoc || typeof parsedDoc !== 'object' || Array.isArray(parsedDoc)) {
+    return {
+      pins: [],
+      errors: [`${filePath}: Missing or invalid top-level Compose mapping.`],
+    };
+  }
+
+  const services = (parsedDoc as Record<string, unknown>).services;
+  if (!services || typeof services !== 'object' || Array.isArray(services)) {
+    return {
+      pins: [],
+      errors: [`${filePath}: Missing or invalid "services" mapping.`],
+    };
+  }
+
+  const seenImageProducts = new Set<RuntimeProduct>();
+
+  for (const [serviceName, serviceConfig] of Object.entries(services)) {
+    if (!serviceConfig || typeof serviceConfig !== 'object' || Array.isArray(serviceConfig)) {
+      continue;
+    }
+    const image = (serviceConfig as Record<string, unknown>).image;
+    if (typeof image !== 'string' || !image.trim()) {
+      continue;
+    }
+
+    const imageRef = image.trim();
+    const source = `${filePath} (${serviceName})`;
+    const parsed = parseContainerImagePins(imageRef, source, imageRef, [
+      'postgres',
+      'node',
+      'debian',
+    ]);
+    if (parsed.imageProduct) {
+      seenImageProducts.add(parsed.imageProduct);
+    }
+    pins.push(...parsed.pins);
+    errors.push(...parsed.errors);
+  }
+
+  if (requiredProducts.includes('postgres') && !seenImageProducts.has('postgres')) {
+    errors.push(`${filePath}: Unable to find a pinned "postgres:<major>..." image.`);
+  }
+  if (requiredProducts.includes('node') && !seenImageProducts.has('node')) {
+    errors.push(`${filePath}: Unable to find a pinned "node:<major>..." image.`);
+  }
+  if (requiredProducts.includes('debian') && !seenImageProducts.has('debian')) {
+    errors.push(`${filePath}: Unable to find a pinned "debian:<codename>..." image.`);
   }
 
   return { pins, errors };
 }
 
-export function parseNvmrcPin(nvmrcContent: string): {
+export function parseNodeVersionFilePin(
+  content: string,
+  filePath: string
+): {
   pins: DetectedRuntimePin[];
   errors: string[];
 } {
-  const trimmed = nvmrcContent.trim();
+  const trimmed = content.trim();
   const match = /^v?(\d+)(?:\.\d+)*$/.exec(trimmed);
   if (!match) {
     return {
       pins: [],
-      errors: [`.nvmrc: Unable to parse Node.js major version from "${trimmed}".`],
+      errors: [`${filePath}: Unable to parse Node.js major version from "${trimmed}".`],
     };
   }
   return {
@@ -251,11 +462,18 @@ export function parseNvmrcPin(nvmrcContent: string): {
         product: 'node',
         cycle: match[1],
         rawValue: trimmed,
-        source: '.nvmrc',
+        source: filePath,
       },
     ],
     errors: [],
   };
+}
+
+export function parseNvmrcPin(nvmrcContent: string): {
+  pins: DetectedRuntimePin[];
+  errors: string[];
+} {
+  return parseNodeVersionFilePin(nvmrcContent, '.nvmrc');
 }
 
 export function parsePackageJsonNodePin(packageJsonContent: string): {
@@ -419,9 +637,31 @@ export function checkRuntimeEol(options: CheckRuntimeEolOptions = {}): RuntimeEo
     relPath: string;
     parse: (content: string) => { pins: DetectedRuntimePin[]; errors: string[] };
   }> = [
-    { relPath: 'Dockerfile', parse: parseDockerfilePins },
-    { relPath: 'docker-compose.yml', parse: parseDockerComposePins },
-    { relPath: '.nvmrc', parse: parseNvmrcPin },
+    {
+      relPath: 'Dockerfile',
+      parse: (content) => parseDockerfilePins(content, 'Dockerfile', ['node', 'debian']),
+    },
+    {
+      relPath: 'docker-compose.yml',
+      parse: (content) => parseDockerComposePins(content, 'docker-compose.yml', ['postgres']),
+    },
+    {
+      relPath: '.devcontainer/Dockerfile',
+      parse: (content) => parseDockerfilePins(content, '.devcontainer/Dockerfile', ['node']),
+    },
+    {
+      relPath: '.devcontainer/docker-compose.yml',
+      parse: (content) =>
+        parseDockerComposePins(content, '.devcontainer/docker-compose.yml', ['postgres']),
+    },
+    {
+      relPath: '.nvmrc',
+      parse: (content) => parseNodeVersionFilePin(content, '.nvmrc'),
+    },
+    {
+      relPath: '.node-version',
+      parse: (content) => parseNodeVersionFilePin(content, '.node-version'),
+    },
     { relPath: 'package.json', parse: parsePackageJsonNodePin },
   ];
 

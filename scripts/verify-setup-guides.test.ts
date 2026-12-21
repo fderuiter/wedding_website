@@ -919,6 +919,9 @@ describe('verify-setup-guides contract check', () => {
     parsedPkg['lint-staged']['.githooks/*'] = eslintCmd;
     delete parsedPkg['lint-staged']['{prisma/schema.prisma,src/lib/readinessManifest.ts}'];
     delete parsedPkg['lint-staged']['{.nvmrc,.node-version,.npmrc}'];
+    delete parsedPkg['lint-staged'][
+      '{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}'
+    ];
     delete parsedPkg['lint-staged']['next.config.ts'];
     delete parsedPkg['lint-staged']['{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}'];
     const standaloneKey =
@@ -947,6 +950,8 @@ describe('verify-setup-guides contract check', () => {
         'package.json: "lint-staged" must route staged ".devcontainer/**" edits to "check:standalone -- --static-only"',
         'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}" to "check:prose"',
         'package.json: "lint-staged" must route staged files to "check:setup-guides"',
+        'package.json: "lint-staged" must route staged files to "check:runtime-eol"',
+        'package.json: "lint-staged" must route "{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}" to "check:runtime-eol"',
         'package.json: "lint-staged" must route staged files to "check:runbooks"',
         'package.json: "lint-staged" must route "{*.md,**/*.md,docs-portal/.vitepress/config.mts}" to "check:links"',
         'scripts/install-git-hooks.js: Must treat only "true"/"1" as CI skip flags and exit 1 on hook setup failures',

@@ -300,6 +300,7 @@
     "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}": "npm run check:prose",
     "{*.sh,**/*.sh,*.py,**/*.py}": "node scripts/check-scripts.mjs",
     "{.nvmrc,.node-version,.npmrc}": "npm run check:setup-guides",
+    "{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}": "npm run check:runtime-eol",
     "next.config.ts": "npm run check:runbooks"
   }
 }
