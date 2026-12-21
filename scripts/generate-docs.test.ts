@@ -52,7 +52,7 @@ describe('scripts/generate-docs AST analysis', () => {
     expect(stripeWebhook?.accessTier).toBe('`stripeSignature (STRIPE_WEBHOOK_SECRET)`');
     expect(stripeWebhook?.checksStripeSignature).toBe(true);
     expect(stripeWebhook?.edgeCookieBypassMethods).toEqual(['POST']);
-    expect(stripeWebhook?.usesApiMiddleware).toBe(false);
+    expect(stripeWebhook?.usesApiMiddleware).toBe(true);
 
     const unwrappedPaths = entries
       .filter((entry) => !entry.usesApiMiddleware)
@@ -62,14 +62,17 @@ describe('scripts/generate-docs AST analysis', () => {
       expect.arrayContaining([
         '/api/live',
         '/api/ready',
-        '/api/registry/webhook/stripe',
-        '/api/uploads/[...path]',
       ]),
     );
     expect(unwrappedPaths).not.toContain('/api/guest/address');
     expect(unwrappedPaths).not.toContain('/api/rsvp');
     expect(unwrappedPaths).not.toContain('/api/media/export');
     expect(unwrappedPaths).not.toContain('/api/og');
+    expect(unwrappedPaths).not.toContain('/api/registry/webhook/stripe');
+    expect(unwrappedPaths).not.toContain('/api/uploads/[...path]');
+
+    const uploadsRoute = byPath.get('/api/uploads/[...path]');
+    expect(uploadsRoute?.usesApiMiddleware).toBe(true);
 
     const ogRoute = byPath.get('/api/og');
     expect(ogRoute?.usesApiMiddleware).toBe(true);
