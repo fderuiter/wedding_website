@@ -974,6 +974,129 @@ CREATE INDEX "Contributor_coverFee_idx" ON "Contributor"("coverFee");
       );
     });
 
+    it('enforces production PostgreSQL TLS policy in resolvePrismaDatasourceUrl and resolvePrismaShadowDatabaseUrl without leaking credentials', () => {
+      for (const mode of ['disable', 'allow', 'prefer', 'no-verify'] as const) {
+        const secret = `PRISMA_PROD_SECRET_${mode.toUpperCase()}_319`;
+        let caught: unknown;
+        try {
+          resolvePrismaDatasourceUrl(
+            `postgresql://wedding:${secret}@db.example.com:5432/wedding?sslmode=${mode}`,
+            undefined,
+            ['node', 'prisma', 'migrate', 'deploy'],
+            'production'
+          );
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught).toBeInstanceOf(Error);
+        expect(String(caught)).toContain(`must not use insecure TLS mode "${mode}"`);
+        expect(String(caught)).not.toContain(secret);
+      }
+
+      // Promoted insecure POSTGRES_URL_NON_POOLING is also rejected in production
+      const promotedSecret = 'PRISMA_PROMOTED_SECRET_812';
+      let caughtPromoted: unknown;
+      try {
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:pooled_ok@db-pooler.example.com:6543/wedding?pgbouncer=true&sslmode=verify-full&schema=public',
+          `postgresql://wedding:${promotedSecret}@db-direct.example.com:5432/wedding?sslmode=disable&schema=public`,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'production'
+        );
+      } catch (err) {
+        caughtPromoted = err;
+      }
+      expect(caughtPromoted).toBeInstanceOf(Error);
+      expect(String(caughtPromoted)).toContain('POSTGRES_URL_NON_POOLING');
+      expect(String(caughtPromoted)).toContain('must not use insecure TLS mode "disable"');
+      expect(String(caughtPromoted)).not.toContain(promotedSecret);
+
+      // Insecure shadow database URL is rejected in production
+      const shadowSecret = 'PRISMA_SHADOW_SECRET_904';
+      let caughtShadow: unknown;
+      try {
+        resolvePrismaShadowDatabaseUrl(
+          `postgresql://wedding:${shadowSecret}@shadow.example.com:5432/wedding_shadow?sslmode=no-verify`,
+          'postgresql://wedding:ok@db.example.com:5432/wedding?sslmode=verify-full',
+          ['node', 'prisma', 'migrate', 'dev'],
+          'production'
+        );
+      } catch (err) {
+        caughtShadow = err;
+      }
+      expect(caughtShadow).toBeInstanceOf(Error);
+      expect(String(caughtShadow)).toContain('POSTGRES_URL_NON_POOLING');
+      expect(String(caughtShadow)).toContain('must not use insecure TLS mode "no-verify"');
+      expect(String(caughtShadow)).not.toContain(shadowSecret);
+
+      // Permits internal @db?sslmode=disable, loopback hosts, Unix sockets, and secure remote TLS in production
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@db:5432/wedding?sslmode=disable',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'production'
+        )
+      ).toBe('postgresql://wedding:secret@db:5432/wedding?sslmode=disable');
+
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@localhost:5432/wedding',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'production'
+        )
+      ).toBe('postgresql://wedding:secret@localhost:5432/wedding');
+
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@127.0.0.1:5432/wedding?sslmode=disable',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'production'
+        )
+      ).toBe('postgresql://wedding:secret@127.0.0.1:5432/wedding?sslmode=disable');
+
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@/wedding?host=/cloudsql/proj:us-central1:db',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'production'
+        )
+      ).toBe('postgresql://wedding:secret@localhost/wedding?host=/cloudsql/proj:us-central1:db');
+
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@db.example.com:5432/wedding?sslmode=require',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'production'
+        )
+      ).toBe('postgresql://wedding:secret@db.example.com:5432/wedding?sslmode=require');
+
+      // Non-production preserves existing rewrite behavior
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@db.example.com:5432/wedding?sslmode=no-verify',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'development'
+        )
+      ).toBe(
+        'postgresql://wedding:secret@db.example.com:5432/wedding?sslmode=require&sslaccept=accept_invalid_certs'
+      );
+
+      expect(
+        resolvePrismaDatasourceUrl(
+          'postgresql://wedding:secret@db.example.com:5432/wedding?sslmode=allow',
+          undefined,
+          ['node', 'prisma', 'migrate', 'deploy'],
+          'test'
+        )
+      ).toBe('postgresql://wedding:secret@db.example.com:5432/wedding?sslmode=prefer');
+    });
+
     it('fails runPreflightCheck before invoking prisma migrate status when ssl=true hits a plaintext server (including promoted POSTGRES_URL_NON_POOLING)', async () => {
       const serverWorker = new Worker(
         `
