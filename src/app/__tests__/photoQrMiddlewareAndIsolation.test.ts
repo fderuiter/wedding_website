@@ -58,7 +58,10 @@ import {
   GUEST_HEADER_SIGNATURE_HEADER,
   signGuestInternalHeaders,
 } from '@/core/auth/guestHeaderSignature';
-import { enforceActiveGuestPageSession } from '@/core/auth/guestInviteSession';
+import {
+  enforceActiveGuestPageSession,
+  getActivePhotoUploadSession,
+} from '@/core/auth/guestInviteSession';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
 describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', () => {
@@ -433,6 +436,91 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
         },
       });
       expect((await uploadHandler(inviteUploadReq)).status).toBe(201);
+    });
+
+    it('fails closed on prisma.appConfig database errors for QR exchange, getActivePhotoUploadSession, API guards, and /photos SSR checks while preserving admin and passcode guest sessions', async () => {
+      const dbError = new Error('PostgreSQL connection refused');
+      mockFindFirstAppConfig.mockRejectedValue(dbError);
+
+      const v1QrToken = await signPhotoQrLinkToken({ v: 1 });
+      const v1PhotoSession = await signPhotoUploadSessionToken({ v: 1 });
+
+      // 1. Node QR exchange fails closed for v1 QR link: never mints a cookie, redirects to /guest/login, clears stale cookie
+      const exchangeReq = new NextRequest(
+        `http://localhost:3000/api/guest/session?qr=${encodeURIComponent(v1QrToken)}`,
+        {
+          headers: {
+            host: 'localhost:3000',
+            cookie: `${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+            [PHOTO_QR_EXCHANGE_HEADER]: '1',
+          },
+        }
+      );
+      const exchangeRes = await getGuestSession(exchangeReq);
+      expect(exchangeRes.status).toBe(303);
+      expect(exchangeRes.headers.get('location')).toBe(
+        'http://localhost:3000/guest/login?callbackUrl=%2Fphotos%3Ftab%3Dguest'
+      );
+      const exchangeSetCookie = exchangeRes.headers.get('set-cookie') ?? '';
+      expect(exchangeSetCookie).toContain(`${GUEST_PHOTO_COOKIE}=;`);
+      expect(exchangeSetCookie).toContain('Max-Age=0');
+
+      // 2. getActivePhotoUploadSession fails closed with null
+      const photoReq = new NextRequest('http://localhost:3000/photos', {
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+        },
+      });
+      await expect(getActivePhotoUploadSession(photoReq)).resolves.toBeNull();
+
+      // 3. withApiMiddleware rejects v1 photo-scoped upload with 401 and clears cookie
+      const uploadHandler = withApiMiddleware(async () =>
+        NextResponse.json({ success: true }, { status: 201 })
+      );
+      const uploadReq = new NextRequest('http://localhost:3000/api/guest/photos/upload', {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+        },
+      });
+      const uploadRes = await uploadHandler(uploadReq);
+      expect(uploadRes.status).toBe(401);
+      expect(uploadRes.headers.get('set-cookie') ?? '').toContain(`${GUEST_PHOTO_COOKIE}=;`);
+
+      // 4. /photos SSR guard fails closed and redirects to /guest/login
+      mockHeadersMap.set('x-guest-gated-page', '1');
+      mockHeadersMap.set('x-guest-callback-url', '/photos');
+      const photosSig = await signGuestInternalHeaders('1', '/photos');
+      if (photosSig) {
+        mockHeadersMap.set(GUEST_HEADER_SIGNATURE_HEADER, photosSig);
+      }
+      mockCookieStore.set(GUEST_PHOTO_COOKIE, v1PhotoSession);
+      await expect(enforceActiveGuestPageSession()).rejects.toThrow(
+        'NEXT_REDIRECT:/guest/login?callbackUrl=%2Fphotos&clearPhotoSession=1'
+      );
+
+      // 5. Admin and passcode guest sessions remain unaffected during DB outage
+      const adminToken = await signAdminToken({ isAdmin: true, iat: Date.now() });
+      const adminUploadReq = new NextRequest('http://localhost:3000/api/guest/photos/upload', {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${ADMIN_COOKIE}=${adminToken}; ${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+        },
+      });
+      expect((await uploadHandler(adminUploadReq)).status).toBe(201);
+
+      const guestToken = await signGuestToken({ guest: true, iat: Date.now() });
+      const guestUploadReq = new NextRequest('http://localhost:3000/api/guest/photos/upload', {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          cookie: `${GUEST_COOKIE}=${guestToken}; ${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
+        },
+      });
+      expect((await uploadHandler(guestUploadReq)).status).toBe(201);
     });
   });
 });

@@ -37,8 +37,10 @@ jest.mock('next/navigation', () => ({
 
 jest.mock('@/lib/config', () => {
   const actual = jest.requireActual('@/lib/config');
+  const mockGetAppConfig = jest.fn().mockResolvedValue({ partner1Name: 'Alice', partner2Name: 'Bob' });
   return {
-    getAppConfig: jest.fn().mockResolvedValue({ partner1Name: 'Alice', partner2Name: 'Bob' }),
+    getAppConfig: mockGetAppConfig,
+    getAuthoritativeAppConfig: jest.fn((...args: unknown[]) => mockGetAppConfig(...args)),
     toPublicAppConfig: jest.fn((cfg) => actual.toPublicAppConfig(cfg)),
     toUnauthenticatedAppConfig: jest.fn((cfg) => actual.toUnauthenticatedAppConfig(cfg)),
     isSiteInitialized: jest.fn().mockReturnValue(true),
@@ -1008,7 +1010,17 @@ describe('RootLayout Server Component Cookie Hydration', () => {
       (configMod.getAppConfig as jest.Mock).mockResolvedValueOnce({
         partner1Name: 'Alice',
         partner2Name: 'Bob',
-        photoUploadTokenVersion: 1,
+        guestPhotoQrTokenVersion: 1,
+      });
+      (configMod.getAuthoritativeAppConfig as jest.Mock).mockResolvedValueOnce({
+        partner1Name: 'Alice',
+        partner2Name: 'Bob',
+        guestPhotoQrTokenVersion: 1,
+      });
+      (configMod.getAuthoritativeAppConfig as jest.Mock).mockResolvedValueOnce({
+        partner1Name: 'Alice',
+        partner2Name: 'Bob',
+        guestPhotoQrTokenVersion: 1,
       });
 
       const photoToken = await signPhotoUploadSessionToken({ v: 1 });

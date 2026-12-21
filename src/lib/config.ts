@@ -897,6 +897,7 @@ function isAppConfigCacheEnabled(): boolean {
 interface ResolvedAppConfigResult {
   config: AppConfigDTO;
   cacheable: boolean;
+  dbLoadFailed: boolean;
 }
 
 async function resolveAppConfigInternal(
@@ -1106,6 +1107,7 @@ async function resolveAppConfigInternal(
     return {
       config: parsedConfig,
       cacheable: !isStaticExport && !dbLoadFailed,
+      dbLoadFailed,
     };
   } catch (err: any) {
     if (process.env.NODE_ENV === 'production') {
@@ -1121,12 +1123,10 @@ async function resolveAppConfigInternal(
   }
 }
 
-async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfigDTO> {
-  if (!isAppConfigCacheEnabled()) {
-    const { config } = await resolveAppConfigInternal(idOrSubdomain);
-    return config;
-  }
-
+async function resolveCanonicalAppConfigCacheKey(idOrSubdomain?: string): Promise<{
+  canonicalKey: string;
+  resolvedSubdomain: string | null | undefined;
+}> {
   const multisite = isMultisiteEnabled();
   let resolvedSubdomain: string | null | undefined;
   let canonicalKey = 'global';
@@ -1140,6 +1140,18 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
       canonicalKey = resolvedSubdomain ? resolvedSubdomain.trim().toLowerCase() : 'global';
     }
   }
+
+  return { canonicalKey, resolvedSubdomain };
+}
+
+async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfigDTO> {
+  if (!isAppConfigCacheEnabled()) {
+    const { config } = await resolveAppConfigInternal(idOrSubdomain);
+    return config;
+  }
+
+  const { canonicalKey, resolvedSubdomain } =
+    await resolveCanonicalAppConfigCacheKey(idOrSubdomain);
 
   const cached = getCachedAppConfig(canonicalKey);
   if (cached) {
@@ -1173,6 +1185,56 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
 
   setInFlightAppConfigLoad(canonicalKey, pending);
   return pending;
+}
+
+/**
+ * Load an authoritative (database-backed) application configuration for security-sensitive
+ * checks such as photo QR token revocation.
+ *
+ * Reuses warm `appConfigCache` hits (which are only populated from non-static, successful
+ * database loads) and returns `null` when `isStaticExport` is true or when loading from the
+ * database fails, rather than falling back to `APP_DEFAULTS`. Intentionally bypasses the
+ * request-scoped `getOrLoadRequestAppConfig` cache so earlier fallback `getAppConfig` calls
+ * in the same request cannot leak default values into auth checks.
+ */
+export async function getAuthoritativeAppConfig(
+  idOrSubdomain?: string,
+): Promise<AppConfigDTO | null> {
+  if (isStaticExportBuild()) {
+    return null;
+  }
+
+  if (!isAppConfigCacheEnabled()) {
+    const { config, dbLoadFailed } = await resolveAppConfigInternal(idOrSubdomain);
+    return dbLoadFailed ? null : config;
+  }
+
+  const { canonicalKey, resolvedSubdomain } =
+    await resolveCanonicalAppConfigCacheKey(idOrSubdomain);
+
+  const cached = getCachedAppConfig(canonicalKey);
+  if (cached) {
+    return cached;
+  }
+
+  const loadEpoch = getAppConfigCacheEpoch();
+  const { config, cacheable, dbLoadFailed } = await resolveAppConfigInternal(
+    idOrSubdomain,
+    resolvedSubdomain,
+  );
+  if (dbLoadFailed) {
+    return null;
+  }
+  if (cacheable && loadEpoch === getAppConfigCacheEpoch()) {
+    const publicBase = computePublicAppConfigUncached(config);
+    const unauthenticatedBase = buildUnauthenticatedProjection(publicBase);
+    setCachedAppConfig(canonicalKey, {
+      config,
+      publicBase,
+      unauthenticatedBase,
+    });
+  }
+  return config;
 }
 
 const getReactCachedAppConfig = cache(loadAppConfigWithCache);

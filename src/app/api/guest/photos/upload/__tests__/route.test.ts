@@ -25,6 +25,7 @@ jest.mock('next/cache', () => ({
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: (...args: unknown[]) => mockGetAppConfig(...args),
+  getAuthoritativeAppConfig: (...args: unknown[]) => mockGetAppConfig(...args),
 }));
 
 jest.mock('@/utils/imageProcessor', () => ({

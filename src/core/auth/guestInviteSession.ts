@@ -2,7 +2,7 @@ import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getAppConfig } from '@/lib/config';
+import { getAuthoritativeAppConfig } from '@/lib/config';
 import {
   buildHydratedGuestInvitation,
   getOrLoadGuestSession,
@@ -429,7 +429,7 @@ function isExcludedGuestCallbackRoute(callbackUrl: string): boolean {
 async function resolveActivePhotoTokenVersion(
   expectedVersion?: number,
   siteId?: string
-): Promise<number> {
+): Promise<number | null> {
   if (
     typeof expectedVersion === 'number' &&
     Number.isInteger(expectedVersion) &&
@@ -440,14 +440,14 @@ async function resolveActivePhotoTokenVersion(
 
   try {
     const targetConfigId = siteId && siteId.trim() ? siteId.trim() : undefined;
-    const config = await getAppConfig(targetConfigId);
+    const config = await getAuthoritativeAppConfig(targetConfigId);
     const version = config?.guestPhotoQrTokenVersion;
     if (typeof version === 'number' && Number.isInteger(version) && version >= 1) {
       return version;
     }
-    return 1;
+    return null;
   } catch {
-    return 1;
+    return null;
   }
 }
 
@@ -482,7 +482,7 @@ export async function maybeHandleNodePhotoQrExchange(
     const nodeTenantOk = edgeTenantOk && (await verifyNodeTenantClaims(verifiedQr, request));
     if (nodeTenantOk) {
       const activeVersion = await resolveActivePhotoTokenVersion(undefined, verifiedQr.siteId);
-      if (verifiedQr.v === activeVersion) {
+      if (activeVersion !== null && verifiedQr.v === activeVersion) {
         const sessionToken = await signPhotoUploadSessionToken({
           v: verifiedQr.v,
           ...(verifiedQr.siteId !== undefined ? { siteId: verifiedQr.siteId } : {}),
@@ -576,7 +576,7 @@ export async function getActivePhotoUploadSession(
       expectedVersion,
       signedPayload.siteId
     );
-    if (signedPayload.v !== activeVersion) {
+    if (activeVersion === null || signedPayload.v !== activeVersion) {
       continue;
     }
 

@@ -327,6 +327,7 @@ describe('PhotosPage', () => {
     const pageElement = await PhotosPage();
     render(pageElement);
 
+    expect(getActivePhotoUploadSession).toHaveBeenCalledWith();
     expect(PhotoGalleryClient).toHaveBeenCalledWith(
       expect.objectContaining({
         defaultTab: 'guest',
