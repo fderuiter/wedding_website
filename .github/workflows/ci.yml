@@ -214,8 +214,20 @@ jobs:
       - name: Install pinned ruff for Python script linting
         timeout-minutes: 2
         run: |
+          set -euo pipefail
+          RUFF_REQUIREMENTS="$(mktemp)"
+          trap 'rm -f "${RUFF_REQUIREMENTS}"' EXIT
+          # Official PyPI SHA-256 digests for ruff 0.17.6 Linux wheels (manylinux_2_17 & musllinux_1_2, x86_64 & aarch64)
+          cat <<'EOF' > "${RUFF_REQUIREMENTS}"
+          ruff==0.17.6 \
+              --hash=sha256:aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4 \
+              --hash=sha256:435241c61af5909a022f76219d3d1bf24730dc1bf0acabb5ddf4b569ab3cbb30 \
+              --hash=sha256:3db61f5015600543a581b07fa7f6f64afa0eeedefe16034cadd88c4074087582 \
+              --hash=sha256:fb589e032806bb942e4fb526f30b80a1a64112147ed9f1d38cc3de2e255b6f45
+          EOF
           python3 -m venv /tmp/ruff-venv
-          /tmp/ruff-venv/bin/pip install --no-cache-dir --quiet ruff==0.17.6
+          /tmp/ruff-venv/bin/pip install --no-cache-dir --quiet --require-hashes --only-binary=:all: --no-deps -r "${RUFF_REQUIREMENTS}"
+          rm -f "${RUFF_REQUIREMENTS}"
           echo "/tmp/ruff-venv/bin" >> "$GITHUB_PATH"
 
       - name: Run Unified Static Quality Checks
