@@ -4346,8 +4346,8 @@ process.exit(1);
     const prepareSteps = parsedRelease.jobs?.['prepare-release']?.steps ?? [];
     const buildxIdx = prepareSteps.findIndex((s) => s.uses?.startsWith('docker/setup-buildx-action@'));
     const resolveIdx = prepareSteps.findIndex((s) => s.id === 'resolve');
-    expect(buildxIdx).toBeGreaterThan(-1);
-    expect(resolveIdx).toBeGreaterThan(buildxIdx);
+    expect(buildxIdx).toBe(-1);
+    expect(resolveIdx).toBeGreaterThan(-1);
 
     const publishResolveRun =
       parsedPublish.jobs?.preflight?.steps?.find((s) => s.id === 'resolve')?.run ?? '';
