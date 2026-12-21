@@ -1967,5 +1967,43 @@ describe('POST /api/registry/contribute', () => {
         })
       );
     });
+
+    it('returns HTTP 413 when request body exceeds 256 KiB while preserving 404 when registry feature is disabled', async () => {
+      const oversizedPayload = JSON.stringify({
+        itemId: 'item-123',
+        name: 'Oversized Guest',
+        email: 'guest@example.com',
+        amount: 50,
+        message: 'x'.repeat(256 * 1024 + 64),
+      });
+
+      const oversizedReq = new NextRequest('http://localhost:3000/api/registry/contribute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: oversizedPayload,
+      });
+      const oversizedRes = await POST(oversizedReq);
+      expect(oversizedRes.status).toBe(413);
+      const oversizedJson = await oversizedRes.json();
+      expect(oversizedJson).toEqual({
+        success: false,
+        error: 'Request body too large',
+      });
+      expect(registryService.contributeToItem).not.toHaveBeenCalled();
+
+      (getAppConfig as jest.Mock).mockResolvedValueOnce({
+        modules: { registry: false },
+      });
+      const disabledReq = new NextRequest('http://localhost:3000/api/registry/contribute', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(256 * 1024 + 100),
+        },
+        body: oversizedPayload,
+      });
+      const disabledRes = await POST(disabledReq);
+      expect(disabledRes.status).toBe(404);
+    });
   });
 });

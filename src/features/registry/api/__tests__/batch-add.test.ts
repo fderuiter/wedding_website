@@ -104,4 +104,44 @@ describe('POST /api/registry/items/batch', () => {
     expect(json.items).toHaveLength(2);
     expect(mockCreateBatchItems).toHaveBeenCalledTimes(1);
   });
+
+  it('accepts payloads above 256 KiB up to 1 MiB and rejects payloads above 1 MiB with HTTP 413', async () => {
+    mockIsAdminRequest.mockResolvedValue(true);
+    mockCreateBatchItems.mockResolvedValue([{ id: '1', name: 'Batch Item' }]);
+
+    const largeItems = Array.from({ length: 100 }, (_, i) => ({
+      name: `Registry Item ${i} ${'N'.repeat(120)}`,
+      price: 50,
+      quantity: 1,
+      category: 'Kitchen',
+      description: 'D'.repeat(1800),
+      vendorUrl: `https://example.com/items/${i}/${'u'.repeat(1000)}`,
+    }));
+    const largeBody = JSON.stringify({ items: largeItems });
+    expect(Buffer.byteLength(largeBody, 'utf8')).toBeGreaterThan(256 * 1024);
+    expect(Buffer.byteLength(largeBody, 'utf8')).toBeLessThan(1 * 1024 * 1024);
+
+    const withinOverrideReq = new Request('http://localhost/api/registry/items/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: largeBody,
+    });
+    const okRes = await batchAdd(withinOverrideReq as any);
+    expect(okRes.status).toBe(201);
+
+    const oversizedReq = new Request('http://localhost/api/registry/items/batch', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(1 * 1024 * 1024 + 1),
+      },
+      body: JSON.stringify({ items: validItems }),
+    });
+    const tooLargeRes = await batchAdd(oversizedReq as any);
+    expect(tooLargeRes.status).toBe(413);
+    expect(await tooLargeRes.json()).toEqual({
+      success: false,
+      error: 'Request body too large',
+    });
+  });
 });

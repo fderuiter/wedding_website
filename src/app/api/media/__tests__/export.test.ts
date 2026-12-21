@@ -1296,5 +1296,51 @@ describe('GET & POST /api/media/export Integration Tests', () => {
         'Sparkler_Send_Off_by_Aunt_Clara.jpg,Sparkler Send Off,Aunt Clara,IMG_4021.JPG,2026-06-20T19:00:00.000Z'
       );
     });
+
+    it('returns HTTP 413 instead of swallowing overflow errors for oversized JSON, form-encoded, and empty-content-type POST bodies', async () => {
+      mockIsAdminRequest.mockResolvedValue(true);
+      const oversizedLength = String(256 * 1024 + 1);
+
+      const oversizedJsonReq = new NextRequest('http://localhost/api/media/export', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': oversizedLength,
+          Origin: 'http://localhost',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: JSON.stringify({ tag: 'x'.repeat(256 * 1024 + 64) }),
+      });
+      const jsonRes = await POST(oversizedJsonReq);
+      expect(jsonRes.status).toBe(413);
+      await expect(jsonRes.json()).resolves.toEqual({
+        success: false,
+        error: 'Request body too large',
+      });
+
+      const oversizedFormReq = new NextRequest('http://localhost/api/media/export', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Origin: 'http://localhost',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: `tag=${'a'.repeat(256 * 1024 + 64)}`,
+      });
+      const formRes = await POST(oversizedFormReq);
+      expect(formRes.status).toBe(413);
+
+      const oversizedNoCtReq = new NextRequest('http://localhost/api/media/export', {
+        method: 'POST',
+        headers: {
+          'Content-Length': oversizedLength,
+          Origin: 'http://localhost',
+          'Sec-Fetch-Site': 'same-origin',
+        },
+        body: ' '.repeat(256 * 1024 + 64),
+      });
+      const noCtRes = await POST(oversizedNoCtReq);
+      expect(noCtRes.status).toBe(413);
+    });
   });
 });

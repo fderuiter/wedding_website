@@ -2038,5 +2038,47 @@ describe('Maintenance API Routes Integration Tests', () => {
         { id: 'm-orphan-parent', tableId: null, seatNumber: null },
       ]);
     });
+
+    it('accepts backup payloads above 256 KiB up to 25 MiB and rejects payloads above 25 MiB with HTTP 413', async () => {
+      mockIsAdminRequest.mockResolvedValue(true);
+
+      // Payload > 256 KiB (exceeds default limit) should pass body size check and reach validation (400), not 413
+      const largeBackupPayload = JSON.stringify({
+        appConfig: [],
+        registryItem: [],
+        notes: 'x'.repeat(300 * 1024),
+      });
+      const withinOverrideReq = new NextRequest(
+        'http://localhost/api/admin/maintenance/import',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: largeBackupPayload,
+        },
+      );
+      const withinOverrideRes = await POST(withinOverrideReq);
+      expect(withinOverrideRes.status).not.toBe(413);
+      mockPrisma.$transaction.mockClear();
+
+      // Payload > 25 MiB must be rejected with HTTP 413 before touching Prisma
+      const oversizedReq = new NextRequest(
+        'http://localhost/api/admin/maintenance/import',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': String(25 * 1024 * 1024 + 1),
+          },
+          body: JSON.stringify({ appConfig: [], registryItem: [] }),
+        },
+      );
+      const oversizedRes = await POST(oversizedReq);
+      expect(oversizedRes.status).toBe(413);
+      expect(await oversizedRes.json()).toEqual({
+        success: false,
+        error: 'Request body too large',
+      });
+      expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    });
   });
 });

@@ -17656,9 +17656,9 @@
                     "archetype": {
                       "type": "string",
                       "enum": [
+                        "destination",
                         "classic",
-                        "romantic",
-                        "destination"
+                        "romantic"
                       ]
                     },
                     "createdCounts": {
@@ -26528,6 +26528,16 @@
           },
           "404": {
             "description": "Not Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload Too Large",
             "content": {
               "application/json": {
                 "schema": {
