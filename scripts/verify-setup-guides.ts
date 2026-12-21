@@ -1305,6 +1305,7 @@ export function verifySetupGuides(
     'check:links',
     'check:prose',
     'check:setup-guides',
+    'check:runtime-eol',
     'check:runbooks',
   ]) {
     if (!lintStagedValues.some((cmd) => cmd.includes(requiredValidator))) {
@@ -1384,6 +1385,23 @@ export function verifySetupGuides(
       'package.json: "lint-staged" must route "{.nvmrc,.node-version,.npmrc}" to "check:setup-guides"'
     );
   }
+  const hasRuntimeEolRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('Dockerfile') &&
+      pattern.includes('docker-compose.yml') &&
+      pattern.includes('.nvmrc') &&
+      pattern.includes('.node-version') &&
+      pattern.includes('.devcontainer/Dockerfile') &&
+      pattern.includes('.devcontainer/docker-compose.yml') &&
+      pattern.includes('package.json') &&
+      pattern.includes('scripts/check-runtime-eol.ts') &&
+      cmd.includes('check:runtime-eol')
+  );
+  if (!hasRuntimeEolRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route "{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}" to "check:runtime-eol"'
+    );
+  }
   const hasNextConfigRunbooksRouting = Object.entries(lintStagedConfig).some(
     ([pattern, cmd]) => pattern.includes('next.config.ts') && cmd.includes('check:runbooks')
   );
@@ -1402,6 +1420,7 @@ export function verifySetupGuides(
       !docText.includes('check:prose') ||
       !docText.includes('.devcontainer/**') ||
       !docText.includes('check:setup-guides') ||
+      !docText.includes('check:runtime-eol') ||
       !docText.includes('check:runbooks')
     ) {
       errors.push(
