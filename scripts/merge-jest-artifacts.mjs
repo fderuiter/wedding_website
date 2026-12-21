@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { toMergeLcovThresholds } from './jest/coverage-thresholds.mjs';
 
 /**
  * Recursively collects all files matching `targetFileName` under `rootDir` in sorted order.
@@ -188,6 +189,52 @@ function matchesPathPrefix(filePath, pathPrefix) {
 }
 
 /**
+ * Parses a strict non-negative integer CLI value (rejecting empty strings, NaN,
+ * decimals, negative numbers, and trailing characters).
+ * @param {string} rawValue
+ * @param {string} flagName
+ * @returns {number}
+ */
+function parseNonNegativeIntArg(rawValue, flagName) {
+  const trimmed = rawValue.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid value "${rawValue}" for ${flagName}. Expected a non-negative integer.`
+    );
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(
+      `Invalid value "${rawValue}" for ${flagName}. Expected a non-negative integer.`
+    );
+  }
+  return value;
+}
+
+/**
+ * Parses a strict percentage value between 0 and 100 (rejecting empty strings,
+ * NaN, negative values, values > 100, and trailing characters).
+ * @param {string} rawValue
+ * @param {string} label
+ * @returns {number}
+ */
+function parsePercentageArg(rawValue, label) {
+  const trimmed = rawValue.trim();
+  if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(trimmed)) {
+    throw new Error(
+      `Invalid value "${rawValue}" for ${label}. Expected a number between 0 and 100.`
+    );
+  }
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value < 0 || value > 100) {
+    throw new Error(
+      `Invalid value "${rawValue}" for ${label}. Expected a number between 0 and 100.`
+    );
+  }
+  return value;
+}
+
+/**
  * Parses a `--path-threshold` CLI spec of the form `<path>:lines=N,branches=N,functions=N`.
  * @param {string} rawSpec
  * @returns {{ pathPrefix: string; minLines: number; minBranches: number; minFunctions: number }}
@@ -224,8 +271,11 @@ export function parsePathThresholdSpec(rawSpec) {
       );
     }
     const key = trimmed.slice(0, eqIdx).trim().toLowerCase();
-    const value = Number.parseFloat(trimmed.slice(eqIdx + 1).trim());
-    if (Number.isNaN(value) || value < 0 || value > 100) {
+    const rawMetricValue = trimmed.slice(eqIdx + 1);
+    let value;
+    try {
+      value = parsePercentageArg(rawMetricValue, key);
+    } catch {
       throw new Error(
         `Invalid threshold value for "${key}" in --path-threshold "${rawSpec}". Expected a number between 0 and 100.`
       );
@@ -282,9 +332,15 @@ export function mergeLcovShards(options) {
     minFunctions = 0,
     pathThresholds = [],
   } = options;
+  const hasActiveThreshold =
+    minLines > 0 || minBranches > 0 || minFunctions > 0 || pathThresholds.length > 0;
   const files = findMatchingFiles(inputDir, 'lcov.info');
 
   if (files.length === 0) {
+    const missingError =
+      expectedShards > 0 || hasActiveThreshold
+        ? 'No lcov.info coverage shards found.'
+        : undefined;
     return {
       shardCount: 0,
       linesFound: 0,
@@ -297,8 +353,8 @@ export function mergeLcovShards(options) {
       functionsHit: 0,
       functionPct: 0,
       pathResults: [],
-      ok: expectedShards === 0,
-      error: expectedShards > 0 ? 'No lcov.info coverage shards found.' : undefined,
+      ok: !missingError,
+      error: missingError,
     };
   }
 
@@ -399,10 +455,13 @@ export function mergeLcovShards(options) {
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
   fs.writeFileSync(outputFile, `${outputLines.join('\n')}\n`, 'utf8');
 
-  const linePct = totalLF > 0 ? (totalLH / totalLF) * 100 : 100;
-  const branchPct = totalBRF > 0 ? (totalBRH / totalBRF) * 100 : 100;
-  const functionPct = totalFNF > 0 ? (totalFNH / totalFNF) * 100 : 100;
+  const linePct = totalLF > 0 ? (totalLH / totalLF) * 100 : 0;
+  const branchPct = totalBRF > 0 ? (totalBRH / totalBRF) * 100 : 0;
+  const functionPct = totalFNF > 0 ? (totalFNH / totalFNF) * 100 : 0;
   const thresholdErrors = [];
+  if (records.size === 0 && (expectedShards > 0 || hasActiveThreshold)) {
+    thresholdErrors.push('Merged coverage shards contain no source file (SF:) records.');
+  }
   if (minLines > 0 && linePct < minLines) {
     thresholdErrors.push(
       `Global line coverage ${linePct.toFixed(2)}% is below threshold ${minLines}%`
@@ -439,9 +498,9 @@ export function mergeLcovShards(options) {
       pathFNH += entry.functionsHit;
     }
 
-    const pathLinePct = pathLF > 0 ? (pathLH / pathLF) * 100 : 100;
-    const pathBranchPct = pathBRF > 0 ? (pathBRH / pathBRF) * 100 : 100;
-    const pathFunctionPct = pathFNF > 0 ? (pathFNH / pathFNF) * 100 : 100;
+    const pathLinePct = pathLF > 0 ? (pathLH / pathLF) * 100 : 0;
+    const pathBranchPct = pathBRF > 0 ? (pathBRH / pathBRF) * 100 : 0;
+    const pathFunctionPct = pathFNF > 0 ? (pathFNH / pathFNF) * 100 : 0;
     const pathErrors = [];
 
     if (matched.length === 0) {
@@ -507,15 +566,73 @@ function getArgValue(args, flag, fallback = '') {
   return fallback;
 }
 
-function getArgValues(args, flag) {
+/**
+ * Extracts all values for a repeatable flag (supporting `--flag value` and `--flag=value`),
+ * throwing if the flag is provided without a value.
+ * @param {string[]} args
+ * @param {string} flag
+ * @returns {string[]}
+ */
+function getStrictArgValues(args, flag) {
   const values = [];
+  const prefix = `${flag}=`;
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === flag && args[i + 1]) {
-      values.push(args[i + 1]);
+    const arg = args[i];
+    if (arg === flag) {
+      const next = args[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error(`Missing value for ${flag}.`);
+      }
+      values.push(next);
       i += 1;
+    } else if (arg.startsWith(prefix)) {
+      values.push(arg.slice(prefix.length));
     }
   }
   return values;
+}
+
+/**
+ * Parses an optional numeric CLI flag, returning `undefined` if absent and throwing
+ * if any occurrence is missing a value or fails `parser`.
+ * @param {string[]} args
+ * @param {string} flag
+ * @param {(rawValue: string, flagName: string) => number} parser
+ * @returns {number | undefined}
+ */
+function parseOptionalNumericFlag(args, flag, parser) {
+  const rawValues = getStrictArgValues(args, flag);
+  if (rawValues.length === 0) {
+    return undefined;
+  }
+  let parsed;
+  for (const raw of rawValues) {
+    parsed = parser(raw, flag);
+  }
+  return parsed;
+}
+
+/**
+ * Merges base path thresholds (e.g. from `JEST_COVERAGE_THRESHOLDS`) with explicit
+ * CLI `--path-threshold` overrides, replacing matching normalized paths in place and
+ * appending any new paths.
+ * @param {Array<{ pathPrefix: string; minLines: number; minBranches: number; minFunctions: number }>} baseThresholds
+ * @param {Array<{ pathPrefix: string; minLines: number; minBranches: number; minFunctions: number }>} overrideThresholds
+ */
+function mergePathThresholds(baseThresholds, overrideThresholds) {
+  const merged = baseThresholds.map((entry) => ({ ...entry }));
+  for (const override of overrideThresholds) {
+    const normOverride = normalizeCoveragePath(override.pathPrefix);
+    const existingIdx = merged.findIndex(
+      (entry) => normalizeCoveragePath(entry.pathPrefix) === normOverride
+    );
+    if (existingIdx !== -1) {
+      merged[existingIdx] = override;
+    } else {
+      merged.push(override);
+    }
+  }
+  return merged;
 }
 
 export function main(argv = process.argv.slice(2)) {
@@ -523,15 +640,44 @@ export function main(argv = process.argv.slice(2)) {
   const a11yOut = getArgValue(argv, '--a11y-out', 'test-results/jest-a11y-violations.json');
   const coverageDir = getArgValue(argv, '--coverage-dir');
   const coverageOut = getArgValue(argv, '--coverage-out', 'coverage/lcov.info');
-  const expectedShards = Number.parseInt(getArgValue(argv, '--expected-shards', '0'), 10) || 0;
-  const minLines = Number.parseFloat(getArgValue(argv, '--min-lines', '0')) || 0;
-  const minBranches = Number.parseFloat(getArgValue(argv, '--min-branches', '0')) || 0;
-  const minFunctions = Number.parseFloat(getArgValue(argv, '--min-functions', '0')) || 0;
-  const rawPathThresholds = getArgValues(argv, '--path-threshold');
+  const useJestThresholds = argv.includes('--use-jest-thresholds');
 
+  let expectedShards = 0;
+  let minLines = 0;
+  let minBranches = 0;
+  let minFunctions = 0;
   let pathThresholds = [];
+
   try {
-    pathThresholds = rawPathThresholds.map(parsePathThresholdSpec);
+    expectedShards =
+      parseOptionalNumericFlag(argv, '--expected-shards', parseNonNegativeIntArg) ?? 0;
+    const explicitMinLines = parseOptionalNumericFlag(argv, '--min-lines', parsePercentageArg);
+    const explicitMinBranches = parseOptionalNumericFlag(
+      argv,
+      '--min-branches',
+      parsePercentageArg
+    );
+    const explicitMinFunctions = parseOptionalNumericFlag(
+      argv,
+      '--min-functions',
+      parsePercentageArg
+    );
+    const explicitPathThresholds = getStrictArgValues(argv, '--path-threshold').map(
+      parsePathThresholdSpec
+    );
+
+    if (useJestThresholds) {
+      const jestDefaults = toMergeLcovThresholds();
+      minLines = explicitMinLines ?? jestDefaults.minLines;
+      minBranches = explicitMinBranches ?? jestDefaults.minBranches;
+      minFunctions = explicitMinFunctions ?? jestDefaults.minFunctions;
+      pathThresholds = mergePathThresholds(jestDefaults.pathThresholds, explicitPathThresholds);
+    } else {
+      minLines = explicitMinLines ?? 0;
+      minBranches = explicitMinBranches ?? 0;
+      minFunctions = explicitMinFunctions ?? 0;
+      pathThresholds = explicitPathThresholds;
+    }
   } catch (err) {
     console.error(`❌ ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
