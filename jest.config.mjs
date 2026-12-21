@@ -5,6 +5,7 @@ import {
   resolveIsCoverageRun,
   shouldEnforceGlobalCoverageThreshold,
 } from './scripts/jest/cli-options.mjs';
+import { JEST_COVERAGE_THRESHOLDS } from './scripts/jest/coverage-thresholds.mjs';
 
 const createJestConfig = nextJest({
   // Provide the path to your Next.js app to load next.config.js and .env files in your test environment
@@ -183,32 +184,7 @@ export default (async () => {
     ],
     ...(enforceGlobalCoverageThreshold
       ? {
-        coverageThreshold: {
-          global: {
-            branches: 68,
-            functions: 80,
-            lines: 80,
-            statements: 80,
-          },
-          './src/core/auth/': {
-            branches: 78,
-            functions: 90,
-            lines: 85,
-            statements: 85,
-          },
-          './src/proxy.ts': {
-            branches: 88,
-            functions: 95,
-            lines: 92,
-            statements: 92,
-          },
-          './src/utils/ssrf.ts': {
-            branches: 82,
-            functions: 90,
-            lines: 86,
-            statements: 86,
-          },
-        },
+        coverageThreshold: JEST_COVERAGE_THRESHOLDS,
       }
       : {}),
   };
