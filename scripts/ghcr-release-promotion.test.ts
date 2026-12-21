@@ -30,26 +30,32 @@ interface MockRegistryState {
 }
 
 function makeProvenancePayload(options: {
-  sourceRef?: string;
+  sourceRef?: unknown;
+  omitSourceRef?: boolean;
   oidcDigest?: string;
   subjectRevision?: string;
   inputCommitSha?: string;
 }): unknown[] {
   const {
-    sourceRef = 'refs/heads/main',
+    omitSourceRef = false,
     oidcDigest = TARGET_SHA,
     subjectRevision = TARGET_SHA,
     inputCommitSha,
   } = options;
+  const hasExplicitSourceRef = Object.prototype.hasOwnProperty.call(options, 'sourceRef');
+  const resolvedSourceRef = hasExplicitSourceRef ? options.sourceRef : 'refs/heads/main';
+  const certificate: Record<string, unknown> = {
+    sourceRepositoryDigest: oidcDigest,
+  };
+  if (!omitSourceRef && resolvedSourceRef !== undefined) {
+    certificate.sourceRepositoryRef = resolvedSourceRef;
+  }
 
   return [
     {
       verificationResult: {
         signature: {
-          certificate: {
-            sourceRepositoryRef: sourceRef,
-            sourceRepositoryDigest: oidcDigest,
-          },
+          certificate,
         },
         statement: {
           subject: [
@@ -79,14 +85,21 @@ function makeProvenancePayload(options: {
   ];
 }
 
-function makeSpdxPayload(archLabel: string, sourceRef = 'refs/heads/main'): unknown[] {
+function makeSpdxPayload(
+  archLabel: string,
+  sourceRef: unknown = 'refs/heads/main',
+  options?: { omitSourceRef?: boolean }
+): unknown[] {
+  const certificate: Record<string, unknown> = {};
+  if (!options?.omitSourceRef && sourceRef !== undefined) {
+    certificate.sourceRepositoryRef = sourceRef;
+  }
+
   return [
     {
       verificationResult: {
         signature: {
-          certificate: {
-            sourceRepositoryRef: sourceRef,
-          },
+          certificate,
         },
         statement: {
           predicate: {
@@ -733,6 +746,91 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
         'OIDC provenance attestation verification failed',
       ],
       [
+        'missing sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+            makeProvenancePayload({ omitSourceRef: true });
+        },
+        'OIDC provenance attestation verification failed',
+      ],
+      [
+        'null sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: null });
+        },
+        'OIDC provenance attestation verification failed',
+      ],
+      [
+        'non-string sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: 123 });
+        },
+        'OIDC provenance attestation verification failed',
+      ],
+      [
+        'empty sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: '' });
+        },
+        'OIDC provenance attestation verification failed',
+      ],
+      [
+        'missing sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', undefined, { omitSourceRef: true });
+          }
+        },
+        'OIDC SPDX SBOM attestation verification failed',
+      ],
+      [
+        'null sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', null);
+          }
+        },
+        'OIDC SPDX SBOM attestation verification failed',
+      ],
+      [
+        'non-string sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', 123);
+          }
+        },
+        'OIDC SPDX SBOM attestation verification failed',
+      ],
+      [
+        'empty sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', '');
+          }
+        },
+        'OIDC SPDX SBOM attestation verification failed',
+      ],
+      [
+        'empty sourceRepositoryRef on legacy SPDX SBOM',
+        (s: MockRegistryState) => {
+          const subject = `oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`;
+          if (s.spdxV23BySubject) {
+            delete s.spdxV23BySubject[subject];
+          }
+          s.spdxLegacyBySubject = {
+            [subject]: makeSpdxPayload('arm64-legacy', ''),
+          };
+        },
+        'OIDC SPDX SBOM attestation verification failed',
+      ],
+      [
         'missing SPDX SBOM attestation on architecture digest',
         (s: MockRegistryState) => {
           if (s.spdxV23BySubject) {
@@ -766,6 +864,55 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
           amd64_digest: '',
           arm64_digest: '',
           source_index_digest: '',
+        });
+      } finally {
+        harness.cleanup();
+      }
+    });
+
+    it('promotes when mixed attestation arrays contain invalid refs alongside an authorized entry', () => {
+      const state = buildValidState();
+      const arm64Subject = `oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`;
+      state.provenanceBySubject[arm64Subject] = [
+        ...makeProvenancePayload({ omitSourceRef: true }),
+        ...makeProvenancePayload({ sourceRef: null }),
+        ...makeProvenancePayload({ sourceRef: 123 }),
+        ...makeProvenancePayload({ sourceRef: '' }),
+        ...makeProvenancePayload({ sourceRef: 'refs/pull/42/merge' }),
+        ...makeProvenancePayload({ sourceRef: 'refs/tags/v2.1.0' }),
+      ];
+      state.spdxV23BySubject = {
+        ...state.spdxV23BySubject,
+        [arm64Subject]: [
+          ...makeSpdxPayload('arm64-missing', undefined, { omitSourceRef: true }),
+          ...makeSpdxPayload('arm64-null', null),
+          ...makeSpdxPayload('arm64-number', 123),
+          ...makeSpdxPayload('arm64-empty', ''),
+          ...makeSpdxPayload('arm64-valid', 'refs/tags/v2.1.0'),
+        ],
+      };
+
+      const harness = setupMockCliHarness(state);
+      try {
+        execFileSync('bash', [PROMOTION_SCRIPT, 'inspect-preflight'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${harness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: harness.stateFile,
+            GITHUB_OUTPUT: harness.outputFile,
+            EVENT_NAME: 'push',
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          },
+          encoding: 'utf8',
+        });
+
+        expect(parseKeyValueFile(harness.outputFile)).toEqual({
+          promote_existing: 'true',
+          amd64_digest: AMD64_DIGEST,
+          arm64_digest: ARM64_DIGEST,
+          source_index_digest: INDEX_DIGEST,
         });
       } finally {
         harness.cleanup();
@@ -1026,6 +1173,158 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
             stdio: 'pipe',
           })
         ).toThrow();
+      } finally {
+        harness.cleanup();
+      }
+    });
+
+    it.each([
+      [
+        'missing sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${AMD64_DIGEST}`] =
+            makeProvenancePayload({ omitSourceRef: true });
+        },
+      ],
+      [
+        'null sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${AMD64_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: null });
+        },
+      ],
+      [
+        'non-string sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${AMD64_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: 123 });
+        },
+      ],
+      [
+        'empty sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${AMD64_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: '' });
+        },
+      ],
+      [
+        'missing sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', undefined, { omitSourceRef: true });
+          }
+        },
+      ],
+      [
+        'null sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', null);
+          }
+        },
+      ],
+      [
+        'non-string sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', 123);
+          }
+        },
+      ],
+      [
+        'empty sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', '');
+          }
+        },
+      ],
+      [
+        'empty sourceRepositoryRef on legacy SPDX SBOM',
+        (s: MockRegistryState) => {
+          const subject = `oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`;
+          if (s.spdxV23BySubject) {
+            delete s.spdxV23BySubject[subject];
+          }
+          s.spdxLegacyBySubject = {
+            [subject]: makeSpdxPayload('arm64-legacy', ''),
+          };
+        },
+      ],
+    ])('extract-promoted-sboms exits non-zero on %s', (_label, mutate) => {
+      const state = buildValidState();
+      mutate(state);
+      const harness = setupMockCliHarness(state);
+      try {
+        const result = spawnSync('bash', [PROMOTION_SCRIPT, 'extract-promoted-sboms'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${harness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: harness.stateFile,
+            OCI_HANDOFF_DIR: path.join(harness.tmpDir, 'oci-handoff'),
+            IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
+            PROMOTED_AMD64_DIGEST: AMD64_DIGEST,
+            PROMOTED_ARM64_DIGEST: ARM64_DIGEST,
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          },
+          encoding: 'utf8',
+        });
+        expect(result.status).not.toBe(0);
+      } finally {
+        harness.cleanup();
+      }
+    });
+
+    it('extract-promoted-sboms selects valid SPDX entry from mixed invalid/valid arrays', () => {
+      const state = buildValidState();
+      const arm64Subject = `oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`;
+      state.provenanceBySubject[arm64Subject] = [
+        ...makeProvenancePayload({ omitSourceRef: true }),
+        ...makeProvenancePayload({ sourceRef: null }),
+        ...makeProvenancePayload({ sourceRef: 42 }),
+        ...makeProvenancePayload({ sourceRef: '' }),
+        ...makeProvenancePayload({ sourceRef: 'refs/heads/main' }),
+      ];
+      state.spdxV23BySubject = {
+        ...state.spdxV23BySubject,
+        [arm64Subject]: [
+          ...makeSpdxPayload('arm64-invalid-missing', undefined, { omitSourceRef: true }),
+          ...makeSpdxPayload('arm64-invalid-null', null),
+          ...makeSpdxPayload('arm64-invalid-num', 42),
+          ...makeSpdxPayload('arm64-invalid-empty', ''),
+          ...makeSpdxPayload('arm64-authorized', 'refs/tags/v2.1.0'),
+        ],
+      };
+
+      const harness = setupMockCliHarness(state);
+      const handoffDir = path.join(harness.tmpDir, 'oci-handoff');
+      try {
+        execFileSync('bash', [PROMOTION_SCRIPT, 'extract-promoted-sboms'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${harness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: harness.stateFile,
+            OCI_HANDOFF_DIR: handoffDir,
+            IMAGE_REPOSITORY: 'ghcr.io/fderuiter/wedding_website',
+            PROMOTED_AMD64_DIGEST: AMD64_DIGEST,
+            PROMOTED_ARM64_DIGEST: ARM64_DIGEST,
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+          },
+          encoding: 'utf8',
+        });
+
+        const arm64Sbom = JSON.parse(
+          fs.readFileSync(path.join(handoffDir, 'sbom-arm64.spdx.json'), 'utf8')
+        ) as { name: string };
+        expect(arm64Sbom.name).toBe('wedding-website-arm64-authorized');
       } finally {
         harness.cleanup();
       }
@@ -1331,6 +1630,155 @@ process.exit(0);
         ).toHaveLength(0);
       } finally {
         failHarness.cleanup();
+      }
+    });
+
+    it.each([
+      [
+        'missing sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${INDEX_DIGEST}`] =
+            makeProvenancePayload({ omitSourceRef: true });
+        },
+      ],
+      [
+        'null sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${INDEX_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: null });
+        },
+      ],
+      [
+        'non-string sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${INDEX_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: 123 });
+        },
+      ],
+      [
+        'empty sourceRepositoryRef on provenance',
+        (s: MockRegistryState) => {
+          s.provenanceBySubject[`oci://ghcr.io/fderuiter/wedding_website@${INDEX_DIGEST}`] =
+            makeProvenancePayload({ sourceRef: '' });
+        },
+      ],
+      [
+        'missing sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', undefined, { omitSourceRef: true });
+          }
+        },
+      ],
+      [
+        'null sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', null);
+          }
+        },
+      ],
+      [
+        'non-string sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', 123);
+          }
+        },
+      ],
+      [
+        'empty sourceRepositoryRef on SPDX v2.3 SBOM',
+        (s: MockRegistryState) => {
+          if (s.spdxV23BySubject) {
+            s.spdxV23BySubject[`oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`] =
+              makeSpdxPayload('arm64', '');
+          }
+        },
+      ],
+      [
+        'empty sourceRepositoryRef on legacy SPDX SBOM',
+        (s: MockRegistryState) => {
+          const subject = `oci://ghcr.io/fderuiter/wedding_website@${ARM64_DIGEST}`;
+          if (s.spdxV23BySubject) {
+            delete s.spdxV23BySubject[subject];
+          }
+          s.spdxLegacyBySubject = {
+            [subject]: makeSpdxPayload('arm64-legacy', ''),
+          };
+        },
+      ],
+    ])('extract-release-sboms exits non-zero on %s', (_label, mutate) => {
+      const state = buildValidState();
+      mutate(state);
+      const harness = setupMockCliHarness(state);
+      try {
+        const result = spawnSync('bash', [PROMOTION_SCRIPT, 'extract-release-sboms'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${harness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: harness.stateFile,
+            TAG_NAME: 'v0.1.0',
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            RELEASE_SBOM_DIR: path.join(harness.tmpDir, 'release-sboms'),
+          },
+          encoding: 'utf8',
+        });
+        expect(result.status).not.toBe(0);
+      } finally {
+        harness.cleanup();
+      }
+    });
+
+    it('extract-release-sboms selects valid entries from mixed invalid/valid attestation arrays', () => {
+      const state = buildValidState();
+      const indexSubject = `oci://ghcr.io/fderuiter/wedding_website@${INDEX_DIGEST}`;
+      state.provenanceBySubject[indexSubject] = [
+        ...makeProvenancePayload({ omitSourceRef: true }),
+        ...makeProvenancePayload({ sourceRef: null }),
+        ...makeProvenancePayload({ sourceRef: 123 }),
+        ...makeProvenancePayload({ sourceRef: '' }),
+        ...makeProvenancePayload({ sourceRef: 'refs/tags/v0.1.0' }),
+      ];
+      state.spdxV23BySubject = {
+        ...state.spdxV23BySubject,
+        [indexSubject]: [
+          ...makeSpdxPayload('index-missing', undefined, { omitSourceRef: true }),
+          ...makeSpdxPayload('index-null', null),
+          ...makeSpdxPayload('index-num', 123),
+          ...makeSpdxPayload('index-empty', ''),
+          ...makeSpdxPayload('index-authorized', 'refs/tags/v0.1.0'),
+        ],
+      };
+
+      const harness = setupMockCliHarness(state);
+      const releaseSbomDir = path.join(harness.tmpDir, 'release-sboms');
+      try {
+        execFileSync('bash', [PROMOTION_SCRIPT, 'extract-release-sboms'], {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            PATH: `${harness.binDir}:${process.env.PATH ?? ''}`,
+            MOCK_STATE_FILE: harness.stateFile,
+            GITHUB_OUTPUT: harness.outputFile,
+            TAG_NAME: 'v0.1.0',
+            RESOLVED_SHA: TARGET_SHA,
+            GITHUB_REPOSITORY: 'fderuiter/wedding_website',
+            RELEASE_SBOM_DIR: releaseSbomDir,
+          },
+          encoding: 'utf8',
+        });
+
+        const indexSbom = JSON.parse(
+          fs.readFileSync(path.join(releaseSbomDir, 'sbom-index.spdx.json'), 'utf8')
+        ) as { name: string };
+        expect(indexSbom.name).toBe('wedding-website-index-authorized');
+      } finally {
+        harness.cleanup();
       }
     });
   });
