@@ -1025,8 +1025,6 @@ jobs:
     if: needs.changes.outputs.pages_verify == 'true'
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     uses: ./.github/workflows/storybook.yml
     with:
       storybook_base_path: ${{ needs.changes.outputs.storybook_base_path }}

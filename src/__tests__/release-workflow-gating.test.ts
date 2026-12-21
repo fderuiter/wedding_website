@@ -461,22 +461,8 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     const storybookJobs = parseWorkflowJobs(storybookWorkflow);
     expect(ciJobs['storybook-build']?.permissions).toEqual({
       contents: 'read',
-      'id-token': 'write',
-      attestations: 'write',
     });
-    const attestStorybookSection = extractJobSection(storybookWorkflow, 'attest-storybook');
-    expect(storybookJobs['attest-storybook']?.needs).toEqual(['build']);
-    expect(storybookJobs['attest-storybook']?.if).toBe("github.event_name == 'workflow_dispatch'");
-    expect(storybookJobs['attest-storybook']?.['timeout-minutes']).toBe(5);
-    expect(storybookJobs['attest-storybook']?.permissions).toEqual({
-      contents: 'read',
-      'id-token': 'write',
-      attestations: 'write',
-    });
-    expect(attestStorybookSection).not.toContain('actions/checkout');
-    expect(attestStorybookSection).not.toContain('npm ci');
-    expect(attestStorybookSection).toContain('sha256sum --check --strict SHA256SUMS');
-    expect(attestStorybookSection).toContain('actions/attest-build-provenance@');
+    expect(storybookJobs['attest-storybook']).toBeUndefined();
 
     const ciCompleteSection = extractJobSection(ciWorkflow, 'ci-complete');
     const expectedVerificationJobs = [

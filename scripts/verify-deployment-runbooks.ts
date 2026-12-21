@@ -3635,7 +3635,7 @@ export function verifyDeploymentRunbooks(
     'release.yml',
     'prepare-release',
     'publish-release',
-    'attest-storybook',
+    'attest-bundles',
     'scripts/release-integrity.sh',
     'SHA256SUMS',
   ]) {
