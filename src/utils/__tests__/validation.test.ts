@@ -36,26 +36,61 @@ describe('sanitizeUrl', () => {
     expect(sanitizeUrl('mailto:test@example.com')).toBe('mailto:test@example.com');
     expect(sanitizeUrl('tel:+1234567890')).toBe('tel:+1234567890');
     expect(sanitizeUrl('/relative/path')).toBe('/relative/path');
+    expect(sanitizeUrl('/relative/path?a=1#top')).toBe('/relative/path?a=1#top');
+    expect(sanitizeUrl('/relative/path%20with%20spaces?a=1%262#top')).toBe(
+      '/relative/path%20with%20spaces?a=1%262#top'
+    );
+    expect(sanitizeUrl('#section')).toBe('#section');
+    expect(sanitizeUrl('?tab=info')).toBe('?tab=info');
+    expect(sanitizeUrl('  /relative/path?a=1#top  ')).toBe('/relative/path?a=1#top');
   });
 
-  it('rejects javascript, data, vbscript, and protocol-relative URLs', () => {
+  it('rejects javascript, data, vbscript, protocol-relative, backslash, and control-character URLs', () => {
     expect(sanitizeUrl('javascript:alert(1)')).toBeUndefined();
     expect(sanitizeUrl('JAVASCRIPT:alert(1)')).toBeUndefined();
     expect(sanitizeUrl('data:text/html,<script>alert(1)</script>')).toBeUndefined();
     expect(sanitizeUrl('vbscript:msgbox(1)')).toBeUndefined();
     expect(sanitizeUrl('//malicious.example.com')).toBeUndefined();
+    expect(sanitizeUrl('//evil.com')).toBeUndefined();
+    expect(sanitizeUrl('/\\evil.com')).toBeUndefined();
+    expect(sanitizeUrl('\\/evil.com')).toBeUndefined();
+    expect(sanitizeUrl('/\t/evil.com')).toBeUndefined();
+    expect(sanitizeUrl('/\n/evil.com')).toBeUndefined();
+    expect(sanitizeUrl('/\r/evil.com')).toBeUndefined();
+    expect(sanitizeUrl('/path\0')).toBeUndefined();
+    expect(sanitizeUrl('https://example.com/\nfoo')).toBeUndefined();
+    expect(sanitizeUrl('https://')).toBeUndefined();
+    expect(sanitizeUrl('/..//evil.com')).toBeUndefined();
+    expect(sanitizeUrl('#\\evil.com')).toBeUndefined();
+    expect(sanitizeUrl('?\\evil.com')).toBeUndefined();
+    expect(sanitizeUrl('mailto:test@example.com\nBcc:evil@example.com')).toBeUndefined();
     expect(sanitizeUrl('   ')).toBeUndefined();
     expect(sanitizeUrl(null)).toBeUndefined();
   });
 });
 
 describe('safeUrlSchema', () => {
-  it('validates safe URLs and rejects dangerous protocol URLs', () => {
+  it('validates safe URLs and rejects dangerous protocol, backslash, and control-character URLs', () => {
     expect(safeUrlSchema.safeParse('https://example.com').success).toBe(true);
     expect(safeUrlSchema.safeParse('/path').success).toBe(true);
+    expect(safeUrlSchema.safeParse('/relative/path?a=1#top').success).toBe(true);
+    expect(safeUrlSchema.safeParse('#section').success).toBe(true);
+    expect(safeUrlSchema.safeParse('?tab=info').success).toBe(true);
     expect(safeUrlSchema.safeParse('').success).toBe(true);
     expect(safeUrlSchema.safeParse(null).success).toBe(true);
     expect(safeUrlSchema.safeParse('javascript:alert(1)').success).toBe(false);
+    for (const bypassUrl of [
+      '//evil.com',
+      '/\\evil.com',
+      '\\/evil.com',
+      '/\t/evil.com',
+      '/\n/evil.com',
+      '/\r/evil.com',
+      '/path\0',
+      'https://example.com/\nfoo',
+    ]) {
+      expect(safeUrlSchema.safeParse(bypassUrl).success).toBe(false);
+    }
   });
 });
 

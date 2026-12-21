@@ -206,12 +206,23 @@ describe('{{rsvpUrl}} placeholder and BROADCAST_STARTER_TEMPLATES', () => {
   });
 
   it('filters unsafe baseUrl and rsvpUrl schemes via sanitizeUrl before rendering href attributes', () => {
+    const redirectBypassPayloads = [
+      '/\\evil.com',
+      '\\/evil.com',
+      '/\t/evil.com',
+      '/\n/evil.com',
+      '/\r/evil.com',
+      '/path\0',
+      'https://example.com/\nfoo',
+    ];
+
     for (const unsafeBaseUrl of [
       'javascript:alert(1)',
       'data:text/html,<script>alert(1)</script>',
       'vbscript:msgbox(1)',
       'mailto:attacker@example.com',
       '//evil.example.com',
+      ...redirectBypassPayloads,
     ]) {
       expect(buildGuestRsvpUrl(unsafeBaseUrl, 'GUEST26')).toBe(
         '/guest?code=GUEST26'
@@ -229,29 +240,43 @@ describe('{{rsvpUrl}} placeholder and BROADCAST_STARTER_TEMPLATES', () => {
       expect(emailHtml).toBe('<a href="/guest?code=GUEST26">RSVP</a>');
     }
 
-    const explicitUnsafeRsvpHtml = renderBroadcastTemplate(
+    for (const unsafeRsvpUrl of ['javascript:alert("xss")', ...redirectBypassPayloads]) {
+      const explicitUnsafeRsvpHtml = renderBroadcastTemplate(
+        '<a href="{{rsvpUrl}}">RSVP</a>',
+        {
+          guestName: 'Alice',
+          invitationCode: 'GUEST26',
+          rsvpUrl: unsafeRsvpUrl,
+        },
+        { escapeHtml: true }
+      );
+      expect(explicitUnsafeRsvpHtml).toBe('<a href="/guest">RSVP</a>');
+
+      const unsafeCardHtml = renderStationeryCardHtml(
+        'save-the-date',
+        'We cannot wait to celebrate with you!',
+        {
+          partner1Name: 'Sarah',
+          partner2Name: 'Dan',
+          baseUrl: 'javascript:alert(1)',
+          rsvpUrl: unsafeRsvpUrl,
+        }
+      );
+      expect(unsafeCardHtml).toContain('href="/guest"');
+      expect(unsafeCardHtml).not.toContain('javascript:');
+      expect(unsafeCardHtml).not.toContain('evil.com');
+    }
+
+    const validRelativeRsvpHtml = renderBroadcastTemplate(
       '<a href="{{rsvpUrl}}">RSVP</a>',
       {
         guestName: 'Alice',
         invitationCode: 'GUEST26',
-        rsvpUrl: 'javascript:alert("xss")',
+        rsvpUrl: '/guest?code=GUEST26#rsvp-form',
       },
       { escapeHtml: true }
     );
-    expect(explicitUnsafeRsvpHtml).toBe('<a href="/guest">RSVP</a>');
-
-    const unsafeCardHtml = renderStationeryCardHtml(
-      'save-the-date',
-      'We cannot wait to celebrate with you!',
-      {
-        partner1Name: 'Sarah',
-        partner2Name: 'Dan',
-        baseUrl: 'javascript:alert(1)',
-        rsvpUrl: 'javascript:alert("card-xss")',
-      }
-    );
-    expect(unsafeCardHtml).toContain('href="/guest"');
-    expect(unsafeCardHtml).not.toContain('javascript:');
+    expect(validRelativeRsvpHtml).toBe('<a href="/guest?code=GUEST26#rsvp-form">RSVP</a>');
   });
 
   it('formats stationery card display date and calendar links in config.timezone for healed legacy and evening ceremonies', () => {
