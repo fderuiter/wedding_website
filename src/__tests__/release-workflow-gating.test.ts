@@ -5751,22 +5751,56 @@ process.exit(1);
     expect(fs.existsSync(parityScriptPath)).toBe(true);
     expect((fs.statSync(parityScriptPath).mode & 0o111) !== 0).toBe(true);
 
+    interface MockReleaseAsset {
+      name: string;
+      url?: string;
+      browser_download_url?: string;
+    }
+
     interface MockRelease {
       tag_name: string;
       draft?: boolean;
       prerelease?: boolean;
-      assets?: Array<{ name: string }>;
+      assets?: MockReleaseAsset[];
     }
 
     interface MockManifestResponse {
       status: number;
       body: Record<string, unknown>;
+      digest?: string;
+      digestHeaderName?: string;
     }
 
-    let releasesResponse: { status: number; body: MockRelease[] } = {
+    const versionDigest = `sha256:${'a'.repeat(64)}`;
+    const driftedDigest = `sha256:${'b'.repeat(64)}`;
+    const pinnedDigest = `sha256:${'5'.repeat(64)}`;
+
+    const renderPinnedOverlay = (digest: string) =>
+      [
+        'services:',
+        '  migration:',
+        `    image: ghcr.io/fderuiter/wedding_website@${digest}`,
+        '    pull_policy: always',
+        '  app:',
+        '    build: !reset null',
+        `    image: ghcr.io/fderuiter/wedding_website@${digest}`,
+        '    pull_policy: always',
+        '',
+      ].join('\n');
+
+    let latestReleaseResponse: { status: number; body: MockRelease | Record<string, unknown> } = {
+      status: 404,
+      body: { message: 'Not Found' },
+    };
+    let releasesArrayResponse: { status: number; body: MockRelease[] } = {
       status: 200,
       body: [],
     };
+    let releaseOverlayResponse: { status: number; body: string } = {
+      status: 200,
+      body: renderPinnedOverlay(versionDigest),
+    };
+    let lastAssetRequestHeaders: http.IncomingHttpHeaders = {};
     let tokenResponse: { status: number; body: Record<string, unknown> } = {
       status: 200,
       body: { token: 'anon-test-token' },
@@ -5808,9 +5842,27 @@ process.exit(1);
     const mockServer = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
 
+      if (reqUrl.pathname === '/repos/fderuiter/wedding_website/releases/latest') {
+        res.writeHead(latestReleaseResponse.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(latestReleaseResponse.body));
+        return;
+      }
+
       if (reqUrl.pathname === '/repos/fderuiter/wedding_website/releases') {
-        res.writeHead(releasesResponse.status, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(releasesResponse.body));
+        res.writeHead(releasesArrayResponse.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(releasesArrayResponse.body));
+        return;
+      }
+
+      if (
+        reqUrl.pathname === '/releases/download/v2.1.0/docker-compose.ghcr.yml' ||
+        reqUrl.pathname === '/repos/fderuiter/wedding_website/releases/assets/1'
+      ) {
+        lastAssetRequestHeaders = { ...req.headers };
+        res.writeHead(releaseOverlayResponse.status, {
+          'Content-Type': 'application/octet-stream',
+        });
+        res.end(releaseOverlayResponse.body);
         return;
       }
 
@@ -5839,7 +5891,11 @@ process.exit(1);
           status: 404,
           body: { errors: [{ code: 'MANIFEST_UNKNOWN' }] },
         };
-        res.writeHead(mockResp.status, { 'Content-Type': 'application/json' });
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (mockResp.digest !== undefined) {
+          headers[mockResp.digestHeaderName ?? 'Docker-Content-Digest'] = mockResp.digest;
+        }
+        res.writeHead(mockResp.status, headers);
         res.end(JSON.stringify(mockResp.body));
         return;
       }
@@ -5852,6 +5908,11 @@ process.exit(1);
     const address = mockServer.address();
     const port = typeof address === 'object' && address ? address.port : 0;
     const baseUrl = `http://127.0.0.1:${port}`;
+    const validComposeAsset: MockReleaseAsset = {
+      name: 'docker-compose.ghcr.yml',
+      url: `${baseUrl}/repos/fderuiter/wedding_website/releases/assets/1`,
+      browser_download_url: `${baseUrl}/releases/download/v2.1.0/docker-compose.ghcr.yml`,
+    };
 
     const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ghcr-parity-fixture-'));
     try {
@@ -5865,7 +5926,7 @@ process.exit(1);
         path.join(fixtureDir, 'docker-compose.ghcr.yml')
       );
 
-      const runParity = () =>
+      const runParity = (extraEnv: Record<string, string> = {}) =>
         runBashAsync(`"${parityScriptPath}"`, {
           cwd: process.cwd(),
           env: {
@@ -5875,33 +5936,44 @@ process.exit(1);
             GITHUB_API_URL: baseUrl,
             GHCR_TOKEN_BASE_URL: baseUrl,
             GHCR_REGISTRY_BASE_URL: baseUrl,
+            ...extraEnv,
           },
         });
 
+      // 0. HTTP 404 on /releases/latest fails closed as missing stable release
+      latestReleaseResponse = {
+        status: 404,
+        body: { message: 'Not Found' },
+      };
+      const notFoundReleaseResult = await runParity();
+      expect(notFoundReleaseResult.status).not.toBe(0);
+      expect(notFoundReleaseResult.stderr).toContain(
+        "No published stable GitHub Release found for 'fderuiter/wedding_website'"
+      );
+      expect(notFoundReleaseResult.stderr).toContain('HTTP 404');
+
       // 1. Missing release tag (latest release lags at v0.3.0.2)
-      releasesResponse = {
+      latestReleaseResponse = {
         status: 200,
-        body: [{ tag_name: 'v0.3.0.2', draft: false, prerelease: false, assets: [] }],
+        body: { tag_name: 'v0.3.0.2', draft: false, prerelease: false, assets: [] },
       };
       manifestResponses = {
-        'v2.1.0': { status: 200, body: multiPlatformIndex },
-        latest: { status: 200, body: multiPlatformIndex },
+        'v2.1.0': { status: 200, body: multiPlatformIndex, digest: versionDigest },
+        latest: { status: 200, body: multiPlatformIndex, digest: versionDigest },
       };
       const staleReleaseResult = await runParity();
       expect(staleReleaseResult.status).not.toBe(0);
       expect(staleReleaseResult.stderr).toContain("is 'v0.3.0.2', expected 'v2.1.0'");
 
       // 2. Release tag v2.1.0 exists, but docker-compose.ghcr.yml asset is missing
-      releasesResponse = {
+      latestReleaseResponse = {
         status: 200,
-        body: [
-          {
-            tag_name: 'v2.1.0',
-            draft: false,
-            prerelease: false,
-            assets: [{ name: 'SHA256SUMS' }],
-          },
-        ],
+        body: {
+          tag_name: 'v2.1.0',
+          draft: false,
+          prerelease: false,
+          assets: [{ name: 'SHA256SUMS' }],
+        },
       };
       const missingAssetResult = await runParity();
       expect(missingAssetResult.status).not.toBe(0);
@@ -5910,20 +5982,18 @@ process.exit(1);
       );
 
       // 3. Release OK, but :v2.1.0 manifest returns HTTP 404
-      releasesResponse = {
+      latestReleaseResponse = {
         status: 200,
-        body: [
-          {
-            tag_name: 'v2.1.0',
-            draft: false,
-            prerelease: false,
-            assets: [{ name: 'docker-compose.ghcr.yml' }],
-          },
-        ],
+        body: {
+          tag_name: 'v2.1.0',
+          draft: false,
+          prerelease: false,
+          assets: [validComposeAsset],
+        },
       };
       manifestResponses = {
         'v2.1.0': { status: 404, body: { errors: [{ code: 'MANIFEST_UNKNOWN' }] } },
-        latest: { status: 200, body: multiPlatformIndex },
+        latest: { status: 200, body: multiPlatformIndex, digest: versionDigest },
       };
       const missingVersionManifest = await runParity();
       expect(missingVersionManifest.status).not.toBe(0);
@@ -5933,7 +6003,7 @@ process.exit(1);
 
       // 4. Release OK and :v2.1.0 OK, but :latest manifest returns HTTP 404
       manifestResponses = {
-        'v2.1.0': { status: 200, body: multiPlatformIndex },
+        'v2.1.0': { status: 200, body: multiPlatformIndex, digest: versionDigest },
         latest: { status: 404, body: { errors: [{ code: 'MANIFEST_UNKNOWN' }] } },
       };
       const missingLatestManifest = await runParity();
@@ -5944,8 +6014,8 @@ process.exit(1);
 
       // 5. Single-arch manifest index fails multi-platform requirement
       manifestResponses = {
-        'v2.1.0': { status: 200, body: singleArchIndex },
-        latest: { status: 200, body: multiPlatformIndex },
+        'v2.1.0': { status: 200, body: singleArchIndex, digest: versionDigest },
+        latest: { status: 200, body: multiPlatformIndex, digest: versionDigest },
       };
       const singleArchResult = await runParity();
       expect(singleArchResult.status).not.toBe(0);
@@ -5953,14 +6023,81 @@ process.exit(1);
         'not a valid linux/amd64 + linux/arm64 multi-platform OCI index'
       );
 
-      // 6. Valid latest release with docker-compose.ghcr.yml and multi-platform :v2.1.0 + :latest passes
-      tokenResponse = { status: 200, body: { token: 'anon-test-token' } };
+      // 5b. Missing Docker-Content-Digest header fails closed
       manifestResponses = {
         'v2.1.0': { status: 200, body: multiPlatformIndex },
-        latest: { status: 200, body: multiPlatformIndex },
+        latest: { status: 200, body: multiPlatformIndex, digest: versionDigest },
       };
+      const missingDigestHeaderResult = await runParity();
+      expect(missingDigestHeaderResult.status).not.toBe(0);
+      expect(missingDigestHeaderResult.stderr).toContain('missing a valid Docker-Content-Digest header');
+
+      // 5c. Mismatched :v2.1.0 and :latest manifest digests fail closed
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: multiPlatformIndex, digest: versionDigest },
+        latest: { status: 200, body: multiPlatformIndex, digest: driftedDigest },
+      };
+      const mismatchedDigestResult = await runParity();
+      expect(mismatchedDigestResult.status).not.toBe(0);
+      expect(mismatchedDigestResult.stderr).toContain('GHCR manifest digest mismatch');
+      expect(mismatchedDigestResult.stderr).toContain(versionDigest);
+      expect(mismatchedDigestResult.stderr).toContain(driftedDigest);
+
+      // 5d. Release overlay containing mutable :latest fails closed
+      manifestResponses = {
+        'v2.1.0': {
+          status: 200,
+          body: multiPlatformIndex,
+          digest: versionDigest,
+          digestHeaderName: 'docker-content-digest',
+        },
+        latest: { status: 200, body: multiPlatformIndex, digest: versionDigest },
+      };
+      releaseOverlayResponse = {
+        status: 200,
+        body: [
+          'services:',
+          '  migration:',
+          '    image: ghcr.io/fderuiter/wedding_website:latest',
+          '  app:',
+          '    image: ghcr.io/fderuiter/wedding_website:latest',
+          '',
+        ].join('\n'),
+      };
+      const mutableOverlayResult = await runParity();
+      expect(mutableOverlayResult.status).not.toBe(0);
+      expect(mutableOverlayResult.stderr).toContain("contains mutable ':latest' reference");
+
+      // 5e. Release overlay containing unexpanded ${ template syntax fails closed
+      releaseOverlayResponse = {
+        status: 200,
+        body: fs.readFileSync(path.join(process.cwd(), 'docker-compose.ghcr.yml'), 'utf8'),
+      };
+      const templateOverlayResult = await runParity();
+      expect(templateOverlayResult.status).not.toBe(0);
+      expect(templateOverlayResult.stderr).toContain("contains unexpanded '${' template expression");
+
+      // 5f. Release overlay pinned to wrong digest fails closed
+      releaseOverlayResponse = {
+        status: 200,
+        body: renderPinnedOverlay(driftedDigest),
+      };
+      const wrongDigestOverlayResult = await runParity();
+      expect(wrongDigestOverlayResult.status).not.toBe(0);
+      expect(wrongDigestOverlayResult.stderr).toContain(
+        `must pin both migration and app to 'ghcr.io/fderuiter/wedding_website@${versionDigest}'`
+      );
+
+      // 6. Valid latest release with digest-pinned docker-compose.ghcr.yml and matching :v2.1.0 + :latest digests passes
+      tokenResponse = { status: 200, body: { token: 'anon-test-token' } };
+      releaseOverlayResponse = {
+        status: 200,
+        body: renderPinnedOverlay(versionDigest),
+      };
+      lastAssetRequestHeaders = {};
       const validResult = await runParity();
       expect(validResult.status).toBe(0);
+      expect(lastAssetRequestHeaders.authorization).toBeUndefined();
       expect(validResult.stdout).toContain('Verified GitHub Release v2.1.0');
       expect(validResult.stdout).toContain(
         'Verified anonymous pullability for ghcr.io/fderuiter/wedding_website:v2.1.0'
@@ -5969,29 +6106,59 @@ process.exit(1);
         'Verified anonymous pullability for ghcr.io/fderuiter/wedding_website:latest'
       );
       expect(validResult.stdout).toContain(
+        `Verified release asset docker-compose.ghcr.yml pins migration and app to ghcr.io/fderuiter/wedding_website@${versionDigest}.`
+      );
+      expect(validResult.stdout).toContain(
         'GHCR and GitHub Release parity verified for fderuiter/wedding_website (v2.1.0 and latest).'
       );
 
-      // 7. Digest-pinned release overlay passes anonymous multi-platform parity verification
-      const pinnedDigest = `sha256:${'5'.repeat(64)}`;
+      // 6b. GITHUB_RELEASES_API_URL array fallback filters drafts/prereleases and uses API asset URL with GH_TOKEN
+      releasesArrayResponse = {
+        status: 200,
+        body: [
+          { tag_name: 'v2.2.0-rc.1', draft: false, prerelease: true, assets: [] },
+          { tag_name: 'v2.2.0', draft: true, prerelease: false, assets: [] },
+          {
+            tag_name: 'v2.1.0',
+            draft: false,
+            prerelease: false,
+            assets: [validComposeAsset],
+          },
+        ],
+      };
+      lastAssetRequestHeaders = {};
+      const arrayFallbackResult = await runParity({
+        GITHUB_RELEASES_API_URL: `${baseUrl}/repos/fderuiter/wedding_website/releases`,
+        GH_TOKEN: 'test-gh-token',
+      });
+      expect(arrayFallbackResult.status).toBe(0);
+      expect(lastAssetRequestHeaders.authorization).toBe('Bearer test-gh-token');
+      expect(lastAssetRequestHeaders.accept).toBe('application/octet-stream');
+      expect(arrayFallbackResult.stdout).toContain('Verified GitHub Release v2.1.0');
+
+      // 7. Digest-pinned local overlay passes when its pinned digest matches :v2.1.0 digest, and fails when drifted
       fs.writeFileSync(
         path.join(fixtureDir, 'docker-compose.ghcr.yml'),
-        [
-          'services:',
-          '  migration:',
-          `    image: ghcr.io/fderuiter/wedding_website@${pinnedDigest}`,
-          '    pull_policy: always',
-          '  app:',
-          '    build: !reset null',
-          `    image: ghcr.io/fderuiter/wedding_website@${pinnedDigest}`,
-          '    pull_policy: always',
-          '',
-        ].join('\n'),
+        renderPinnedOverlay(pinnedDigest),
         'utf8'
       );
       manifestResponses = {
-        'v2.1.0': { status: 200, body: multiPlatformIndex },
-        [pinnedDigest]: { status: 200, body: multiPlatformIndex },
+        'v2.1.0': { status: 200, body: multiPlatformIndex, digest: versionDigest },
+        [pinnedDigest]: { status: 200, body: multiPlatformIndex, digest: pinnedDigest },
+      };
+      const localPinMismatchResult = await runParity();
+      expect(localPinMismatchResult.status).not.toBe(0);
+      expect(localPinMismatchResult.stderr).toContain(
+        `pinned digest '${pinnedDigest}' does not match 'v2.1.0' manifest digest '${versionDigest}'`
+      );
+
+      manifestResponses = {
+        'v2.1.0': { status: 200, body: multiPlatformIndex, digest: pinnedDigest },
+        [pinnedDigest]: { status: 200, body: multiPlatformIndex, digest: pinnedDigest },
+      };
+      releaseOverlayResponse = {
+        status: 200,
+        body: renderPinnedOverlay(pinnedDigest),
       };
       const digestPinnedResult = await runParity();
       expect(digestPinnedResult.status).toBe(0);
