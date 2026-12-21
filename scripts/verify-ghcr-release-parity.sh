@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Verifies live parity between the version declared in package.json,
 # the GHCR image reference in docker-compose.ghcr.yml, the latest GitHub Release
-# (including its attached docker-compose.ghcr.yml asset), and anonymous
-# multi-platform (linux/amd64 + linux/arm64) GHCR manifests for :v<version>
-# and the default compose tag (:latest).
+# (including its attached digest-pinned docker-compose.ghcr.yml asset), and
+# anonymous multi-platform (linux/amd64 + linux/arm64) GHCR manifests and
+# digests for :v<version> and the default compose tag (:latest or @sha256:...).
 #
 # Environment variable overrides (primarily for local HTTP mock testing):
 #   PARITY_REPO_ROOT         Directory containing package.json and docker-compose.ghcr.yml
@@ -28,7 +28,7 @@ GHCR_REGISTRY_BASE_URL="${GHCR_REGISTRY_BASE_URL:-https://ghcr.io}"
 CONNECT_TIMEOUT_SECONDS=5
 MAX_TIME_SECONDS=15
 
-for required_cmd in curl jq; do
+for required_cmd in curl jq awk; do
   if ! command -v "$required_cmd" >/dev/null 2>&1; then
     echo "Error: required command '${required_cmd}' is not installed or not on PATH." >&2
     exit 1
@@ -126,12 +126,12 @@ fi
 
 IMAGE_REPO_LOWER="$(printf '%s' "$IMAGE_REPO" | tr '[:upper:]' '[:lower:]')"
 TARGET_REPO="${TARGET_REPO:-$IMAGE_REPO}"
-RELEASES_URL="${GITHUB_RELEASES_API_URL:-${GITHUB_API_URL%/}/repos/${TARGET_REPO}/releases?per_page=5}"
+RELEASES_URL="${GITHUB_RELEASES_API_URL:-${GITHUB_API_URL%/}/repos/${TARGET_REPO}/releases/latest}"
 
 TMP_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ghcr-release-parity.XXXXXX")"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
-# 1. Verify GitHub Releases API shows v<version> as the latest release with docker-compose.ghcr.yml attached.
+# 1. Verify GitHub Releases API shows v<version> as the latest stable release with docker-compose.ghcr.yml attached.
 RELEASES_BODY="${TMP_DIR}/releases.json"
 RELEASES_ERR="${TMP_DIR}/releases.err"
 
@@ -161,17 +161,33 @@ if [ "$RELEASES_CURL_EXIT" -ne 0 ]; then
   exit 1
 fi
 
+if [ "$RELEASES_HTTP_STATUS" = "404" ]; then
+  echo "Error: No published stable GitHub Release found for '${TARGET_REPO}' at '${RELEASES_URL}' (HTTP 404; expected latest release '${EXPECTED_TAG}'). Push annotated tag '${EXPECTED_TAG}' on origin/main to trigger release workflows." >&2
+  exit 1
+fi
+
 if [ "$RELEASES_HTTP_STATUS" != "200" ]; then
   echo "Error: GitHub Releases API request to '${RELEASES_URL}' returned HTTP ${RELEASES_HTTP_STATUS} (expected 200)." >&2
   exit 1
 fi
 
-if ! jq -e 'type == "array"' "$RELEASES_BODY" >/dev/null 2>&1; then
-  echo "Error: GitHub Releases API response from '${RELEASES_URL}' is not a valid JSON array." >&2
+if ! jq -e 'type == "object" or type == "array"' "$RELEASES_BODY" >/dev/null 2>&1; then
+  echo "Error: GitHub Releases API response from '${RELEASES_URL}' is not a valid JSON object or array." >&2
   exit 1
 fi
 
-LATEST_RELEASE_TAG="$(jq -r '[.[] | select((.draft // false | not) and (.prerelease // false | not))] | .[0].tag_name // empty' "$RELEASES_BODY")"
+LATEST_RELEASE_JSON="${TMP_DIR}/latest-release.json"
+jq '
+  if type == "array" then
+    ([.[] | select((.draft // false | not) and (.prerelease // false | not))] | .[0]) // null
+  elif type == "object" then
+    if ((.draft // false | not) and (.prerelease // false | not)) then . else null end
+  else
+    null
+  end
+' "$RELEASES_BODY" > "$LATEST_RELEASE_JSON"
+
+LATEST_RELEASE_TAG="$(jq -r 'if type == "object" then (.tag_name // empty) else empty end' "$LATEST_RELEASE_JSON")"
 if [ -z "$LATEST_RELEASE_TAG" ]; then
   echo "Error: No published stable GitHub Release found for '${TARGET_REPO}' (expected latest release '${EXPECTED_TAG}'). Push annotated tag '${EXPECTED_TAG}' on origin/main to trigger release workflows." >&2
   exit 1
@@ -182,12 +198,17 @@ if [ "$LATEST_RELEASE_TAG" != "$EXPECTED_TAG" ]; then
   exit 1
 fi
 
-if ! jq -e --arg expected_tag "$EXPECTED_TAG" '
-  ([.[] | select((.draft // false | not) and (.prerelease // false | not))] | .[0]) as $latest
-  | ($latest.tag_name == $expected_tag)
-  and (($latest.assets // []) | any(.name == "docker-compose.ghcr.yml"))
-' "$RELEASES_BODY" >/dev/null 2>&1; then
+ASSET_JSON="${TMP_DIR}/compose-asset.json"
+jq '((.assets // []) | map(select(.name == "docker-compose.ghcr.yml")) | .[0]) // null' "$LATEST_RELEASE_JSON" > "$ASSET_JSON"
+if ! jq -e 'type == "object"' "$ASSET_JSON" >/dev/null 2>&1; then
   echo "Error: GitHub Release '${EXPECTED_TAG}' for '${TARGET_REPO}' is missing the required 'docker-compose.ghcr.yml' release asset. Verify .github/workflows/release.yml completed successfully." >&2
+  exit 1
+fi
+
+ASSET_API_URL="$(jq -r '.url // empty' "$ASSET_JSON")"
+ASSET_BROWSER_URL="$(jq -r '.browser_download_url // empty' "$ASSET_JSON")"
+if [ -z "$ASSET_API_URL" ] && [ -z "$ASSET_BROWSER_URL" ]; then
+  echo "Error: GitHub Release '${EXPECTED_TAG}' asset 'docker-compose.ghcr.yml' is missing a download URL ('url' or 'browser_download_url')." >&2
   exit 1
 fi
 
@@ -225,7 +246,9 @@ if [ -z "$ANON_TOKEN" ]; then
   exit 1
 fi
 
-# 3. Verify anonymous multi-platform GHCR manifests for :v<version> and default compose tag (:latest).
+# 3. Verify anonymous multi-platform GHCR manifests and digests for :v<version> and default compose tag (:latest or @sha256:...).
+LAST_MANIFEST_DIGEST=""
+
 verify_anonymous_manifest() {
   local ref_tag="$1"
   local ref_display=""
@@ -237,6 +260,7 @@ verify_anonymous_manifest() {
   fi
   local manifest_url="${GHCR_REGISTRY_BASE_URL%/}/v2/${IMAGE_REPO_LOWER}/manifests/${ref_tag}"
   local manifest_body="${TMP_DIR}/manifest-${safe_ref_name}.json"
+  local manifest_headers="${TMP_DIR}/manifest-${safe_ref_name}.headers"
   local manifest_err="${TMP_DIR}/manifest-${safe_ref_name}.err"
   local http_status=""
   local curl_exit=0
@@ -245,6 +269,7 @@ verify_anonymous_manifest() {
   http_status="$(curl -sS \
     --connect-timeout "$CONNECT_TIMEOUT_SECONDS" \
     --max-time "$MAX_TIME_SECONDS" \
+    -D "$manifest_headers" \
     -o "$manifest_body" \
     -w '%{http_code}' \
     -H "Authorization: Bearer ${ANON_TOKEN}" \
@@ -274,12 +299,155 @@ verify_anonymous_manifest() {
     exit 1
   fi
 
-  echo "Verified anonymous pullability for ${ref_display} (HTTP 200, multi-platform OCI index)."
+  local manifest_digest=""
+  manifest_digest="$(awk '
+    {
+      line = $0
+      gsub(/\r/, "", line)
+      if (tolower(line) ~ /^[[:space:]]*docker-content-digest[[:space:]]*:/) {
+        sub(/^[^:]*:[[:space:]]*/, "", line)
+        sub(/[[:space:]]+$/, "", line)
+        val = line
+      }
+    }
+    END { print val }
+  ' "$manifest_headers")"
+
+  if [[ ! "$manifest_digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "Error: Anonymous GHCR manifest response for '${ref_display}' is missing a valid Docker-Content-Digest header (got '${manifest_digest}', expected sha256:<64-hex>)." >&2
+    exit 1
+  fi
+
+  LAST_MANIFEST_DIGEST="$manifest_digest"
+  echo "Verified anonymous pullability for ${ref_display} (HTTP 200, multi-platform OCI index, digest ${manifest_digest})."
 }
 
 verify_anonymous_manifest "$EXPECTED_TAG"
+EXPECTED_TAG_DIGEST="$LAST_MANIFEST_DIGEST"
+
+DEFAULT_TAG_DIGEST="$EXPECTED_TAG_DIGEST"
 if [ "$DEFAULT_TAG" != "$EXPECTED_TAG" ]; then
   verify_anonymous_manifest "$DEFAULT_TAG"
+  DEFAULT_TAG_DIGEST="$LAST_MANIFEST_DIGEST"
+  if [[ "$DEFAULT_TAG" == sha256:* ]] && [ "$DEFAULT_TAG" != "$EXPECTED_TAG_DIGEST" ]; then
+    echo "Error: Local docker-compose.ghcr.yml pinned digest '${DEFAULT_TAG}' does not match '${EXPECTED_TAG}' manifest digest '${EXPECTED_TAG_DIGEST}'." >&2
+    exit 1
+  fi
+  if [ "$DEFAULT_TAG_DIGEST" != "$EXPECTED_TAG_DIGEST" ]; then
+    echo "Error: GHCR manifest digest mismatch: '${EXPECTED_TAG}' resolves to '${EXPECTED_TAG_DIGEST}', but '${DEFAULT_TAG}' resolves to '${DEFAULT_TAG_DIGEST}'." >&2
+    exit 1
+  fi
 fi
 
+# 4. Download and validate the release docker-compose.ghcr.yml overlay pins against EXPECTED_TAG_DIGEST.
+RELEASE_OVERLAY_PATH="${TMP_DIR}/release-docker-compose.ghcr.yml"
+RELEASE_OVERLAY_ERR="${TMP_DIR}/release-docker-compose.err"
+ASSET_DOWNLOAD_URL=""
+USE_ASSET_API_HEADERS="false"
+
+if [ -n "$API_TOKEN" ] && [ -n "$ASSET_API_URL" ]; then
+  ASSET_DOWNLOAD_URL="$ASSET_API_URL"
+  USE_ASSET_API_HEADERS="true"
+elif [ -n "$ASSET_BROWSER_URL" ]; then
+  ASSET_DOWNLOAD_URL="$ASSET_BROWSER_URL"
+else
+  ASSET_DOWNLOAD_URL="$ASSET_API_URL"
+  USE_ASSET_API_HEADERS="true"
+fi
+
+asset_proto_args=()
+if [[ "$ASSET_DOWNLOAD_URL" =~ ^https:// ]]; then
+  asset_proto_args=(--proto '=https' --proto-redir '=https')
+elif [[ "$ASSET_DOWNLOAD_URL" =~ ^http://127\.0\.0\.1(:[0-9]+)?/ ]]; then
+  asset_proto_args=(--proto '=http,https' --proto-redir '=http,https')
+else
+  echo "Error: Refusing to download release asset from unsupported URL '${ASSET_DOWNLOAD_URL}' (expected https:// or http://127.0.0.1)." >&2
+  exit 1
+fi
+
+asset_curl_args=(
+  -sS
+  -L
+  --max-redirs 5
+  "${asset_proto_args[@]}"
+  --connect-timeout "$CONNECT_TIMEOUT_SECONDS"
+  --max-time "$MAX_TIME_SECONDS"
+  -o "$RELEASE_OVERLAY_PATH"
+  -w '%{http_code}'
+)
+
+if [ "$USE_ASSET_API_HEADERS" = "true" ]; then
+  asset_curl_args+=(
+    -H 'Accept: application/octet-stream'
+    -H 'X-GitHub-Api-Version: 2022-11-28'
+  )
+  if [ -n "$API_TOKEN" ]; then
+    asset_curl_args+=(-H "Authorization: Bearer ${API_TOKEN}")
+  fi
+fi
+
+set +e
+ASSET_HTTP_STATUS="$(curl "${asset_curl_args[@]}" "$ASSET_DOWNLOAD_URL" 2>"$RELEASE_OVERLAY_ERR")"
+ASSET_CURL_EXIT=$?
+set -e
+
+if [ "$ASSET_CURL_EXIT" -ne 0 ]; then
+  curl_err_detail="$(tr '\n' ' ' < "$RELEASE_OVERLAY_ERR" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')"
+  echo "Error: Release asset download from '${ASSET_DOWNLOAD_URL}' failed or timed out (curl exit ${ASSET_CURL_EXIT}: ${curl_err_detail}). Check network connectivity or retry." >&2
+  exit 1
+fi
+
+if [ "$ASSET_HTTP_STATUS" != "200" ]; then
+  echo "Error: Release asset download from '${ASSET_DOWNLOAD_URL}' returned HTTP ${ASSET_HTTP_STATUS} (expected 200)." >&2
+  exit 1
+fi
+
+if [ ! -s "$RELEASE_OVERLAY_PATH" ]; then
+  echo "Error: Downloaded release asset 'docker-compose.ghcr.yml' for '${EXPECTED_TAG}' is empty." >&2
+  exit 1
+fi
+
+EXPECTED_PINNED_IMAGE="ghcr.io/${IMAGE_REPO_LOWER}@${EXPECTED_TAG_DIGEST}"
+
+if grep -q ':latest' "$RELEASE_OVERLAY_PATH"; then
+  echo "Error: Release asset docker-compose.ghcr.yml for '${EXPECTED_TAG}' contains mutable ':latest' reference." >&2
+  exit 1
+fi
+
+if grep -Fq "\${" "$RELEASE_OVERLAY_PATH"; then
+  echo "Error: Release asset docker-compose.ghcr.yml for '${EXPECTED_TAG}' contains unexpanded '\${' template expression." >&2
+  exit 1
+fi
+
+if ! awk -v expected="$EXPECTED_PINNED_IMAGE" '
+  { sub(/\r$/, "") }
+  /^[[:space:]]*services:[[:space:]]*$/ { in_services = 1; svc = ""; next }
+  in_services && /^[^[:space:]#]/ { in_services = 0; svc = ""; next }
+  in_services && /^  [A-Za-z0-9_-]+:[[:space:]]*$/ {
+    svc = $0
+    sub(/^[[:space:]]*/, "", svc)
+    sub(/:[[:space:]]*$/, "", svc)
+    next
+  }
+  in_services && /^[[:space:]]+image:[[:space:]]*/ {
+    img = $0
+    sub(/^[[:space:]]+image:[[:space:]]*/, "", img)
+    sub(/[[:space:]]*$/, "", img)
+    total_images++
+    if (img == expected) {
+      if (svc == "migration") migration_ok = 1
+      if (svc == "app") app_ok = 1
+    } else {
+      bad_image = 1
+    }
+  }
+  END {
+    exit (migration_ok == 1 && app_ok == 1 && total_images == 2 && bad_image == 0) ? 0 : 1
+  }
+' "$RELEASE_OVERLAY_PATH"; then
+  echo "Error: Release asset docker-compose.ghcr.yml for '${EXPECTED_TAG}' must pin both migration and app to '${EXPECTED_PINNED_IMAGE}' with exactly two image entries." >&2
+  exit 1
+fi
+
+echo "Verified release asset docker-compose.ghcr.yml pins migration and app to ${EXPECTED_PINNED_IMAGE}."
 echo "GHCR and GitHub Release parity verified for ${TARGET_REPO} (${EXPECTED_TAG} and ${DEFAULT_TAG})."
