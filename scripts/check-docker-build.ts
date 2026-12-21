@@ -1457,6 +1457,116 @@ function checkDevcontainerFiles(
   }
 }
 
+function stripTomlLineComment(line: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inDouble && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (!inDouble && ch === "'") {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (!inSingle && ch === '"') {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble && ch === '#') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function hasDockerIoMirrorConfig(rawConfig: string): boolean {
+  const cleanedLines = rawConfig.split(/\r?\n/).map((line) => stripTomlLineComment(line).trim());
+  const dockerIoSectionLines: string[] = [];
+  let inDockerIoSection = false;
+
+  for (const line of cleanedLines) {
+    if (!line) {
+      continue;
+    }
+    if (/^\[.+\]$/.test(line)) {
+      inDockerIoSection = /^\[\s*registry\.(?:"docker\.io"|'docker\.io')\s*\]$/.test(line);
+      continue;
+    }
+    if (inDockerIoSection) {
+      dockerIoSectionLines.push(line);
+    }
+  }
+
+  const mirrorEntryRegex = /(["'])(?:https?:\/\/)?mirror\.gcr\.io\/?\1/;
+  const sectionText = dockerIoSectionLines.join('\n');
+  const sectionMirrorsMatch = sectionText.match(/\bmirrors\s*=\s*\[([\s\S]*?)\]/);
+  if (sectionMirrorsMatch && mirrorEntryRegex.test(sectionMirrorsMatch[1])) {
+    return true;
+  }
+
+  const fullText = cleanedLines.join('\n');
+  const inlineMirrorsMatch = fullText.match(
+    /\bregistry\.(?:"docker\.io"|'docker\.io')\.mirrors\s*=\s*\[([\s\S]*?)\]/
+  );
+  return Boolean(inlineMirrorsMatch && mirrorEntryRegex.test(inlineMirrorsMatch[1]));
+}
+
+function extractBuildxDriverOptImage(
+  driverOptsNode: unknown,
+  lines: string[],
+  lineCounter: LineCounter,
+  fallbackLine: number
+): { imageRef: string; lineNumber: number } | null {
+  const candidates: Array<{ entry: string; startLine: number }> = [];
+
+  if (isScalar(driverOptsNode) && driverOptsNode.value !== null) {
+    const startLine = driverOptsNode.range
+      ? lineCounter.linePos(driverOptsNode.range[0]).line
+      : fallbackLine;
+    for (const rawEntry of String(driverOptsNode.value).split(/\r?\n/)) {
+      const trimmed = rawEntry.trim();
+      if (trimmed && !trimmed.startsWith('#')) {
+        candidates.push({ entry: trimmed, startLine });
+      }
+    }
+  } else if (isSeq(driverOptsNode)) {
+    for (const item of driverOptsNode.items) {
+      if (isScalar(item) && item.value !== null) {
+        const startLine = item.range ? lineCounter.linePos(item.range[0]).line : fallbackLine;
+        const trimmed = String(item.value).trim();
+        if (trimmed && !trimmed.startsWith('#')) {
+          candidates.push({ entry: trimmed, startLine });
+        }
+      }
+    }
+  }
+
+  for (const { entry, startLine } of candidates) {
+    const match = entry.match(/^image\s*=\s*(.+)$/);
+    if (!match) {
+      continue;
+    }
+    const imageRef = match[1].trim().replace(/^['"]|['"]$/g, '');
+    let lineNumber = startLine;
+    for (let idx = Math.max(0, startLine - 1); idx < Math.min(lines.length, startLine + 20); idx += 1) {
+      if (lines[idx]?.includes(entry)) {
+        lineNumber = idx + 1;
+        break;
+      }
+    }
+    return { imageRef, lineNumber };
+  }
+
+  return null;
+}
+
 function checkWorkflowImages(
   workflowPath: string,
   baseDir: string,
@@ -1497,6 +1607,7 @@ function checkWorkflowImages(
     );
 
     const servicesNode: unknown = jobMap.get('services', true);
+    const hasServices = isMap(servicesNode) && servicesNode.items.length > 0;
     if (isMap(servicesNode)) {
       for (const svcPair of servicesNode.items) {
         validateContainerOrServiceNode(
@@ -1512,12 +1623,20 @@ function checkWorkflowImages(
 
     const stepsNode: unknown = jobMap.get('steps', true);
     if (isSeq(stepsNode)) {
+      let hasConfiguredDockerMirror = false;
       for (const stepNode of stepsNode.items) {
         if (!isMap(stepNode)) {
           continue;
         }
         const usesNode: unknown = stepNode.get('uses', true);
-        if (isScalar(usesNode) && typeof usesNode.value === 'string' && usesNode.value.trim().startsWith('docker://')) {
+        const trimmedUses =
+          isScalar(usesNode) && typeof usesNode.value === 'string' ? usesNode.value.trim() : '';
+
+        if (trimmedUses === './.github/actions/configure-docker-mirror') {
+          hasConfiguredDockerMirror = true;
+        }
+
+        if (isScalar(usesNode) && trimmedUses.startsWith('docker://')) {
           validateScalarImageNode(
             usesNode,
             relPath,
@@ -1531,9 +1650,109 @@ function checkWorkflowImages(
 
         if (
           isScalar(usesNode) &&
-          typeof usesNode.value === 'string' &&
-          usesNode.value.trim().startsWith('actions/setup-node@')
+          (trimmedUses.startsWith('docker/setup-buildx-action@') ||
+            trimmedUses === 'docker/setup-buildx-action')
         ) {
+          const usesOffset = usesNode.range?.[0] ?? 0;
+          const usesLine = lineCounter.linePos(usesOffset).line;
+          const usesLineContent = (lines[usesLine - 1] ?? '').trim();
+          const buildxWithNode: unknown = stepNode.get('with', true);
+
+          if (!hasServices && !hasConfiguredDockerMirror) {
+            violations.push({
+              filePath: relPath,
+              lineNumber: usesLine,
+              lineContent: usesLineContent,
+              imageRef: 'docker/setup-buildx-action',
+              reason:
+                'docker/setup-buildx-action step in a job without services: must be preceded by a "./.github/actions/configure-docker-mirror" step.',
+            });
+          }
+
+          const driverOptsNode: unknown = isMap(buildxWithNode)
+            ? buildxWithNode.get('driver-opts', true)
+            : undefined;
+          const driverOptsLine =
+            isScalar(driverOptsNode) && driverOptsNode.range
+              ? lineCounter.linePos(driverOptsNode.range[0]).line
+              : isSeq(driverOptsNode) && driverOptsNode.range
+                ? lineCounter.linePos(driverOptsNode.range[0]).line
+                : usesLine;
+
+          const extractedImage = extractBuildxDriverOptImage(
+            driverOptsNode,
+            lines,
+            lineCounter,
+            driverOptsLine
+          );
+
+          if (!extractedImage || !extractedImage.imageRef) {
+            violations.push({
+              filePath: relPath,
+              lineNumber: driverOptsLine,
+              lineContent: (lines[driverOptsLine - 1] ?? '').trim(),
+              imageRef: 'driver-opts',
+              reason:
+                'docker/setup-buildx-action step must configure driver-opts with a "@sha256:" digest-pinned "image=mirror.gcr.io/..." BuildKit image.',
+            });
+          } else {
+            const { imageRef, lineNumber: imageLine } = extractedImage;
+            const imageLineContent = (lines[imageLine - 1] ?? '').trim();
+            if (imageRef.includes('${{')) {
+              violations.push({
+                filePath: relPath,
+                lineNumber: imageLine,
+                lineContent: imageLineContent,
+                imageRef,
+                reason:
+                  'docker/setup-buildx-action driver-opts image must be statically pinned to a "mirror.gcr.io/...@sha256:<64-hex>" digest without workflow expressions.',
+              });
+            } else {
+              validateExternalImageRef(
+                imageRef,
+                relPath,
+                imageLine,
+                imageLineContent,
+                violations,
+                pinnedOccurrences
+              );
+              if (!imageRef.startsWith('mirror.gcr.io/')) {
+                violations.push({
+                  filePath: relPath,
+                  lineNumber: imageLine,
+                  lineContent: imageLineContent,
+                  imageRef,
+                  reason: `docker/setup-buildx-action driver-opts image "${imageRef}" must be hosted on "mirror.gcr.io/" to avoid Docker Hub rate limits.`,
+                });
+              }
+            }
+          }
+
+          const configInlineNode: unknown = isMap(buildxWithNode)
+            ? buildxWithNode.get('buildkitd-config-inline', true)
+            : undefined;
+          const configInlineLine =
+            isScalar(configInlineNode) && configInlineNode.range
+              ? lineCounter.linePos(configInlineNode.range[0]).line
+              : usesLine;
+          const rawBuildkitdConfig =
+            isScalar(configInlineNode) && configInlineNode.value !== null
+              ? String(configInlineNode.value)
+              : '';
+
+          if (!rawBuildkitdConfig || !hasDockerIoMirrorConfig(rawBuildkitdConfig)) {
+            violations.push({
+              filePath: relPath,
+              lineNumber: configInlineLine,
+              lineContent: (lines[configInlineLine - 1] ?? '').trim(),
+              imageRef: 'buildkitd-config-inline',
+              reason:
+                'docker/setup-buildx-action step must configure buildkitd-config-inline with a [registry."docker.io"] mirror pointing to "mirror.gcr.io".',
+            });
+          }
+        }
+
+        if (isScalar(usesNode) && trimmedUses.startsWith('actions/setup-node@')) {
           const usesOffset = usesNode.range?.[0] ?? 0;
           const usesLine = lineCounter.linePos(usesOffset).line;
           const usesLineContent = (lines[usesLine - 1] ?? '').trim();

@@ -2934,4 +2934,304 @@ describe('check-docker-build', () => {
       );
     });
   });
+
+  describe('docker/setup-buildx-action workflow checks', () => {
+    const BUILDKIT_DIGEST =
+      'sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c';
+    const BUILDX_ACTION_REF =
+      'docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069';
+
+    it('passes for a valid pinned Buildx step with configure-docker-mirror and buildkitd-config-inline', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-valid.yml'),
+        [
+          'name: Buildx Valid',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('passes without configure-docker-mirror when the job declares a services: block', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-services.yml'),
+        [
+          'name: Buildx With Services',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    services:',
+          '      db:',
+          `        image: postgres:15-alpine@${POSTGRES_DIGEST}`,
+          '    steps:',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('rejects docker/setup-buildx-action when driver-opts is missing', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-no-driver-opts.yml'),
+        [
+          'name: Buildx Missing Driver Opts',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/workflows/buildx-no-driver-opts.yml',
+            imageRef: 'driver-opts',
+            reason: expect.stringContaining('driver-opts'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects unpinned BuildKit tags and non-mirror.gcr.io BuildKit images in driver-opts', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-unpinned.yml'),
+        [
+          'name: Buildx Unpinned',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build-unpinned:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          '            image=mirror.gcr.io/moby/buildkit:buildx-stable-1',
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '  build-dockerhub:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/workflows/buildx-unpinned.yml',
+            imageRef: 'mirror.gcr.io/moby/buildkit:buildx-stable-1',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+          expect.objectContaining({
+            filePath: '.github/workflows/buildx-unpinned.yml',
+            imageRef: `moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+            reason: expect.stringContaining('mirror.gcr.io/'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects docker/setup-buildx-action when buildkitd-config-inline is missing or lacks docker.io mirror.gcr.io', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-no-mirror-config.yml'),
+        [
+          'name: Buildx Missing Mirror Config',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build-missing:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '  build-wrong-registry:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."ghcr.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      const configViolations = violations.filter(
+        (v) =>
+          v.filePath === '.github/workflows/buildx-no-mirror-config.yml' &&
+          v.imageRef === 'buildkitd-config-inline'
+      );
+      expect(configViolations).toHaveLength(2);
+      expect(configViolations[0]?.reason).toContain('mirror.gcr.io');
+      expect(configViolations[1]?.reason).toContain('mirror.gcr.io');
+    });
+
+    it('rejects cross-workflow BuildKit digest drift', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-a.yml'),
+        [
+          'name: Buildx A',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-b.yml'),
+        [
+          'name: Buildx B',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${ALT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/workflows/buildx-b.yml',
+            imageRef: `mirror.gcr.io/moby/buildkit:buildx-stable-1@${ALT_DIGEST}`,
+            reason: expect.stringContaining('does not match'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects docker/setup-buildx-action when configure-docker-mirror is missing or runs after Buildx', () => {
+      fs.writeFileSync(
+        path.join(tempDir, '.github', 'workflows', 'buildx-no-daemon-mirror.yml'),
+        [
+          'name: Buildx Missing Daemon Mirror',
+          'on:',
+          '  push:',
+          'jobs:',
+          '  build-missing:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '  build-out-of-order:',
+          '    runs-on: ubuntu-latest',
+          '    steps:',
+          '      - name: Set up Docker Buildx',
+          `        uses: ${BUILDX_ACTION_REF}`,
+          '        with:',
+          '          driver-opts: |',
+          `            image=mirror.gcr.io/moby/buildkit:buildx-stable-1@${BUILDKIT_DIGEST}`,
+          '          buildkitd-config-inline: |',
+          '            [registry."docker.io"]',
+          '              mirrors = ["mirror.gcr.io"]',
+          '      - uses: ./.github/actions/configure-docker-mirror',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      const mirrorViolations = violations.filter(
+        (v) =>
+          v.filePath === '.github/workflows/buildx-no-daemon-mirror.yml' &&
+          v.imageRef === 'docker/setup-buildx-action'
+      );
+      expect(mirrorViolations).toHaveLength(2);
+      expect(mirrorViolations[0]?.reason).toContain('./.github/actions/configure-docker-mirror');
+      expect(mirrorViolations[1]?.reason).toContain('./.github/actions/configure-docker-mirror');
+    });
+  });
 });
