@@ -1,5 +1,6 @@
 import { defineConfig } from '@prisma/config';
 import {
+  getProductionPostgresTlsError,
   isPooledPostgresUrl,
   isValidPostgresUrl,
   normalizePostgresUrl,
@@ -179,7 +180,8 @@ function hasSameDatabaseAndSchema(urlA: string, urlB: string): boolean {
 export function resolvePrismaDatasourceUrl(
   databaseUrl: string | undefined,
   nonPoolingUrl: string | undefined,
-  argv: readonly string[] = process.argv
+  argv: readonly string[] = process.argv,
+  nodeEnv: string | undefined = process.env.NODE_ENV
 ): string {
   const normalizedDbUrl = safeNormalizePostgresUrl(databaseUrl);
   if (!normalizedDbUrl) {
@@ -195,13 +197,28 @@ export function resolvePrismaDatasourceUrl(
     ? resolveDirectMigrationPostgresUrl(normalizedDbUrl, normalizedNonPoolingUrl)
     : normalizedDbUrl;
 
+  if (nodeEnv === 'production') {
+    const varName =
+      isDirectMigrateCommand &&
+      normalizedNonPoolingUrl &&
+      resolvedTargetUrl === normalizedNonPoolingUrl &&
+      resolvedTargetUrl !== normalizedDbUrl
+        ? 'POSTGRES_URL_NON_POOLING'
+        : 'DATABASE_URL';
+    const tlsError = getProductionPostgresTlsError(resolvedTargetUrl, varName);
+    if (tlsError) {
+      throw new Error(tlsError);
+    }
+  }
+
   return rewritePostgresUrlForPrismaCli(resolvedTargetUrl);
 }
 
 export function resolvePrismaShadowDatabaseUrl(
   nonPoolingUrl: string | undefined,
   databaseUrl: string | undefined,
-  argv: readonly string[] = process.argv
+  argv: readonly string[] = process.argv,
+  nodeEnv: string | undefined = process.env.NODE_ENV
 ): string | undefined {
   const normalizedShadowUrl = safeNormalizePostgresUrl(nonPoolingUrl);
   if (!normalizedShadowUrl) {
@@ -228,6 +245,16 @@ export function resolvePrismaShadowDatabaseUrl(
     hasSameDatabaseAndSchema(normalizedDbUrl, normalizedShadowUrl)
   ) {
     return undefined;
+  }
+
+  if (nodeEnv === 'production') {
+    const tlsError = getProductionPostgresTlsError(
+      normalizedShadowUrl,
+      'POSTGRES_URL_NON_POOLING'
+    );
+    if (tlsError) {
+      throw new Error(tlsError);
+    }
   }
 
   return rewritePostgresUrlForPrismaCli(normalizedShadowUrl);

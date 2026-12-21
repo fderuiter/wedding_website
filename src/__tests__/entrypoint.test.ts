@@ -389,4 +389,156 @@ describe('docker-entrypoint.sh', () => {
       },
     );
   });
+
+  it('rejects insecure remote TLS modes in NODE_ENV=production before running Prisma without leaking credentials', async () => {
+    const tempWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'entrypoint-prod-tls-reject-'));
+    const localBinDir = path.join(tempWorkDir, 'node_modules', '.bin');
+    fs.mkdirSync(localBinDir, { recursive: true });
+    const stubPrismaPath = path.join(localBinDir, 'prisma');
+    fs.writeFileSync(
+      stubPrismaPath,
+      '#!/bin/sh\necho "PRISMA_SHOULD_NOT_RUN"\nexit 0\n',
+      { mode: 0o755 },
+    );
+
+    const runEntrypoint = (envOverrides: Record<string, string | undefined>) =>
+      new Promise<{ code: number | string | null | undefined; output: string }>((resolve) => {
+        execFile(
+          ENTRYPOINT_PATH,
+          ['echo', 'booted'],
+          {
+            cwd: tempWorkDir,
+            env: {
+              ...process.env,
+              ...envOverrides,
+              NODE_ENV: 'production',
+              RUN_MIGRATIONS: 'true',
+            },
+          },
+          (error, stdout, stderr) => {
+            resolve({
+              code: error ? error.code : 0,
+              output: stdout + stderr,
+            });
+          },
+        );
+      });
+
+    try {
+      for (const mode of ['disable', 'allow', 'prefer', 'no-verify']) {
+        const secret = `PROD_TLS_SECRET_${mode.toUpperCase()}_441`;
+        const { code, output } = await runEntrypoint({
+          DATABASE_URL: `postgresql://wedding:${secret}@db.example.com:5432/wedding?sslmode=${mode}`,
+        });
+        expect(code).toBe(1);
+        expect(output).toContain(`must not use insecure TLS mode "${mode}"`);
+        expect(output).not.toContain('PRISMA_SHOULD_NOT_RUN');
+        expect(output).not.toContain('booted');
+        expect(output).not.toContain(secret);
+      }
+
+      const nonPoolingSecret = 'PROD_NON_POOLING_SECRET_552';
+      const nonPoolingResult = await runEntrypoint({
+        DATABASE_URL:
+          'postgresql://wedding:pooled_ok@db-pooler.example.com:6543/wedding?pgbouncer=true&sslmode=verify-full',
+        POSTGRES_URL_NON_POOLING: `postgresql://wedding:${nonPoolingSecret}@db-direct.example.com:5432/wedding?sslmode=disable`,
+      });
+      expect(nonPoolingResult.code).toBe(1);
+      expect(nonPoolingResult.output).toContain('POSTGRES_URL_NON_POOLING');
+      expect(nonPoolingResult.output).toContain('must not use insecure TLS mode "disable"');
+      expect(nonPoolingResult.output).not.toContain('PRISMA_SHOULD_NOT_RUN');
+      expect(nonPoolingResult.output).not.toContain('booted');
+      expect(nonPoolingResult.output).not.toContain(nonPoolingSecret);
+    } finally {
+      fs.rmSync(tempWorkDir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows internal @db?sslmode=disable, loopback hosts, and Unix sockets in NODE_ENV=production', async () => {
+    const tempWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), 'entrypoint-prod-tls-allow-'));
+    const localBinDir = path.join(tempWorkDir, 'node_modules', '.bin');
+    fs.mkdirSync(localBinDir, { recursive: true });
+    const stubPrismaPath = path.join(localBinDir, 'prisma');
+    fs.writeFileSync(
+      stubPrismaPath,
+      '#!/bin/sh\necho "PRISMA_ALLOWED_INVOKED:$*"\nexit 0\n',
+      { mode: 0o755 },
+    );
+
+    const allowedUrls = [
+      'postgresql://wedding:secret@db:5432/wedding?sslmode=disable',
+      'postgresql://wedding:secret@localhost:5432/wedding',
+      'postgresql://wedding:secret@127.0.0.1:5432/wedding?sslmode=disable',
+      'postgresql://wedding:secret@/wedding?host=/cloudsql/my-proj:us-central1:wedding-db',
+    ];
+
+    try {
+      for (const allowedUrl of allowedUrls) {
+        const result = await new Promise<{ error: Error | null; output: string }>((resolve) => {
+          execFile(
+            ENTRYPOINT_PATH,
+            ['echo', 'booted'],
+            {
+              cwd: tempWorkDir,
+              env: {
+                ...process.env,
+                NODE_ENV: 'production',
+                RUN_MIGRATIONS: 'true',
+                DATABASE_URL: allowedUrl,
+              },
+            },
+            (error, stdout, stderr) => {
+              resolve({ error, output: stdout + stderr });
+            },
+          );
+        });
+        expect(result.error).toBeNull();
+        expect(result.output).toContain('PRISMA_ALLOWED_INVOKED:migrate deploy');
+        expect(result.output).toContain('booted');
+      }
+    } finally {
+      fs.rmSync(tempWorkDir, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed in NODE_ENV=production when postgres-url.js helper is missing without leaking credentials', (done) => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'entrypoint-missing-helper-'));
+    const copiedEntrypoint = path.join(tempDir, 'docker-entrypoint.sh');
+    fs.copyFileSync(ENTRYPOINT_PATH, copiedEntrypoint);
+    fs.chmodSync(copiedEntrypoint, 0o755);
+
+    const localBinDir = path.join(tempDir, 'node_modules', '.bin');
+    fs.mkdirSync(localBinDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(localBinDir, 'prisma'),
+      '#!/bin/sh\necho "PRISMA_SHOULD_NOT_RUN"\nexit 0\n',
+      { mode: 0o755 },
+    );
+
+    const secret = 'MISSING_HELPER_SECRET_773';
+    execFile(
+      copiedEntrypoint,
+      ['echo', 'booted'],
+      {
+        cwd: tempDir,
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          RUN_MIGRATIONS: 'true',
+          DATABASE_URL: `postgresql://wedding:${secret}@db.example.com:5432/wedding?sslmode=require`,
+        },
+      },
+      (error, stdout, stderr) => {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+        expect(error).not.toBeNull();
+        expect(error?.code).toBe(1);
+        const output = stdout + stderr;
+        expect(output).toContain('Missing PostgreSQL URL helper');
+        expect(output).not.toContain('PRISMA_SHOULD_NOT_RUN');
+        expect(output).not.toContain('booted');
+        expect(output).not.toContain(secret);
+        done();
+      },
+    );
+  });
 });

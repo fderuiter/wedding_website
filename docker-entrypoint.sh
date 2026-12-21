@@ -121,8 +121,52 @@ if [ -n "${POSTGRES_URL_NON_POOLING:-}" ]; then
   export POSTGRES_URL_NON_POOLING="$NORMALIZED_NON_POOLING_URL"
 fi
 
+enforce_production_postgres_tls() {
+  if [ "${NODE_ENV:-}" != "production" ]; then
+    return 0
+  fi
+  if [ -z "$POSTGRES_URL_HELPER" ]; then
+    echo "ERROR: Missing PostgreSQL URL helper; refusing to start in production without TLS policy validation." >&2
+    exit 1
+  fi
+  local tls_policy_err
+  if ! tls_policy_err="$(
+    node --input-type=module -e '
+      import { pathToFileURL } from "node:url";
+      const helperPath = process.argv[1];
+      const { getProductionPostgresTlsError } = await import(
+        pathToFileURL(helperPath).href
+      );
+      const dbErr = getProductionPostgresTlsError(process.env.DATABASE_URL, "DATABASE_URL");
+      if (dbErr) {
+        console.error(dbErr);
+        process.exit(1);
+      }
+      if (process.env.POSTGRES_URL_NON_POOLING) {
+        const nonPoolingErr = getProductionPostgresTlsError(
+          process.env.POSTGRES_URL_NON_POOLING,
+          "POSTGRES_URL_NON_POOLING"
+        );
+        if (nonPoolingErr) {
+          console.error(nonPoolingErr);
+          process.exit(1);
+        }
+      }
+    ' "$POSTGRES_URL_HELPER" 2>&1 >/dev/null
+  )"; then
+    echo "ERROR: ${tls_policy_err:-Production PostgreSQL TLS policy validation failed.}" >&2
+    exit 1
+  fi
+}
+
+enforce_production_postgres_tls
+
 verify_postgres_tls_handshake() {
   if [ -z "$POSTGRES_URL_HELPER" ]; then
+    if [ "${NODE_ENV:-}" = "production" ]; then
+      echo "ERROR: Missing PostgreSQL URL helper; refusing to run migrations in production without TLS validation." >&2
+      exit 1
+    fi
     return 0
   fi
   local migrate_subcommand="${1:-deploy}"
@@ -132,9 +176,11 @@ verify_postgres_tls_handshake() {
       import { pathToFileURL } from "node:url";
       const helperPath = process.argv[1];
       const subcommand = process.argv[2] || "deploy";
-      const { resolveDirectMigrationPostgresUrl, verifyPostgresTlsHandshake } = await import(
-        pathToFileURL(helperPath).href
-      );
+      const {
+        getProductionPostgresTlsError,
+        resolveDirectMigrationPostgresUrl,
+        verifyPostgresTlsHandshake,
+      } = await import(pathToFileURL(helperPath).href);
       const isDirectMigrate =
         subcommand === "deploy" || subcommand === "status" || subcommand === "resolve";
       const targetUrl = isDirectMigrate
@@ -143,6 +189,19 @@ verify_postgres_tls_handshake() {
             process.env.POSTGRES_URL_NON_POOLING
           )
         : (process.env.DATABASE_URL ?? "");
+      if (process.env.NODE_ENV === "production") {
+        const varName =
+          isDirectMigrate &&
+          process.env.POSTGRES_URL_NON_POOLING &&
+          targetUrl !== (process.env.DATABASE_URL ?? "")
+            ? "POSTGRES_URL_NON_POOLING"
+            : "DATABASE_URL";
+        const policyErr = getProductionPostgresTlsError(targetUrl, varName);
+        if (policyErr) {
+          console.error(policyErr);
+          process.exit(1);
+        }
+      }
       try {
         await verifyPostgresTlsHandshake(targetUrl);
       } catch (err) {
