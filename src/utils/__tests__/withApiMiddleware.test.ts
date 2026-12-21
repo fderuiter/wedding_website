@@ -1392,4 +1392,139 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
       expect(rateLimited.headers.get('vary')).toBe('Cookie');
     });
   });
+
+  describe('HEAD Null-Body Preservation, defaultHeaders, and /api/uploads/ Carve-out', () => {
+    const prismaWithInvite = prisma as unknown as {
+      invitationCode?: {
+        findUnique?: jest.Mock;
+      };
+    };
+    let originalInvitationCode: typeof prismaWithInvite.invitationCode;
+    let mockFindUnique: jest.Mock;
+
+    beforeEach(() => {
+      resetRateLimitsForTesting();
+      originalInvitationCode = prismaWithInvite.invitationCode;
+      mockFindUnique = jest.fn();
+      prismaWithInvite.invitationCode = {
+        findUnique: mockFindUnique,
+      };
+    });
+
+    afterEach(() => {
+      prismaWithInvite.invitationCode = originalInvitationCode;
+    });
+
+    test('preserves a null body on HEAD responses across 200, 304, 400, 401, 404, and 429 statuses while applying defaultHeaders and Cache-Control: private, no-store on 429', async () => {
+      const securityHeaders = {
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Cross-Origin-Resource-Policy': 'same-origin',
+        'X-Content-Type-Options': 'nosniff',
+        Vary: 'Cookie',
+      };
+
+      const statuses = [200, 304, 400, 401, 404];
+      for (const status of statuses) {
+        const handler = jest.fn().mockResolvedValue(
+          new NextResponse(null, {
+            status,
+            headers: status === 200 || status === 304
+              ? { ...securityHeaders, 'Cache-Control': 'private, no-cache' }
+              : securityHeaders,
+          })
+        );
+        const middleware = withApiMiddleware(handler, {
+          preserveResponseBody: true,
+          defaultHeaders: securityHeaders,
+        });
+
+        const res = await middleware(
+          new NextRequest(`http://localhost/api/uploads/test-${status}.png`, {
+            method: 'HEAD',
+            headers: createVerifiedSocketIpHeaders(`203.0.113.${status % 250}`),
+          }),
+          {}
+        );
+
+        expect(res.status).toBe(status);
+        expect(res.body ?? null).toBeNull();
+        expect((await res.arrayBuffer()).byteLength).toBe(0);
+        expect(res.headers.get('X-Content-Type-Options')).toBe('nosniff');
+        expect(res.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+        expect(res.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+      }
+
+      // HEAD 429 rate-limit response must also have null body, defaultHeaders, and Cache-Control: private, no-store
+      const handler = jest.fn().mockResolvedValue(
+        new NextResponse(null, { status: 200, headers: securityHeaders })
+      );
+      const limitedMiddleware = withApiMiddleware(handler, {
+        limit: 1,
+        windowMs: 60_000,
+        keyPrefix: 'head-429-test',
+        preserveResponseBody: true,
+        defaultHeaders: securityHeaders,
+      });
+      const clientHeaders = createVerifiedSocketIpHeaders('203.0.113.251');
+
+      const first = await limitedMiddleware(
+        new NextRequest('http://localhost/api/uploads/photo.jpg', {
+          method: 'HEAD',
+          headers: clientHeaders,
+        }),
+        {}
+      );
+      expect(first.status).toBe(200);
+      expect(handler).toHaveBeenCalledTimes(1);
+
+      const throttled = await limitedMiddleware(
+        new NextRequest('http://localhost/api/uploads/photo.jpg', {
+          method: 'HEAD',
+          headers: clientHeaders,
+        }),
+        {}
+      );
+      expect(throttled.status).toBe(429);
+      expect(throttled.body ?? null).toBeNull();
+      expect((await throttled.arrayBuffer()).byteLength).toBe(0);
+      expect(throttled.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(throttled.headers.get('Vary')).toBe('Cookie');
+      expect(throttled.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(throttled.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+      expect(throttled.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    test('excludes /api/uploads/* and /uploads/* from generic invite-revocation pre-check so uploads route keeps granular public branding rules', async () => {
+      mockFindUnique.mockResolvedValue(null);
+      const handler = jest.fn().mockResolvedValue(
+        new NextResponse(Buffer.from([1, 2, 3]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-cache' },
+        })
+      );
+      const middleware = withApiMiddleware(handler, { preserveResponseBody: true });
+
+      const revokedToken = await signGuestInviteSessionToken({
+        code: 'REVOKED_UPLOAD',
+        guestName: 'Former Guest',
+      });
+
+      for (const url of [
+        'http://localhost/api/uploads/branding/og.png',
+        'http://localhost/uploads/branding/og.png',
+      ]) {
+        const res = await middleware(
+          new NextRequest(url, {
+            headers: { cookie: `${GUEST_INVITE_COOKIE}=${revokedToken}` },
+          }),
+          {}
+        );
+        expect(res.status).toBe(200);
+      }
+
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect(mockFindUnique).not.toHaveBeenCalled();
+    });
+  });
 });

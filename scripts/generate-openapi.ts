@@ -655,7 +655,7 @@ function detectBodyCapabilities(allNodes: Node[]): {
     ) {
       acceptsBody = true;
       jsonCalls.push(n);
-    } else if (/^(?:request|req)\.text$/.test(exprText)) {
+    } else if (/^(?:request|req)\.text$/.test(exprText) || exprText === 'readBoundedRequestText') {
       acceptsBody = true;
       usesRawTextBody = true;
     } else if (/^(?:request|req)\.formData$/.test(exprText)) {
@@ -1589,6 +1589,19 @@ function detectMiddlewareWrapped(directNodes: Node[], allNodes: Node[]): boolean
   return false;
 }
 
+function detectPreserveResponseBody(directNodes: Node[], allNodes: Node[]): boolean {
+  for (const n of [...directNodes, ...allNodes]) {
+    if (!Node.isCallExpression(n)) continue;
+    const exprText = n.getExpression().getText();
+    if (exprText !== 'withApiMiddleware' && exprText !== 'createValidatedRoute') continue;
+    const optionsArg = n.getArguments()[1];
+    if (optionsArg && /\bpreserveResponseBody\s*:\s*true\b/.test(optionsArg.getText())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function detectHealthProbeWrapped(
   directNodes: Node[],
   allNodes: Node[],
@@ -1742,6 +1755,9 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
   } = opts;
 
   const usesMiddleware = detectMiddlewareWrapped(directNodes, allNodes);
+  const preservesResponseBody =
+    usesMiddleware && detectPreserveResponseBody(directNodes, allNodes);
+  const wrapsEnvelope = usesMiddleware && !preservesResponseBody;
   const documentedHeaders = extractResponseHeadersFromNodes(allNodes);
   const isHealthProbe =
     usesMiddleware && detectHealthProbeWrapped(directNodes, allNodes, routePath);
@@ -1798,7 +1814,7 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
                 ),
               }
               : inferSchemaFromExpression(payloadArg);
-            if (usesMiddleware && !hasTopLevelSuccess) {
+            if (wrapsEnvelope && !hasTopLevelSuccess) {
               recordJsonSchema(status, {
                 type: 'object',
                 required: ['success', 'data'],
@@ -1812,7 +1828,7 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
             }
           } else if (status >= 400) {
             explicitErrorStatuses.add(status);
-            if (!usesMiddleware) {
+            if (!wrapsEnvelope) {
               const schema = rawProbeSchema ?? inferSchemaFromExpression(payloadArg).schema;
               recordJsonSchema(status, schema);
             } else if (isHealthProbe) {
@@ -1874,7 +1890,7 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
             }
           } else if (status >= 400) {
             explicitErrorStatuses.add(status);
-            if (!usesMiddleware && bodyArg && !Node.isNullLiteral(bodyArg)) {
+            if (!wrapsEnvelope && bodyArg && !Node.isNullLiteral(bodyArg)) {
               textErrorStatuses.add(status);
             }
           }
@@ -1891,7 +1907,7 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
 
   if (successStatuses.size === 0) {
     successStatuses.add(200);
-    if (usesMiddleware) {
+    if (wrapsEnvelope) {
       recordJsonSchema(200, {
         type: 'object',
         required: ['success', 'data'],
@@ -1982,7 +1998,7 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
   const sortedErrorStatuses = Array.from(explicitErrorStatuses).sort((a, b) => a - b);
   for (const errStatus of sortedErrorStatuses) {
     const description = ERROR_STATUS_DESCRIPTIONS[errStatus] || 'Error response';
-    if (usesMiddleware) {
+    if (wrapsEnvelope || (preservesResponseBody && errStatus === 429)) {
       const healthErrSchemas = isHealthProbe ? (jsonSchemasByStatus.get(errStatus) ?? []) : [];
       responses[String(errStatus)] = {
         description,

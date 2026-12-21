@@ -43,6 +43,8 @@ export interface ApiMiddlewareOptions {
   ipLimit?: number;
   isHealthProbe?: boolean;
   authInstance?: AuthLockoutInstance;
+  preserveResponseBody?: boolean;
+  defaultHeaders?: Record<string, string>;
 }
 
 const DEFAULT_MAX_AUTH_QUEUE_PER_IP = 10;
@@ -90,7 +92,8 @@ function mergeVaryHeader(existingVary: string | null, token: string): string {
 
 function applyDefaultCacheHeaders(
   res: NextResponse | Response,
-  req?: NextRequest
+  req?: NextRequest,
+  defaultHeaders?: Record<string, string>
 ): NextResponse {
   if (
     !res?.headers ||
@@ -98,6 +101,16 @@ function applyDefaultCacheHeaders(
     typeof res.headers.set !== 'function'
   ) {
     return res as NextResponse;
+  }
+
+  const isHeadRequest = (req?.method || 'GET').toUpperCase() === 'HEAD';
+  const missingDefaultHeaders: Array<[string, string]> = [];
+  if (defaultHeaders) {
+    for (const [headerName, headerValue] of Object.entries(defaultHeaders)) {
+      if (!res.headers.get(headerName)) {
+        missingDefaultHeaders.push([headerName, headerValue]);
+      }
+    }
   }
 
   const emitsSetCookie = hasResponseSetCookie(res);
@@ -117,18 +130,53 @@ function applyDefaultCacheHeaders(
         .includes('no-store')
   );
 
-  const existingVary = res.headers.get('vary');
+  const existingVary =
+    res.headers.get('vary') ||
+    missingDefaultHeaders.find(([key]) => key.toLowerCase() === 'vary')?.[1] ||
+    null;
   const shouldMergeVaryCookie = hasNoStore || requestHasCookie(req) || emitsSetCookie;
   const mergedVary = shouldMergeVaryCookie
     ? mergeVaryHeader(existingVary, 'Cookie')
     : existingVary;
-  const shouldUpdateVary = Boolean(shouldMergeVaryCookie && mergedVary && mergedVary !== existingVary);
+  const shouldUpdateVary = Boolean(
+    shouldMergeVaryCookie && mergedVary && mergedVary !== res.headers.get('vary')
+  );
+  const shouldStripHeadBody = isHeadRequest && res.body !== null && res.body !== undefined;
 
-  if (!shouldSetDefaultCacheControl && !shouldUpdateVary) {
+  if (
+    missingDefaultHeaders.length === 0 &&
+    !shouldSetDefaultCacheControl &&
+    !shouldUpdateVary &&
+    !shouldStripHeadBody
+  ) {
     return res as NextResponse;
   }
 
+  if (shouldStripHeadBody) {
+    const clonedHeaders = new Headers(res.headers);
+    for (const [headerName, headerValue] of missingDefaultHeaders) {
+      if (!clonedHeaders.get(headerName)) {
+        clonedHeaders.set(headerName, headerValue);
+      }
+    }
+    if (shouldSetDefaultCacheControl) {
+      clonedHeaders.set('Cache-Control', DEFAULT_PRIVATE_NO_STORE);
+    }
+    if (shouldUpdateVary && mergedVary) {
+      clonedHeaders.set('Vary', mergedVary);
+    }
+    void res.body?.cancel?.().catch(() => undefined);
+    return new NextResponse(null, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: clonedHeaders,
+    });
+  }
+
   try {
+    for (const [headerName, headerValue] of missingDefaultHeaders) {
+      res.headers.set(headerName, headerValue);
+    }
     if (shouldSetDefaultCacheControl) {
       res.headers.set('Cache-Control', DEFAULT_PRIVATE_NO_STORE);
     }
@@ -139,13 +187,18 @@ function applyDefaultCacheHeaders(
   } catch {
     // Handle responses with immutable Headers (e.g. Response.redirect)
     const clonedHeaders = new Headers(res.headers);
+    for (const [headerName, headerValue] of missingDefaultHeaders) {
+      if (!clonedHeaders.get(headerName)) {
+        clonedHeaders.set(headerName, headerValue);
+      }
+    }
     if (shouldSetDefaultCacheControl) {
       clonedHeaders.set('Cache-Control', DEFAULT_PRIVATE_NO_STORE);
     }
     if (shouldUpdateVary && mergedVary) {
       clonedHeaders.set('Vary', mergedVary);
     }
-    return new NextResponse(res.body, {
+    return new NextResponse(isHeadRequest ? null : res.body, {
       status: res.status,
       statusText: res.statusText,
       headers: clonedHeaders,
@@ -259,7 +312,11 @@ function isInviteRevocationExcludedApiPath(normalizedPathname: string): boolean 
     normalizedPathname === '/api/health' ||
     normalizedPathname === '/api/live' ||
     normalizedPathname === '/api/og' ||
-    normalizedPathname === '/api/ready'
+    normalizedPathname === '/api/ready' ||
+    normalizedPathname === '/api/uploads' ||
+    normalizedPathname.startsWith('/api/uploads/') ||
+    normalizedPathname === '/uploads' ||
+    normalizedPathname.startsWith('/uploads/')
   );
 }
 
@@ -289,6 +346,9 @@ export function withApiMiddleware(
       clearGuestInviteSessionCookie(res, req);
     };
 
+    const finalizeResponse = (res: NextResponse | Response): NextResponse =>
+      applyDefaultCacheHeaders(res, req, options?.defaultHeaders);
+
     let releaseAuthIpLock: (() => void) | null = null;
 
     try {
@@ -305,6 +365,7 @@ export function withApiMiddleware(
         method = req.method || 'GET';
       }
       const normalizedPathname = pathname.length > 1 ? pathname.replace(/\/+$/, '') || '/' : pathname;
+      const isHeadRequest = method.toUpperCase() === 'HEAD';
       isHealthPath =
         Boolean(options?.isHealthProbe) ||
         normalizedPathname === '/api/health' ||
@@ -320,12 +381,11 @@ export function withApiMiddleware(
       if (req) {
         const originViolation = validateMutatingRequestOrigin(req);
         if (originViolation) {
-          return applyDefaultCacheHeaders(
+          return finalizeResponse(
             NextResponse.json(
               { success: false, error: originViolation },
               { status: 403 }
-            ),
-            req
+            )
           );
         }
       }
@@ -349,12 +409,13 @@ export function withApiMiddleware(
                   : options?.keyPrefix;
               releaseAuthIpLock = await acquireAuthIpLock(req, maxQueued, lockScope);
               if (!releaseAuthIpLock) {
-                return applyDefaultCacheHeaders(
-                  NextResponse.json(
-                    { success: false, error: 'Too many requests, please try again later.' },
-                    { status: 429 }
-                  ),
-                  req
+                return finalizeResponse(
+                  isHeadRequest
+                    ? new NextResponse(null, { status: 429 })
+                    : NextResponse.json(
+                      { success: false, error: 'Too many requests, please try again later.' },
+                      { status: 429 }
+                    )
                 );
               }
             }
@@ -394,13 +455,15 @@ export function withApiMiddleware(
         
         if (rateLimitResponse) {
           // If rate limit exceeded, standardise its error response
+          if (isHeadRequest) {
+            return finalizeResponse(new NextResponse(null, { status: 429 }));
+          }
           const data = await rateLimitResponse.json().catch(() => ({}));
-          return applyDefaultCacheHeaders(
+          return finalizeResponse(
             NextResponse.json(
               { success: false, error: data.error || 'Rate limit exceeded' },
               { status: 429 }
-            ),
-            req
+            )
           );
         }
       }
@@ -435,16 +498,18 @@ export function withApiMiddleware(
                 ? await getActivePhotoUploadSession(req)
                 : null;
             if (!activePhoto) {
-              const unauthorizedResponse = NextResponse.json(
-                { success: false, error: 'Unauthorized' },
-                { status: 401 }
-              );
+              const unauthorizedResponse = isHeadRequest
+                ? new NextResponse(null, { status: 401 })
+                : NextResponse.json(
+                  { success: false, error: 'Unauthorized' },
+                  { status: 401 }
+                );
               unauthorizedResponse.headers.set('x-api-version', 'v2');
               expireRevokedInviteCookie(unauthorizedResponse);
               if (signedPhoto && photoRouteAllowed) {
                 clearSessionCookie(unauthorizedResponse, GUEST_PHOTO_COOKIE, req);
               }
-              return applyDefaultCacheHeaders(unauthorizedResponse, req);
+              return finalizeResponse(unauthorizedResponse);
             }
           }
         }
@@ -475,8 +540,8 @@ export function withApiMiddleware(
         }
       };
 
-      // Pass-through null-body 204/304 responses without JSON parsing or envelope wrapping
-      if (response.status === 204 || response.status === 304) {
+      // Pass-through HEAD, null-body 204/304, or explicitly preserved raw responses without JSON parsing or envelope wrapping
+      if (isHeadRequest || options?.preserveResponseBody || response.status === 204 || response.status === 304) {
         await recordLockoutIfNeeded();
         if (typeof response.headers?.set === 'function') {
           response.headers.set('x-api-version', 'v2');
@@ -505,7 +570,7 @@ export function withApiMiddleware(
             }
           }
         }
-        return applyDefaultCacheHeaders(response, req);
+        return finalizeResponse(response);
       }
 
       // Pass-through attachments (e.g. backup files) and HTTP redirects
@@ -543,7 +608,7 @@ export function withApiMiddleware(
             }
           }
         }
-        return applyDefaultCacheHeaders(response, req);
+        return finalizeResponse(response);
       }
 
       const apiResponseMeta = getApiResponseMeta(response);
@@ -551,7 +616,7 @@ export function withApiMiddleware(
         await recordLockoutIfNeeded(undefined, apiResponseMeta.skipAuthLockout);
         response.headers.set('x-api-version', 'v2');
         expireRevokedInviteCookie(response as NextResponse);
-        return applyDefaultCacheHeaders(response, req);
+        return finalizeResponse(response);
       }
 
       const data = await response.json().catch(() => ({}));
@@ -675,7 +740,7 @@ export function withApiMiddleware(
 
       expireRevokedInviteCookie(finalResponse);
 
-      return applyDefaultCacheHeaders(finalResponse, req);
+      return finalizeResponse(finalResponse);
       
     } catch (error: any) {
       const errorStatus = error instanceof ApiError ? error.statusCode : 500;
@@ -710,7 +775,7 @@ export function withApiMiddleware(
           { status: error.statusCode }
         );
         expireRevokedInviteCookie(operationalErrorResponse);
-        return applyDefaultCacheHeaders(operationalErrorResponse, req);
+        return finalizeResponse(operationalErrorResponse);
       }
 
       const apiVersion = 'v2';
@@ -741,7 +806,7 @@ export function withApiMiddleware(
         const referenceId = generateSecureUUID();
         logger.error('Unhandled API Error:', error, { apiVersion, route, referenceId });
 
-        return applyDefaultCacheHeaders(
+        return finalizeResponse(
           NextResponse.json(
             { 
               success: false, 
@@ -749,8 +814,7 @@ export function withApiMiddleware(
               referenceId 
             },
             { status: 500 }
-          ),
-          req
+          )
         );
       }
 
@@ -758,12 +822,11 @@ export function withApiMiddleware(
       
       const errorMessage = error instanceof Error ? error.message : 'Internal Server Error';
       
-      return applyDefaultCacheHeaders(
+      return finalizeResponse(
         NextResponse.json(
           { success: false, error: errorMessage },
           { status: 500 }
-        ),
-        req
+        )
       );
     } finally {
       if (releaseAuthIpLock) {

@@ -7,6 +7,8 @@ import { getAppConfig } from '@/lib/config';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
+import { resetRateLimitsForTesting } from '@/utils/rateLimit';
+import { createVerifiedSocketIpHeaders } from '@/lib/socket-ip-boundary.js';
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn().mockResolvedValue({
@@ -43,6 +45,7 @@ describe('POST /api/registry/webhook/stripe', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetRateLimitsForTesting();
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_secret_123';
   });
 
@@ -1074,5 +1077,147 @@ describe('POST /api/registry/webhook/stripe', () => {
         stripePaymentIntentId: 'pi_webhook_units_2',
       })
     );
+  });
+
+  it('enforces IP-scoped rate limiting with HTTP 429 and sets Cache-Control: private, no-store on success and error responses', async () => {
+    const clientHeaders = createVerifiedSocketIpHeaders('203.0.113.140');
+    mockConstructEvent.mockReturnValue({
+      id: 'evt_rate_limit_check',
+      type: 'payment_intent.created',
+      data: { object: {} },
+    });
+
+    // 120 valid requests from one IP succeed with Cache-Control: private, no-store
+    for (let i = 0; i < 120; i += 1) {
+      const res = await POST(
+        new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+          method: 'POST',
+          headers: {
+            ...clientHeaders,
+            'stripe-signature': 't=12345,v1=validsig',
+          },
+          body: JSON.stringify({ type: 'payment_intent.created' }),
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+    }
+
+    mockConstructEvent.mockClear();
+
+    // 121st request is throttled with HTTP 429 before constructEvent runs
+    const throttledRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+        method: 'POST',
+        headers: {
+          ...clientHeaders,
+          'stripe-signature': 't=12345,v1=validsig',
+        },
+        body: JSON.stringify({ type: 'payment_intent.created' }),
+      })
+    );
+    expect(throttledRes.status).toBe(429);
+    expect(throttledRes.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(mockConstructEvent).not.toHaveBeenCalled();
+
+    // A distinct client IP is unaffected
+    const otherIpRes = await POST(
+      new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+        method: 'POST',
+        headers: {
+          ...createVerifiedSocketIpHeaders('203.0.113.141'),
+          'stripe-signature': 't=12345,v1=validsig',
+        },
+        body: JSON.stringify({ type: 'payment_intent.created' }),
+      })
+    );
+    expect(otherIpRes.status).toBe(200);
+    expect(otherIpRes.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
+  it('rejects oversized webhook payloads with HTTP 413 via both Content-Length pre-check and chunked stream enforcement', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    try {
+      // 1. Oversized Content-Length header fails fast with 413 without invoking constructEvent
+      const declaredOversizedReq = new NextRequest(
+        'http://localhost:3000/api/registry/webhook/stripe',
+        {
+          method: 'POST',
+          headers: {
+            'stripe-signature': 't=12345,v1=validsig',
+            'content-length': String(300 * 1024),
+          },
+          body: '{"type":"payment_intent.succeeded"}',
+        }
+      );
+      const declaredRes = await POST(declaredOversizedReq);
+      expect(declaredRes.status).toBe(413);
+      expect(declaredRes.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(mockConstructEvent).not.toHaveBeenCalled();
+
+      // 2. Oversized chunked stream without Content-Length aborts streaming with 413
+      let chunksEmitted = 0;
+      const oversizedStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunksEmitted += 1;
+          if (chunksEmitted <= 20) {
+            controller.enqueue(new Uint8Array(64 * 1024).fill(97)); // 64 KiB per chunk -> >256 KiB at chunk 5
+          } else {
+            controller.close();
+          }
+        },
+      });
+      const streamReq = new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+        method: 'POST',
+        headers: {
+          'stripe-signature': 't=12345,v1=validsig',
+        },
+        body: oversizedStream,
+        duplex: 'half',
+      } as ConstructorParameters<typeof NextRequest>[1]);
+
+      const streamRes = await POST(streamReq);
+      expect(streamRes.status).toBe(413);
+      expect(streamRes.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(mockConstructEvent).not.toHaveBeenCalled();
+      expect(chunksEmitted).toBeLessThan(10);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('returns fixed HTTP 400 message without leaking raw err.message on signature verification failures and logs reason server-side', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation(() => {});
+    mockConstructEvent.mockImplementationOnce(() => {
+      throw new Error('No signatures found matching the expected signature for payload whsec_internal');
+    });
+
+    try {
+      const response = await POST(
+        new NextRequest('http://localhost:3000/api/registry/webhook/stripe', {
+          method: 'POST',
+          headers: {
+            'stripe-signature': 't=12345,v1=bad',
+          },
+          body: JSON.stringify({ type: 'payment_intent.succeeded' }),
+        })
+      );
+
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      const text = await response.text();
+      expect(text).toBe('Webhook signature verification failed');
+      expect(text).not.toContain('No signatures found');
+      expect(text).not.toContain('whsec_internal');
+      expect(warnSpy).toHaveBeenCalledWith(
+        'Stripe webhook signature verification failed',
+        expect.objectContaining({
+          reason: 'No signatures found matching the expected signature for payload whsec_internal',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

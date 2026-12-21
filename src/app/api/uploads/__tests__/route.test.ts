@@ -39,6 +39,8 @@ import { GET, HEAD } from '../[...path]/route';
 import { proxy } from '@/proxy';
 import { CSP_NONCE_HEADER } from '@/lib/csp';
 import { LocalStorageProvider, resetStorageProvider } from '@/utils/storage';
+import { resetRateLimitsForTesting } from '@/utils/rateLimit';
+import { createVerifiedSocketIpHeaders } from '@/lib/socket-ip-boundary.js';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 // eslint-disable-next-line no-restricted-imports
 import { ContentRepository } from '@/features/content/repository';
@@ -62,6 +64,7 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    resetRateLimitsForTesting();
     resetStorageProvider();
     clearUploadAccessCache();
     process.env = {
@@ -1101,5 +1104,138 @@ describe('Uploads Serving Route (/api/uploads/[...path]) — Auth, Moderation, C
       },
       select: { id: true, url: true },
     });
+  });
+
+  it('throttles unauthenticated GET and HEAD bursts with HTTP 429 before calling getAppConfig, Prisma, or storage providers while preserving security headers and HEAD null body', async () => {
+    const clientHeaders = createVerifiedSocketIpHeaders('203.0.113.88');
+    const openReadStreamSpy = jest.spyOn(LocalStorageProvider.prototype, 'openReadStream');
+
+    // Exhaust the 100 req/min general limit using varying unauthenticated paths under /uploads/* and /api/uploads/*
+    for (let i = 0; i < 100; i += 1) {
+      const urlPath =
+        i % 2 === 0
+          ? `/uploads/${testSubdirName}/probe-${i}.png`
+          : `/api/uploads/${testSubdirName}/probe-${i}.png`;
+      const res = await GET(
+        new NextRequest(`http://localhost:3000${urlPath}`, {
+          headers: clientHeaders,
+        }),
+        { params: Promise.resolve({ path: [testSubdirName, `probe-${i}.png`] }) }
+      );
+      expect(res.status).toBe(401);
+    }
+
+    mockGetAppConfig.mockClear();
+    mockFindManyContentNode.mockClear();
+    mockFindManyMedia.mockClear();
+    openReadStreamSpy.mockClear();
+
+    // 101st GET request returns HTTP 429 with BASE_SECURITY_HEADERS and Cache-Control: private, no-store
+    const throttledGetRes = await GET(
+      new NextRequest(`http://localhost:3000/uploads/${testSubdirName}/probe-101.png`, {
+        headers: clientHeaders,
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'probe-101.png'] }) }
+    );
+    expect(throttledGetRes.status).toBe(429);
+    expect(throttledGetRes.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(throttledGetRes.headers.get('Vary')).toBe('Cookie');
+    expect(throttledGetRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(throttledGetRes.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+    expect(throttledGetRes.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+
+    // 102nd HEAD request returns HTTP 429 with null body and BASE_SECURITY_HEADERS
+    const throttledHeadRes = await HEAD(
+      new NextRequest(`http://localhost:3000/api/uploads/${testSubdirName}/probe-102.png`, {
+        method: 'HEAD',
+        headers: clientHeaders,
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'probe-102.png'] }) }
+    );
+    expect(throttledHeadRes.status).toBe(429);
+    expect(throttledHeadRes.body ?? null).toBeNull();
+    expect((await throttledHeadRes.arrayBuffer()).byteLength).toBe(0);
+    expect(throttledHeadRes.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(throttledHeadRes.headers.get('Vary')).toBe('Cookie');
+    expect(throttledHeadRes.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(throttledHeadRes.headers.get('Content-Security-Policy')).toBe("default-src 'none'; sandbox");
+    expect(throttledHeadRes.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin');
+
+    // Zero downstream work executed on throttled requests
+    expect(mockGetAppConfig).not.toHaveBeenCalled();
+    expect(mockFindManyContentNode).not.toHaveBeenCalled();
+    expect(mockFindManyMedia).not.toHaveBeenCalled();
+    expect(openReadStreamSpy).not.toHaveBeenCalled();
+
+    openReadStreamSpy.mockRestore();
+  });
+
+  it('returns null body on HEAD requests across 200, 304, 400, 401, and 404 responses', async () => {
+    const payload = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const photoName = createTestPhotoFile('head-statuses.jpg', payload);
+    const photoUrl = `/uploads/photos/${photoName}`;
+
+    mockFindManyContentNode.mockResolvedValue([
+      { data: { url: photoUrl, status: 'APPROVED', isVisible: true } },
+    ]);
+
+    // 200 HEAD
+    const head200 = await HEAD(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        method: 'HEAD',
+        headers: { cookie: guestCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(head200.status).toBe(200);
+    expect(head200.body ?? null).toBeNull();
+    expect((await head200.arrayBuffer()).byteLength).toBe(0);
+    const etag = head200.headers.get('ETag')!;
+    expect(etag).toBeTruthy();
+
+    // 304 HEAD
+    const head304 = await HEAD(
+      new NextRequest(`http://localhost:3000${photoUrl}`, {
+        method: 'HEAD',
+        headers: { cookie: guestCookieHeader, 'if-none-match': etag },
+      }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(head304.status).toBe(304);
+    expect(head304.body ?? null).toBeNull();
+    expect((await head304.arrayBuffer()).byteLength).toBe(0);
+
+    // 400 HEAD (traversal)
+    const head400 = await HEAD(
+      new NextRequest('http://localhost:3000/uploads/..%2fpackage.json', {
+        method: 'HEAD',
+        headers: { cookie: adminCookieHeader },
+      }),
+      { params: Promise.resolve({ path: ['..', 'package.json'] }) }
+    );
+    expect(head400.status).toBe(400);
+    expect(head400.body ?? null).toBeNull();
+    expect((await head400.arrayBuffer()).byteLength).toBe(0);
+
+    // 401 HEAD (unauthenticated)
+    const head401 = await HEAD(
+      new NextRequest(`http://localhost:3000${photoUrl}`, { method: 'HEAD' }),
+      { params: Promise.resolve({ path: ['photos', photoName] }) }
+    );
+    expect(head401.status).toBe(401);
+    expect(head401.body ?? null).toBeNull();
+    expect((await head401.arrayBuffer()).byteLength).toBe(0);
+
+    // 404 HEAD (missing file)
+    const head404 = await HEAD(
+      new NextRequest(`http://localhost:3000/uploads/${testSubdirName}/missing.jpg`, {
+        method: 'HEAD',
+        headers: { cookie: adminCookieHeader },
+      }),
+      { params: Promise.resolve({ path: [testSubdirName, 'missing.jpg'] }) }
+    );
+    expect(head404.status).toBe(404);
+    expect(head404.body ?? null).toBeNull();
+    expect((await head404.arrayBuffer()).byteLength).toBe(0);
   });
 });

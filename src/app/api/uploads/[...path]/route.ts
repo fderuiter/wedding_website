@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { getStorageProvider, type LocalUploadStreamResult } from '@/utils/storage';
 import { PathContainmentError } from '@/utils/pathContainment';
+import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import {
@@ -522,22 +523,29 @@ async function handleUploadRequest(
   }
 }
 
+const UPLOAD_MIDDLEWARE_OPTIONS = {
+  preserveResponseBody: true,
+  defaultHeaders: BASE_SECURITY_HEADERS,
+};
+
 /**
  * Streams authorized local or S3-backed uploaded files dynamically at /uploads/*.
  */
-export async function GET(
-  request: NextRequest,
-  context: { params: Promise<{ path: string[] }> | { path: string[] } }
-): Promise<NextResponse> {
-  return handleUploadRequest(request, context, false);
-}
+export const GET = withApiMiddleware(
+  async (
+    request: NextRequest,
+    context: { params: Promise<{ path: string[] }> | { path: string[] } }
+  ): Promise<NextResponse> => handleUploadRequest(request, context, false),
+  UPLOAD_MIDDLEWARE_OPTIONS
+);
 
 /**
  * Returns upload metadata headers without body payload for authorized /uploads/* requests.
  */
-export async function HEAD(
-  request: NextRequest,
-  context: { params: Promise<{ path: string[] }> | { path: string[] } }
-): Promise<NextResponse> {
-  return handleUploadRequest(request, context, true);
-}
+export const HEAD = withApiMiddleware(
+  async (
+    request: NextRequest,
+    context: { params: Promise<{ path: string[] }> | { path: string[] } }
+  ): Promise<NextResponse> => handleUploadRequest(request, context, true),
+  UPLOAD_MIDDLEWARE_OPTIONS
+);
