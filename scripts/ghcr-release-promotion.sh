@@ -50,8 +50,8 @@ verify_subject_provenance() {
 
     [
       (if type == "array" then .[] else . end)
-      | (.verificationResult.signature.certificate.sourceRepositoryRef // "") as $cert_ref
-      | select(($cert_ref == "") or ($cert_ref | test($ref_re)))
+      | (.verificationResult?.signature?.certificate?.sourceRepositoryRef) as $cert_ref
+      | select(($cert_ref | type) == "string" and ($cert_ref | test($ref_re)))
       | (.verificationResult.statement // .statement // .) as $stmt
       | ($stmt.predicate // .predicate // {}) as $pred
       | (first_sha(
@@ -96,8 +96,8 @@ extract_subject_spdx_sbom() {
       --arg ref_re "$AUTHORIZED_REF_REGEX" '
       [
         (if type == "array" then .[] else . end)
-        | (.verificationResult.signature.certificate.sourceRepositoryRef // "") as $cert_ref
-        | select(($cert_ref == "") or ($cert_ref | test($ref_re)))
+        | (.verificationResult?.signature?.certificate?.sourceRepositoryRef) as $cert_ref
+        | select(($cert_ref | type) == "string" and ($cert_ref | test($ref_re)))
         | (.verificationResult.statement.predicate // .statement.predicate // .predicate // empty)
         | select(
             type == "object" and
