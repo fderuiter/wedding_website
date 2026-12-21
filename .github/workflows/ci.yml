@@ -1433,6 +1433,8 @@ jobs:
             docs-portal/.vitepress/dist/index.html \
             docs-portal/.vitepress/dist/sitemap.xml \
             docs-portal/.vitepress/dist/robots.txt \
+            docs-portal/.vitepress/dist/llms.txt \
+            docs-portal/.vitepress/dist/llms-full.txt \
             docs-portal/.vitepress/dist/demo/index.html \
             docs-portal/.vitepress/dist/storybook/index.html \
             docs-portal/.vitepress/dist/.nojekyll; do
@@ -1443,7 +1445,9 @@ jobs:
           done
           for non_empty_file in \
             docs-portal/.vitepress/dist/sitemap.xml \
-            docs-portal/.vitepress/dist/robots.txt; do
+            docs-portal/.vitepress/dist/robots.txt \
+            docs-portal/.vitepress/dist/llms.txt \
+            docs-portal/.vitepress/dist/llms-full.txt; do
             if [ ! -s "$non_empty_file" ]; then
               echo "Error: Required Pages metadata file is empty: $non_empty_file" >&2
               exit 1
@@ -1614,7 +1618,7 @@ jobs:
   attest-bundles:
     name: Attest Static Showcase Bundle Provenance
     needs: [ci-complete, storybook-build, pages-verify]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci-complete.result == 'success' && needs.storybook-build.result == 'success' && needs.pages-verify.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1667,7 +1671,7 @@ jobs:
 
   prepare-docs:
     needs: [changes, ci-complete, static-export-build, storybook-build, pages-verify]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.changes.result == 'success' && needs.ci-complete.result == 'success' && needs.static-export-build.result == 'success' && needs.storybook-build.result == 'success' && needs.pages-verify.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -1886,6 +1890,8 @@ jobs:
             docs-portal/.vitepress/dist/index.html \
             docs-portal/.vitepress/dist/sitemap.xml \
             docs-portal/.vitepress/dist/robots.txt \
+            docs-portal/.vitepress/dist/llms.txt \
+            docs-portal/.vitepress/dist/llms-full.txt \
             docs-portal/.vitepress/dist/demo/index.html \
             docs-portal/.vitepress/dist/storybook/index.html \
             docs-portal/.vitepress/dist/.nojekyll; do
@@ -1896,7 +1902,9 @@ jobs:
           done
           for non_empty_file in \
             docs-portal/.vitepress/dist/sitemap.xml \
-            docs-portal/.vitepress/dist/robots.txt; do
+            docs-portal/.vitepress/dist/robots.txt \
+            docs-portal/.vitepress/dist/llms.txt \
+            docs-portal/.vitepress/dist/llms-full.txt; do
             if [ ! -s "$non_empty_file" ]; then
               echo "Error: Required Pages metadata file is empty: $non_empty_file" >&2
               exit 1
@@ -1920,7 +1928,7 @@ jobs:
 
   deploy-docs:
     needs: [ci-complete, prepare-docs]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.prepare-docs.outputs.is_latest == 'true'
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci-complete.result == 'success' && needs.prepare-docs.result == 'success' && needs.prepare-docs.outputs.is_latest == 'true'
     runs-on: ubuntu-latest
     concurrency:
       group: github-pages
