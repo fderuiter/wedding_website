@@ -414,7 +414,7 @@ if grep -q ':latest' "$RELEASE_OVERLAY_PATH"; then
   exit 1
 fi
 
-if grep -Fq '${' "$RELEASE_OVERLAY_PATH"; then
+if grep -Fq "\${" "$RELEASE_OVERLAY_PATH"; then
   echo "Error: Release asset docker-compose.ghcr.yml for '${EXPECTED_TAG}' contains unexpanded '\${' template expression." >&2
   exit 1
 fi
