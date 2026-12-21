@@ -548,6 +548,8 @@ for (const file of process.argv.slice(2)) {
           'npm run check:prose',
         '{*.sh,**/*.sh,*.py,**/*.py}': 'node scripts/check-scripts.mjs',
         '{.nvmrc,.node-version,.npmrc}': 'npm run check:setup-guides',
+        '{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}':
+          'npm run check:runtime-eol',
         'next.config.ts': 'npm run check:runbooks',
       });
 
@@ -574,6 +576,7 @@ for (const file of process.argv.slice(2)) {
           'check:links': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-doc-links.ts')}`,
           'check:prose': 'python3 scripts/check-doc-prose.py',
           'check:setup-guides': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-setup-guides.ts')}`,
+          'check:runtime-eol': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-runtime-eol.ts')}`,
           'check:runbooks': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-deployment-runbooks.ts')}`,
         },
         'lint-staged': pkg['lint-staged'],
@@ -713,6 +716,20 @@ for (const file of process.argv.slice(2)) {
           '    stop_grace_period: 15s',
           '    build:',
           '      context: .',
+          '',
+        ].join('\n')
+      );
+      fs.mkdirSync(path.join(tempDir, '.devcontainer'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tempDir, '.devcontainer', 'Dockerfile'),
+        `FROM node:22-bookworm-slim@${nodeDigest}\n`
+      );
+      fs.writeFileSync(
+        path.join(tempDir, '.devcontainer', 'docker-compose.yml'),
+        [
+          'services:',
+          '  db:',
+          `    image: postgres:15-alpine@${postgresDigest}`,
           '',
         ].join('\n')
       );
@@ -1208,6 +1225,7 @@ for (const file of process.argv.slice(2)) {
           'check:prisma': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-prisma-schema.ts')}`,
           'check:links': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-doc-links.ts')}`,
           'check:setup-guides': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-setup-guides.ts')}`,
+          'check:runtime-eol': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-runtime-eol.ts')}`,
           'check:runbooks': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-deployment-runbooks.ts')}`,
         },
         'lint-staged': pkg['lint-staged'],
