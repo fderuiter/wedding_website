@@ -193,6 +193,85 @@ export async function readBoundedResponseText(
 }
 
 /**
+ * Reads an incoming HTTP Request body as UTF-8 text while enforcing a strict byte ceiling.
+ * Rejects early on oversized Content-Length headers and aborts streaming immediately if
+ * received chunks exceed maxBytes, preserving exact raw UTF-8 bytes for HMAC verification.
+ */
+export async function readBoundedRequestText(
+  request: Request,
+  options: {
+    maxBytes: number;
+    signal?: AbortSignal;
+    onOverflow?: () => void;
+  }
+): Promise<string> {
+  const { maxBytes, signal, onOverflow } = options;
+
+  if (signal?.aborted) {
+    if (typeof request.body?.cancel === 'function') {
+      await request.body.cancel().catch(() => undefined);
+    }
+    throw createAbortError();
+  }
+
+  if (parseExceededContentLength(request.headers, maxBytes) !== null) {
+    onOverflow?.();
+    if (typeof request.body?.cancel === 'function') {
+      await request.body.cancel().catch(() => undefined);
+    }
+    throw new BoundedStreamOverflowError(maxBytes);
+  }
+
+  if (!request.body || typeof request.body.getReader !== 'function') {
+    if (request.body === null) {
+      return '';
+    }
+    let fallbackText = '';
+    if (typeof request.text === 'function') {
+      fallbackText = await request.text();
+    } else if (typeof request.json === 'function') {
+      const parsed: unknown = await request.json();
+      fallbackText = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+    }
+    if (Buffer.byteLength(fallbackText, 'utf8') > maxBytes) {
+      onOverflow?.();
+      throw new BoundedStreamOverflowError(maxBytes);
+    }
+    return fallbackText;
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await readChunkWithSignal(reader, signal);
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        onOverflow?.();
+        await reader.cancel().catch(() => undefined);
+        throw new BoundedStreamOverflowError(maxBytes);
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => undefined);
+    throw err;
+  } finally {
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks, totalBytes).toString('utf8');
+}
+
+/**
  * Wraps a Web ReadableStream<Uint8Array> into a demand-driven Node Readable stream
  * enforcing a strict byte ceiling and active AbortSignal through stream completion.
  */
