@@ -119,10 +119,7 @@ export default async function PhotosPage(props?: PhotosPageProps) {
     if (signedPhoto) {
       const hasFullAuth = isAdmin || (await isGuestRequest()) || Boolean(guestSession);
       if (!hasFullAuth) {
-        const activePhotoSession = await getActivePhotoUploadSession(
-          undefined,
-          config.guestPhotoQrTokenVersion
-        );
+        const activePhotoSession = await getActivePhotoUploadSession();
         if (!activePhotoSession) {
           await clearStaleServerPhotoSessionCookie();
           redirectToGuestLogin(true);

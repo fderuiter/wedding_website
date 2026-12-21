@@ -15,6 +15,7 @@ const mockFindFirstAppConfig = jest.fn();
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: (...args: unknown[]) => mockGetAppConfig(...args),
+  getAuthoritativeAppConfig: (...args: unknown[]) => mockGetAppConfig(...args),
 }));
 
 jest.mock('@/lib/prisma', () => ({

@@ -5,6 +5,7 @@ import { headers } from 'next/headers';
 import {
   clearAppConfigCache,
   getAppConfig,
+  getAuthoritativeAppConfig,
   invalidateAppConfigCache,
   toPublicAppConfig,
   toUnauthenticatedAppConfig,
@@ -739,5 +740,68 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
     expect(first.seoTitle).toBe('Before Direct SQL Update');
     expect(second.seoTitle).toBe('After Direct SQL Update');
     expect(mockFindUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails closed in getAuthoritativeAppConfig and getActivePhotoUploadSession on DB errors without leaking request-scoped getAppConfig fallbacks, while preserving getAppConfig fallback', async () => {
+    const dbError = new Error('Database unreachable');
+    mockFindUnique.mockRejectedValue(dbError);
+
+    const v1Cookie = await signPhotoUploadSessionToken({ v: 1 });
+    const photoReq = new NextRequest('http://localhost:3000/photos', {
+      headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v1Cookie}` },
+    });
+
+    await runWithRequestContext(photoReq, async () => {
+      // Non-auth getAppConfig preserves graceful APP_DEFAULTS fallback (version 1)
+      const fallbackConfig = await getAppConfig();
+      expect(fallbackConfig.guestPhotoQrTokenVersion).toBe(1);
+
+      // Authoritative config lookup must NOT reuse the request-scoped fallback
+      await expect(getAuthoritativeAppConfig()).resolves.toBeNull();
+
+      // Photo upload session check fails closed with null
+      await expect(getActivePhotoUploadSession(photoReq)).resolves.toBeNull();
+    });
+
+    // Static export mode also fails closed in getAuthoritativeAppConfig
+    process.env.STATIC_EXPORT = 'true';
+    await expect(getAuthoritativeAppConfig()).resolves.toBeNull();
+  });
+
+  it('reuses warm appConfigCache hits with zero extra prisma.appConfig queries in getAuthoritativeAppConfig and fails closed after invalidation if DB rejects', async () => {
+    enableProductionCacheMode();
+    mockFindUnique.mockResolvedValueOnce(
+      makeDbConfig({ guestPhotoQrTokenVersion: 2, modules: { gallery: true } }),
+    );
+
+    // Warm the cross-request cache
+    const warmed = await getAppConfig();
+    expect(warmed.guestPhotoQrTokenVersion).toBe(2);
+    expect(mockFindUnique).toHaveBeenCalledTimes(1);
+
+    // Warm cache hits for getAuthoritativeAppConfig and getActivePhotoUploadSession run 0 extra DB queries
+    const authoritative = await getAuthoritativeAppConfig();
+    expect(authoritative?.guestPhotoQrTokenVersion).toBe(2);
+
+    const v2Cookie = await signPhotoUploadSessionToken({ v: 2 });
+    const v2Req = new NextRequest('http://localhost:3000/photos', {
+      headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v2Cookie}` },
+    });
+    const activeSession = await getActivePhotoUploadSession(v2Req);
+    expect(activeSession?.v).toBe(2);
+    expect(mockFindUnique).toHaveBeenCalledTimes(1);
+    expect(mockFindFirst).not.toHaveBeenCalled();
+
+    // After cache invalidation, DB outage fails closed for both getAuthoritativeAppConfig and v1 cookies
+    invalidateAppConfigCache('global');
+    mockFindUnique.mockRejectedValue(new Error('PostgreSQL connection lost'));
+
+    await expect(getAuthoritativeAppConfig()).resolves.toBeNull();
+
+    const v1Cookie = await signPhotoUploadSessionToken({ v: 1 });
+    const v1Req = new NextRequest('http://localhost:3000/photos', {
+      headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v1Cookie}` },
+    });
+    await expect(getActivePhotoUploadSession(v1Req)).resolves.toBeNull();
   });
 });
