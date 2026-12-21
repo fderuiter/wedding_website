@@ -595,10 +595,10 @@ process.exit(1);
       expect(storybookDoc.concurrency?.group ?? '').not.toContain(forbiddenCtx);
     }
     expect(ciDoc.jobs?.['prepare-docs']?.if).toBe(
-      "github.ref == 'refs/heads/main' && github.event_name == 'push'"
+      "always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.changes.result == 'success' && needs.ci-complete.result == 'success' && needs.static-export-build.result == 'success' && needs.storybook-build.result == 'success' && needs.pages-verify.result == 'success'"
     );
     expect(ciDoc.jobs?.['deploy-docs']?.if).toBe(
-      "github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.prepare-docs.outputs.is_latest == 'true'"
+      "always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci-complete.result == 'success' && needs.prepare-docs.result == 'success' && needs.prepare-docs.outputs.is_latest == 'true'"
     );
     expect(ciDoc.jobs?.['deploy-docs']?.concurrency).toEqual({
       group: 'github-pages',

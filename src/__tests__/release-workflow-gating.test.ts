@@ -294,7 +294,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'pages-verify',
     ]);
     expect(ciJobs['prepare-docs']?.if).toBe(
-      "github.ref == 'refs/heads/main' && github.event_name == 'push'"
+      "always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.changes.result == 'success' && needs.ci-complete.result == 'success' && needs.static-export-build.result == 'success' && needs.storybook-build.result == 'success' && needs.pages-verify.result == 'success'"
     );
     expect(ciJobs['prepare-docs']?.['runs-on']).toBe('ubuntu-latest');
     expect(ciJobs['prepare-docs']?.['timeout-minutes']).toBe(30);
@@ -305,7 +305,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'prepare-docs',
     ]);
     expect(ciJobs['deploy-docs']?.if).toBe(
-      "github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.prepare-docs.outputs.is_latest == 'true'"
+      "always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci-complete.result == 'success' && needs.prepare-docs.result == 'success' && needs.prepare-docs.outputs.is_latest == 'true'"
     );
     expect(ciJobs['deploy-docs']?.['runs-on']).toBe('ubuntu-latest');
     expect(ciJobs['deploy-docs']?.['timeout-minutes']).toBe(10);
@@ -432,6 +432,11 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     );
     expect(pagesVerifySection).toContain('name: pages-bundle');
 
+    expect(pagesVerifySection).toContain('docs-portal/.vitepress/dist/llms.txt');
+    expect(pagesVerifySection).toContain('docs-portal/.vitepress/dist/llms-full.txt');
+    expect(prepareDocsSection).toContain('docs-portal/.vitepress/dist/llms.txt');
+    expect(prepareDocsSection).toContain('docs-portal/.vitepress/dist/llms-full.txt');
+
     const attestBundlesSection = extractJobSection(ciWorkflow, 'attest-bundles');
     expect(ciJobs['attest-bundles']?.needs).toEqual([
       'ci-complete',
@@ -439,7 +444,7 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'pages-verify',
     ]);
     expect(ciJobs['attest-bundles']?.if).toBe(
-      "github.ref == 'refs/heads/main' && github.event_name == 'push'"
+      "always() && !cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.ci-complete.result == 'success' && needs.storybook-build.result == 'success' && needs.pages-verify.result == 'success'"
     );
     expect(ciJobs['attest-bundles']?.['runs-on']).toBe('ubuntu-latest');
     expect(ciJobs['attest-bundles']?.['timeout-minutes']).toBe(5);
@@ -3683,6 +3688,14 @@ process.exit(1);
         path.join(distDir, 'robots.txt'),
         'User-agent: *\nAllow: /\n\nSitemap: https://fderuiter.github.io/wedding_website/sitemap.xml\n'
       );
+      fs.writeFileSync(
+        path.join(distDir, 'llms.txt'),
+        '# Wedding Website Platform\n\n- [Full Documentation](https://fderuiter.github.io/wedding_website/llms-full.txt)\n'
+      );
+      fs.writeFileSync(
+        path.join(distDir, 'llms-full.txt'),
+        '# Wedding Website Platform — Full Documentation\n'
+      );
       fs.writeFileSync(path.join(demoDir, 'index.html'), '<html>Demo</html>');
       execFileSync('bash', [integrityScript, 'verify-tree-sums', sbDir]);
       execFileSync('bash', [integrityScript, 'generate-tree-sums', distDir]);
@@ -5972,6 +5985,286 @@ process.exit(1);
     } finally {
       fs.rmSync(fixtureDir, { recursive: true, force: true });
       await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+    }
+  });
+
+  it('evaluates ci.yml workflow-graph status propagation across transitive needs for push to main, pull_request, and merge_group without transitive skips on main release jobs', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+
+    type JobResult = 'success' | 'failure' | 'cancelled' | 'skipped';
+
+    interface GraphSimContext {
+      eventName: 'push' | 'pull_request' | 'merge_group';
+      ref: string;
+      repository: string;
+      prHeadRepoFullName?: string;
+      cancelled?: boolean;
+      jobOutputs?: Record<string, Record<string, string>>;
+      resultOverrides?: Partial<Record<string, JobResult>>;
+    }
+
+    const normalizeNeeds = (needs?: string | string[]): string[] => {
+      if (!needs) {
+        return [];
+      }
+      return Array.isArray(needs) ? needs : [needs];
+    };
+
+    const getTransitiveAncestors = (jobId: string): string[] => {
+      const visited = new Set<string>();
+      const queue = [...normalizeNeeds(ciJobs[jobId]?.needs)];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (visited.has(current)) {
+          continue;
+        }
+        visited.add(current);
+        for (const parent of normalizeNeeds(ciJobs[current]?.needs)) {
+          if (!visited.has(parent)) {
+            queue.push(parent);
+          }
+        }
+      }
+      return [...visited];
+    };
+
+    const resolveOperand = (
+      raw: string,
+      ctx: GraphSimContext,
+      results: Record<string, JobResult>
+    ): string => {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("'") && trimmed.endsWith("'")) {
+        return trimmed.slice(1, -1);
+      }
+      if (trimmed === 'github.event_name') {
+        return ctx.eventName;
+      }
+      if (trimmed === 'github.ref') {
+        return ctx.ref;
+      }
+      if (trimmed === 'github.repository') {
+        return ctx.repository;
+      }
+      if (trimmed === 'github.event.pull_request.head.repo.full_name') {
+        return ctx.prHeadRepoFullName ?? '';
+      }
+      const resultMatch = trimmed.match(/^needs\.([a-z0-9_-]+)\.result$/);
+      if (resultMatch) {
+        return results[resultMatch[1]] ?? '';
+      }
+      const outputMatch = trimmed.match(/^needs\.([a-z0-9_-]+)\.outputs\.([a-z0-9_-]+)$/);
+      if (outputMatch) {
+        return ctx.jobOutputs?.[outputMatch[1]]?.[outputMatch[2]] ?? '';
+      }
+      throw new Error(`Unsupported GitHub Actions operand in ci.yml if expression: ${trimmed}`);
+    };
+
+    const evaluateJobRunnable = (
+      jobId: string,
+      ctx: GraphSimContext,
+      results: Record<string, JobResult>
+    ): boolean => {
+      const job = ciJobs[jobId];
+      if (!job) {
+        throw new Error(`Unknown job in ci.yml: ${jobId}`);
+      }
+      const expr = job.if?.trim();
+      const ancestors = getTransitiveAncestors(jobId);
+      const implicitSuccess =
+        !ctx.cancelled && ancestors.every((ancestor) => results[ancestor] === 'success');
+
+      if (!expr) {
+        return implicitSuccess;
+      }
+
+      const hasExplicitStatusFn = /\b(?:always|success|failure|cancelled)\s*\(\s*\)/.test(expr);
+      if (!hasExplicitStatusFn && !implicitSuccess) {
+        return false;
+      }
+
+      const clauses = expr.split('&&').map((part) => part.trim());
+      for (const clause of clauses) {
+        if (clause === 'always()') {
+          continue;
+        }
+        if (clause === 'success()') {
+          if (!implicitSuccess) {
+            return false;
+          }
+          continue;
+        }
+        if (clause === '!cancelled()') {
+          if (ctx.cancelled) {
+            return false;
+          }
+          continue;
+        }
+        if (clause === 'cancelled()') {
+          if (!ctx.cancelled) {
+            return false;
+          }
+          continue;
+        }
+        const eqMatch = clause.match(/^(.+?)\s*(==|!=)\s*(.+)$/);
+        if (eqMatch) {
+          const left = resolveOperand(eqMatch[1], ctx, results);
+          const operator = eqMatch[2];
+          const right = resolveOperand(eqMatch[3], ctx, results);
+          const passed = operator === '==' ? left === right : left !== right;
+          if (!passed) {
+            return false;
+          }
+          continue;
+        }
+        throw new Error(`Unsupported GitHub Actions clause in ci.yml (${jobId}): ${clause}`);
+      }
+      return true;
+    };
+
+    const simulateWorkflow = (ctx: GraphSimContext): Record<string, JobResult> => {
+      const results: Record<string, JobResult> = {};
+      const remaining = new Set(Object.keys(ciJobs));
+
+      while (remaining.size > 0) {
+        let progressed = false;
+        for (const jobId of [...remaining]) {
+          const directNeeds = normalizeNeeds(ciJobs[jobId]?.needs);
+          if (!directNeeds.every((dep) => dep in results)) {
+            continue;
+          }
+          const runnable = evaluateJobRunnable(jobId, ctx, results);
+          if (!runnable) {
+            results[jobId] = 'skipped';
+          } else {
+            results[jobId] = ctx.resultOverrides?.[jobId] ?? 'success';
+          }
+          remaining.delete(jobId);
+          progressed = true;
+        }
+        if (!progressed) {
+          throw new Error(`Cycle or unresolved needs detected: ${[...remaining].join(', ')}`);
+        }
+      }
+
+      return results;
+    };
+
+    const allFlagsTrueOutputs = {
+      changes: {
+        app_or_tests: 'true',
+        docker_or_deps: 'true',
+        pages_verify: 'true',
+      },
+      'prepare-docs': {
+        is_latest: 'true',
+      },
+    };
+
+    // 1. push to main: dependency-review skips, ci-complete succeeds, and all post-CI main jobs run
+    const mainPushResults = simulateWorkflow({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      repository: 'fderuiter/wedding_website',
+      jobOutputs: allFlagsTrueOutputs,
+    });
+    expect(mainPushResults['dependency-review']).toBe('skipped');
+    expect(mainPushResults['ci-complete']).toBe('success');
+    expect(mainPushResults['attest-bundles']).toBe('success');
+    expect(mainPushResults['prepare-docs']).toBe('success');
+    expect(mainPushResults['deploy-docs']).toBe('success');
+
+    // Stale main commit (is_latest == 'false'): attest-bundles and prepare-docs run, deploy-docs skips
+    const staleMainPushResults = simulateWorkflow({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      repository: 'fderuiter/wedding_website',
+      jobOutputs: {
+        ...allFlagsTrueOutputs,
+        'prepare-docs': { is_latest: 'false' },
+      },
+    });
+    expect(staleMainPushResults['attest-bundles']).toBe('success');
+    expect(staleMainPushResults['prepare-docs']).toBe('success');
+    expect(staleMainPushResults['deploy-docs']).toBe('skipped');
+
+    // 2. pull_request: dependency-review and ci-complete run; post-CI main release jobs stay skipped
+    const prResults = simulateWorkflow({
+      eventName: 'pull_request',
+      ref: 'refs/pull/42/merge',
+      repository: 'fderuiter/wedding_website',
+      prHeadRepoFullName: 'fderuiter/wedding_website',
+      jobOutputs: allFlagsTrueOutputs,
+    });
+    expect(prResults['dependency-review']).toBe('success');
+    expect(prResults['ci-complete']).toBe('success');
+    expect(prResults['attest-bundles']).toBe('skipped');
+    expect(prResults['prepare-docs']).toBe('skipped');
+    expect(prResults['deploy-docs']).toBe('skipped');
+
+    // 3. merge_group: dependency-review skips cleanly, ci-complete runs, post-CI main jobs stay skipped
+    const mergeGroupResults = simulateWorkflow({
+      eventName: 'merge_group',
+      ref: 'refs/heads/gh-readonly-queue/main/pr-42-abcdef',
+      repository: 'fderuiter/wedding_website',
+      jobOutputs: allFlagsTrueOutputs,
+    });
+    expect(mergeGroupResults['dependency-review']).toBe('skipped');
+    expect(mergeGroupResults['ci-complete']).toBe('success');
+    expect(mergeGroupResults['attest-bundles']).toBe('skipped');
+    expect(mergeGroupResults['prepare-docs']).toBe('skipped');
+    expect(mergeGroupResults['deploy-docs']).toBe('skipped');
+
+    // 4. Fail-closed: if any direct dependency of attest-bundles, prepare-docs, or deploy-docs fails or is cancelled, the downstream job skips
+    for (const targetJob of ['attest-bundles', 'prepare-docs', 'deploy-docs'] as const) {
+      const directDeps = normalizeNeeds(ciJobs[targetJob]?.needs);
+      expect(directDeps.length).toBeGreaterThan(0);
+
+      for (const dep of directDeps) {
+        for (const nonSuccessResult of ['failure', 'cancelled'] as const) {
+          const simulated = simulateWorkflow({
+            eventName: 'push',
+            ref: 'refs/heads/main',
+            repository: 'fderuiter/wedding_website',
+            jobOutputs: allFlagsTrueOutputs,
+            resultOverrides: { [dep]: nonSuccessResult },
+          });
+          expect({
+            targetJob,
+            dep,
+            nonSuccessResult,
+            actual: simulated[targetJob],
+          }).toEqual({
+            targetJob,
+            dep,
+            nonSuccessResult,
+            actual: 'skipped',
+          });
+        }
+      }
+    }
+
+    // 5. Cancelled workflow run skips all post-CI main release jobs
+    const cancelledResults = simulateWorkflow({
+      eventName: 'push',
+      ref: 'refs/heads/main',
+      repository: 'fderuiter/wedding_website',
+      cancelled: true,
+      jobOutputs: allFlagsTrueOutputs,
+    });
+    expect(cancelledResults['attest-bundles']).toBe('skipped');
+    expect(cancelledResults['prepare-docs']).toBe('skipped');
+    expect(cancelledResults['deploy-docs']).toBe('skipped');
+
+    // 6. Verify pages-verify and prepare-docs both check llms.txt and llms-full.txt in required_file and non_empty_file
+    for (const jobId of ['pages-verify', 'prepare-docs'] as const) {
+      const jobSection = extractJobSection(ciWorkflow, jobId);
+      const requiredMatch = jobSection.match(/for required_file in([\s\S]*?)done/);
+      const nonEmptyMatch = jobSection.match(/for non_empty_file in([\s\S]*?)done/);
+      expect(requiredMatch?.[1]).toContain('docs-portal/.vitepress/dist/llms.txt');
+      expect(requiredMatch?.[1]).toContain('docs-portal/.vitepress/dist/llms-full.txt');
+      expect(nonEmptyMatch?.[1]).toContain('docs-portal/.vitepress/dist/llms.txt');
+      expect(nonEmptyMatch?.[1]).toContain('docs-portal/.vitepress/dist/llms-full.txt');
     }
   });
 });
