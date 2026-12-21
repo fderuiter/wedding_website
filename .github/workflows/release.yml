@@ -52,9 +52,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
       - name: Resolve Release Tag, Verify Main Ancestry & Confirm Passing CI
         id: resolve
         timeout-minutes: 5
