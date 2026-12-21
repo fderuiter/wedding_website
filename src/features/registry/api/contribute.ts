@@ -15,11 +15,7 @@ import {
 } from './stripeSettlementHelpers';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
-import {
-  assertJsonContentType,
-  getRequestMediaType,
-  isJsonMediaType,
-} from '@/utils/contentType';
+import { parseJsonRequestBody } from '@/utils/contentType';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { isGuestRequest } from '@/core/auth/guest.server';
 import { getAppConfig } from '@/lib/config';
@@ -53,9 +49,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     }
   }
 
-  const hasJsonContentType = isJsonMediaType(getRequestMediaType(request));
   const configSettledPromise = settle(() => getAppConfig());
-  const bodySettledPromise = hasJsonContentType ? settle(() => request.json()) : null;
   const isAdminSettledPromise = settle(() => isAdminRequest(request));
 
   const configSettled = await configSettledPromise;
@@ -68,13 +62,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     throw new ApiError(404, "Feature 'registry' is disabled");
   }
 
-  assertJsonContentType(request);
-
-  const bodySettled = await bodySettledPromise!;
-  if (bodySettled.status === 'rejected') {
-    throw new ApiError(400, 'Invalid JSON payload');
-  }
-  const data = bodySettled.value;
+  const data = await parseJsonRequestBody(request);
   const parseResult = ContributionSchema.safeParse(data);
   
   if (!parseResult.success) {

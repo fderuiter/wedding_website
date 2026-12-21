@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { withApiMiddleware } from './withApiMiddleware';
-import { assertJsonContentType } from './contentType';
+import { parseJsonRequestBody } from './contentType';
 
 interface ValidatedRouteConfig<T extends z.ZodType = any> {
   schema?: T | ((params: any) => T);
+  maxBodyBytes?: number;
   handler: (
     req: NextRequest,
     context: { params: any; body: z.infer<T> }
@@ -22,15 +23,9 @@ export function createValidatedRoute<T extends z.ZodType>(config: ValidatedRoute
     }
 
     if (['POST', 'PUT', 'PATCH'].includes(req.method)) {
-      assertJsonContentType(req);
-      try {
-        body = await req.clone().json();
-      } catch {
-        return NextResponse.json(
-          { success: false, error: 'Invalid JSON payload' },
-          { status: 400 }
-        );
-      }
+      body = await parseJsonRequestBody(req, {
+        ...(config.maxBodyBytes !== undefined ? { maxBytes: config.maxBodyBytes } : {}),
+      });
 
       if (config.schema) {
         let resolvedSchema: z.ZodType;

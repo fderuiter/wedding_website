@@ -229,9 +229,11 @@ export async function readBoundedRequestText(
     let fallbackText = '';
     if (typeof request.text === 'function') {
       fallbackText = await request.text();
+    } else if (typeof request.body === 'string') {
+      fallbackText = request.body;
     } else if (typeof request.json === 'function') {
       const parsed: unknown = await request.json();
-      fallbackText = typeof parsed === 'string' ? parsed : JSON.stringify(parsed);
+      fallbackText = typeof parsed === 'string' ? parsed : (JSON.stringify(parsed) ?? '');
     }
     if (Buffer.byteLength(fallbackText, 'utf8') > maxBytes) {
       onOverflow?.();

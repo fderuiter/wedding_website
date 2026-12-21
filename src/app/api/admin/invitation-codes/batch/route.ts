@@ -27,11 +27,29 @@ function handleBatchUpdate(req: NextRequest) {
   });
 }
 
+const MAX_INVITATION_BATCH_BODY_BYTES = 10 * 1024 * 1024;
+
 export const POST = withApiMiddleware(async (req: NextRequest) => {
   const bodyReq = typeof req.clone === 'function' ? req.clone() : req;
-  const body = await parseJsonRequestBody<unknown>(
-    bodyReq.headers ? bodyReq : { headers: req.headers, json: () => bodyReq.json() }
-  );
+  let body: unknown;
+  try {
+    body = await parseJsonRequestBody<unknown>(
+      bodyReq.headers
+        ? bodyReq
+        : {
+          headers: req.headers,
+          body: bodyReq.body,
+          ...(typeof bodyReq.text === 'function' ? { text: () => bodyReq.text() } : {}),
+          json: () => bodyReq.json(),
+        },
+      { maxBytes: MAX_INVITATION_BATCH_BODY_BYTES }
+    );
+  } catch (err: unknown) {
+    if (bodyReq !== req && typeof req.body?.cancel === 'function') {
+      await req.body.cancel().catch(() => undefined);
+    }
+    throw err;
+  }
 
   if (
     body &&

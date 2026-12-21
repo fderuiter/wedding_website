@@ -597,5 +597,47 @@ describe('Fetch Metadata origin enforcement, 415 Content-Type validation, and au
       process.env.TRUST_PROXY = '1';
       expect(validateMutatingRequestOrigin(spoofedForwardedHostReq)).toBeNull();
     });
+
+    it('returns HTTP 413 on oversized public JSON requests without burning auth lockout quota', async () => {
+      const clientIp = '198.51.100.77';
+
+      for (let i = 0; i < 6; i++) {
+        const oversizedLoginReq = new NextRequest('https://wedding.example/api/guest/login', {
+          method: 'POST',
+          headers: {
+            host: 'wedding.example',
+            'x-forwarded-proto': 'https',
+            'x-real-ip': clientIp,
+            'sec-fetch-site': 'same-origin',
+            origin: 'https://wedding.example',
+            'content-type': 'application/json',
+            'content-length': String(256 * 1024 + 1),
+          },
+          body: JSON.stringify({ passcode: 'valid-guest-passcode' }),
+        });
+        const res = await guestLoginPost(oversizedLoginReq);
+        expect(res.status).toBe(413);
+        expect(await res.json()).toEqual({
+          success: false,
+          error: 'Request body too large',
+        });
+      }
+
+      // Valid login from the same IP still succeeds because 413 does not increment auth failure lockout
+      const validLoginReq = new NextRequest('https://wedding.example/api/guest/login', {
+        method: 'POST',
+        headers: {
+          host: 'wedding.example',
+          'x-forwarded-proto': 'https',
+          'x-real-ip': clientIp,
+          'sec-fetch-site': 'same-origin',
+          origin: 'https://wedding.example',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ passcode: 'valid-guest-passcode' }),
+      });
+      const validRes = await guestLoginPost(validLoginReq);
+      expect(validRes.status).toBe(200);
+    });
   });
 });

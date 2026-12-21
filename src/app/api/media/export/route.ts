@@ -35,16 +35,20 @@ import {
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import {
+  DEFAULT_MAX_JSON_BODY_BYTES,
   getRequestMediaType,
   isJsonMediaType,
+  parseJsonRequestBody,
   UNSUPPORTED_JSON_MEDIA_TYPE_MESSAGE,
 } from '@/utils/contentType';
 import { validateMutatingRequestOrigin } from '@/utils/hostValidation';
 import { safeFetch } from '@/utils/safeFetch';
 import {
+  BoundedStreamOverflowError,
   MAX_REMOTE_EXPORT_BYTES,
   openBoundedReadableStream,
   openBoundedRemoteResponse,
+  readBoundedRequestText,
   REMOTE_EXPORT_TIMEOUT_MS,
 } from '@/utils/boundedStream';
 import { PathContainmentError, resolveContainedExistingPath } from '@/utils/pathContainment';
@@ -1233,13 +1237,9 @@ async function handleExport(req: NextRequest) {
     try {
       let body: unknown;
       if (isFormUrlEncoded) {
-        const fallbackBody = (req as unknown as { body?: unknown }).body;
-        const rawText =
-          typeof req.text === 'function'
-            ? await req.text()
-            : typeof fallbackBody === 'string'
-              ? fallbackBody
-              : '';
+        const rawText = await readBoundedRequestText(req, {
+          maxBytes: DEFAULT_MAX_JSON_BODY_BYTES,
+        });
         const formParams = new URLSearchParams(rawText);
         const rawIds = formParams.getAll('ids');
         const rawUrls = formParams.getAll('urls');
@@ -1252,14 +1252,15 @@ async function handleExport(req: NextRequest) {
           ...(formParams.get('preflight') ? { preflight: formParams.get('preflight') ?? undefined } : {}),
         };
       } else if (mediaType === null) {
-        const reader = typeof req.clone === 'function' ? req.clone() : req;
-        const rawText = typeof reader.text === 'function' ? await reader.text() : '';
+        const rawText = await readBoundedRequestText(req, {
+          maxBytes: DEFAULT_MAX_JSON_BODY_BYTES,
+        });
         if (rawText && rawText.trim()) {
           rawEmptyOrNonJson = true;
         }
         body = {};
       } else {
-        body = await req.json();
+        body = await parseJsonRequestBody(req);
       }
 
       if (!rawEmptyOrNonJson) {
@@ -1284,7 +1285,13 @@ async function handleExport(req: NextRequest) {
           preflight = isTruthyPreflight(data.preflight);
         }
       }
-    } catch {
+    } catch (err: unknown) {
+      if (err instanceof BoundedStreamOverflowError) {
+        throw new ApiError(413, 'Request body too large');
+      }
+      if (err instanceof ApiError && err.statusCode === 413) {
+        throw err;
+      }
       // Body parsing failed or empty
     }
     if (rawEmptyOrNonJson) {

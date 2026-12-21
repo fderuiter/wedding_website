@@ -8,6 +8,7 @@ import { prisma, withPostgresQueryTimeout } from '@/lib/prisma';
 import { env } from '@/env';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
+import { MAX_REMOTE_EXPORT_BYTES } from '@/utils/boundedStream';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   generateMonotonicSnapshotMetadata,
@@ -51,7 +52,7 @@ function serializeDatesForJson(value: unknown): Prisma.InputJsonValue {
 }
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
-  const rawData = await parseJsonRequestBody(request);
+  const rawData = await parseJsonRequestBody(request, { maxBytes: MAX_REMOTE_EXPORT_BYTES });
   ImportBackupSchema.parse(rawData);
   const revivedData = reviveDates(rawData);
 

@@ -7,6 +7,8 @@ import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { ApiError } from '@/utils/ApiError';
 
+const MAX_BATCH_ADD_BODY_BYTES = 1 * 1024 * 1024;
+
 /**
  * Adds multiple items to the registry in an atomic transaction.
  *
@@ -15,6 +17,7 @@ import { ApiError } from '@/utils/ApiError';
  */
 export const POST = createValidatedRoute({
   schema: BatchCreateRegistryItemsSchema,
+  maxBodyBytes: MAX_BATCH_ADD_BODY_BYTES,
   handler: async (_request: NextRequest, { body }) => {
     const config = await getAppConfig();
     if (!isFeatureEnabled('registry', config.modules)) {

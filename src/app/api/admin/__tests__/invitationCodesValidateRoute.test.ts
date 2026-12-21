@@ -179,4 +179,50 @@ describe('POST /api/admin/invitation-codes/validate', () => {
     expect(body).toEqual(mockResult);
     expect(mockServiceInstance.dryRunValidateBatch).toHaveBeenCalledTimes(1);
   });
+
+  test('accepts validation payloads above 256 KiB up to 10 MiB and rejects payloads above 10 MiB with HTTP 413', async () => {
+    mockServiceInstance.dryRunValidateBatch.mockResolvedValue({
+      success: true,
+      summary: {
+        total: 1200,
+        validCount: 1200,
+        invalidCount: 0,
+        duplicateCount: 0,
+        updatedCount: 0,
+        skippedCount: 0,
+        createdCount: 1200,
+      },
+      rows: [],
+    });
+
+    const largeRecords = Array.from({ length: 1200 }, (_, i) => ({
+      guestName: `Guest Number ${i} ${'B'.repeat(200)}`,
+      code: `VAL${String(i).padStart(5, '0')}`,
+    }));
+    const largeBody = JSON.stringify({ records: largeRecords, collisionStrategy: 'skip' });
+    expect(Buffer.byteLength(largeBody, 'utf8')).toBeGreaterThan(256 * 1024);
+
+    const withinOverrideReq = new NextRequest('http://localhost/api/admin/invitation-codes/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: largeBody,
+    });
+    const okRes = await POST(withinOverrideReq);
+    expect(okRes.status).toBe(200);
+
+    const oversizedReq = new NextRequest('http://localhost/api/admin/invitation-codes/validate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(10 * 1024 * 1024 + 1),
+      },
+      body: JSON.stringify({ records: [{ guestName: 'Alice' }] }),
+    });
+    const tooLargeRes = await POST(oversizedReq);
+    expect(tooLargeRes.status).toBe(413);
+    expect(await tooLargeRes.json()).toEqual({
+      success: false,
+      error: 'Request body too large',
+    });
+  });
 });

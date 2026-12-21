@@ -22,8 +22,10 @@ const DryRunEnvelopeFallbackSchema = z.object({
   collisionStrategy: z.enum(INVITATION_COLLISION_STRATEGIES).default('skip'),
 });
 
+const MAX_INVITATION_VALIDATE_BODY_BYTES = 10 * 1024 * 1024;
+
 export const POST = withApiMiddleware(async (req: NextRequest) => {
-  const body = await parseJsonRequestBody(req);
+  const body = await parseJsonRequestBody(req, { maxBytes: MAX_INVITATION_VALIDATE_BODY_BYTES });
   const parseResult = DryRunValidateBatchSchema.safeParse(body);
 
   let records: BatchInvitationCodeRecord[];
