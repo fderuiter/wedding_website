@@ -22,7 +22,12 @@ export const DOCKER_OR_DEPS_EXACT_PATHS = new Set([
   'package.json',
   'package-lock.json',
   '.npmrc',
+  '.nvmrc',
   'prisma.config.ts',
+  'next.config.ts',
+  'postcss.config.mjs',
+  'tsconfig.json',
+  'tsconfig.build.json',
   'scripts/classify-ci-changes.mjs',
   'scripts/generate-password-hash.mjs',
   'scripts/test-container.mjs',
@@ -33,6 +38,7 @@ export const DOCKER_OR_DEPS_EXACT_PATHS = new Set([
 ]);
 
 export const DOCKER_OR_DEPS_PREFIXES = [
+  'assets/',
   'docker/',
   'prisma/',
   '.github/workflows/',

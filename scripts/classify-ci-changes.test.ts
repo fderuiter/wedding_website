@@ -18,7 +18,7 @@ import {
 const REPO_ROOT = process.cwd();
 const CLASSIFIER_SCRIPT_PATH = path.join(REPO_ROOT, 'scripts', 'classify-ci-changes.mjs');
 
-const ALL_19_CONTAINER_INPUTS = [
+const ALL_25_CONTAINER_INPUTS = [
   // 6 originally covered container inputs
   'Dockerfile',
   'docker/prisma-cli/package.json',
@@ -40,6 +40,13 @@ const ALL_19_CONTAINER_INPUTS = [
   'scripts/persist-buildkit-mounts.sh',
   'src/lib/patch-standalone-server.js',
   'src/lib/postgres-url.js',
+  // 6 build config & runtime/asset container inputs
+  'next.config.ts',
+  'postcss.config.mjs',
+  'tsconfig.json',
+  'tsconfig.build.json',
+  '.nvmrc',
+  'assets/favicon.png',
 ] as const;
 
 const ADDITIONAL_DOCKER_TRIGGERS = [
@@ -48,6 +55,8 @@ const ADDITIONAL_DOCKER_TRIGGERS = [
   '.github/actions/setup-node-deps/action.yml',
   'docker/prisma-cli/engine-digests.json',
   'prisma/migrations/20260101000000_init/migration.sql',
+  'assets/fonts/inter.woff2',
+  'assets/icons/nested/badge.svg',
 ] as const;
 
 const DOCS_ONLY_PATHS = [
@@ -80,8 +89,8 @@ describe('classify-ci-changes', () => {
     expect(normalizeRepoPath('')).toBe('');
   });
 
-  it('classifies all 19 verified container inputs and workflow/classifier triggers with docker_or_deps=true, app_or_tests=true, and pages_verify=true', () => {
-    for (const filePath of [...ALL_19_CONTAINER_INPUTS, ...ADDITIONAL_DOCKER_TRIGGERS]) {
+  it('classifies all 25 verified container inputs and workflow/classifier triggers with docker_or_deps=true, app_or_tests=true, and pages_verify=true', () => {
+    for (const filePath of [...ALL_25_CONTAINER_INPUTS, ...ADDITIONAL_DOCKER_TRIGGERS]) {
       expect(isDockerOrDepsPath(filePath)).toBe(true);
       expect(classifyChangedPaths([filePath])).toEqual({
         docs_only: false,
@@ -273,7 +282,8 @@ describe('classify-ci-changes', () => {
         [CLASSIFIER_SCRIPT_PATH, '--classify-each-json'],
         {
           input: JSON.stringify([
-            ...ALL_19_CONTAINER_INPUTS,
+            ...ALL_25_CONTAINER_INPUTS,
+            'assets/fonts/inter.woff2',
             'README.md',
             'docs-portal/.vitepress/config.mts',
             'docs/assets/social-preview.png',
@@ -292,7 +302,7 @@ describe('classify-ci-changes', () => {
           pages_verify: boolean;
         }
       >;
-      for (const containerInput of ALL_19_CONTAINER_INPUTS) {
+      for (const containerInput of [...ALL_25_CONTAINER_INPUTS, 'assets/fonts/inter.woff2']) {
         expect(parsed[containerInput]).toEqual({
           docs_only: false,
           app_or_tests: true,
