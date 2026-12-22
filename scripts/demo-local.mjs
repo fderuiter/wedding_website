@@ -1,7 +1,11 @@
-import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  formatSpawnError,
+  spawnCommand,
+  spawnCommandSync,
+} from './lib/spawn-command.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -76,7 +80,7 @@ export function runDemoLocal(options = {}) {
 
   const runBuild =
     options.runBuild ??
-    ((scriptPath, spawnOptions) => spawnSync(process.execPath, [scriptPath], spawnOptions));
+    ((scriptPath, spawnOptions) => spawnCommandSync(process.execPath, [scriptPath], spawnOptions));
 
   if (shouldBuildStaticDemo(outDir, Boolean(options.rebuild))) {
     log(
@@ -90,6 +94,9 @@ export function runDemoLocal(options = {}) {
       env: childEnv,
     });
     if (buildResult.error || buildResult.status !== 0) {
+      if (buildResult.error) {
+        errorLog(formatSpawnError(buildResult.error, process.execPath));
+      }
       errorLog('Static showcase build failed.');
       return Promise.resolve(buildResult.status ?? 1);
     }
@@ -101,7 +108,7 @@ export function runDemoLocal(options = {}) {
     options.runServe ??
     ((scriptPath, spawnOptions) =>
       new Promise((resolve) => {
-        const child = spawn(process.execPath, [scriptPath], spawnOptions);
+        const child = spawnCommand(process.execPath, [scriptPath], spawnOptions);
         const forwardSignal = (signal) => {
           if (!child.killed) {
             child.kill(signal);
@@ -115,7 +122,7 @@ export function runDemoLocal(options = {}) {
         child.on('error', (err) => {
           process.off('SIGINT', onSigint);
           process.off('SIGTERM', onSigterm);
-          errorLog(`Failed to start static showcase server: ${err.message}`);
+          errorLog(`Failed to start static showcase server: ${formatSpawnError(err)}`);
           resolve(1);
         });
         child.on('close', (code) => {
