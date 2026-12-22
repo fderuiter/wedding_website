@@ -120,7 +120,7 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
 
   const {
     form,
-    fieldErrors,
+    fieldErrors = {},
     code,
     guestName,
     householdName,
