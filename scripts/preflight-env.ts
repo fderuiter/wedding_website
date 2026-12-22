@@ -302,11 +302,33 @@ function getDotenvCascadeFiles(mode: PreflightMode): string[] {
   return [`.env.${mode}.local`, '.env.local', `.env.${mode}`, '.env'];
 }
 
-function resolveInitialPreflightMode(explicitMode?: PreflightMode): PreflightMode {
-  if (explicitMode === 'production' || process.env.NODE_ENV?.trim() === 'production') {
+function resolveInitialPreflightMode(
+  explicitMode?: PreflightMode,
+  env: NodeJS.ProcessEnv = process.env
+): PreflightMode {
+  if (explicitMode === 'production' || env.NODE_ENV?.trim() === 'production') {
     return 'production';
   }
   return explicitMode ?? 'development';
+}
+
+export function buildEntriesFromProcessEnv(
+  env: NodeJS.ProcessEnv = process.env
+): Map<string, ParsedDotenvEntry> {
+  const entries = new Map<string, ParsedDotenvEntry>();
+  for (const [key, value] of Object.entries(env)) {
+    if (typeof value !== 'string') {
+      continue;
+    }
+    entries.set(key, {
+      key,
+      value,
+      rawRhs: value,
+      quoteStyle: 'none',
+      line: 0,
+    });
+  }
+  return entries;
 }
 
 export function validateOperatorEnv(
@@ -969,18 +991,79 @@ export function runEnvPreflightFile(options: {
   };
 }
 
+export function runEnvPreflightProcessEnv(options: {
+  cwd?: string;
+  composeFile?: string;
+  target?: PreflightTarget;
+  mode?: PreflightMode;
+  env?: NodeJS.ProcessEnv;
+} = {}): PreflightResult {
+  const cwd = options.cwd ?? process.cwd();
+  const target: PreflightTarget = options.target ?? 'host';
+  const envSource = options.env ?? process.env;
+  const initialMode: PreflightMode = resolveInitialPreflightMode(options.mode, envSource);
+  const entries = buildEntriesFromProcessEnv(envSource);
+  const displayEnvPath = 'process.env';
+
+  let composeContent: string | undefined;
+  if (target === 'compose') {
+    const composeRelOrAbs = options.composeFile ?? 'docker-compose.yml';
+    const composePath = path.isAbsolute(composeRelOrAbs)
+      ? composeRelOrAbs
+      : path.resolve(cwd, composeRelOrAbs);
+    if (!fs.existsSync(composePath)) {
+      return {
+        ok: false,
+        target,
+        mode: initialMode,
+        envFilePath: displayEnvPath,
+        checkedKeysCount: entries.size,
+        composeRequiredGuards: [],
+        issues: [
+          {
+            key: 'COMPOSE_FILE',
+            rule: 'missing-compose-file',
+            message: `Docker Compose manifest not found at "${composeRelOrAbs}".`,
+            remediation: 'Run from the repository root containing docker-compose.yml, pass `--compose-file <path>`, or pass `--no-compose` for host/standalone checks.',
+          },
+        ],
+        warnings: [],
+      };
+    }
+    composeContent = fs.readFileSync(composePath, 'utf8');
+  }
+
+  const { issues, warnings, composeRequiredGuards, mode: effectiveMode } = validateOperatorEnv(entries, {
+    target,
+    mode: initialMode,
+    composeContent,
+  });
+
+  return {
+    ok: issues.length === 0,
+    target,
+    mode: effectiveMode,
+    envFilePath: displayEnvPath,
+    checkedKeysCount: entries.size,
+    composeRequiredGuards,
+    issues,
+    warnings,
+  };
+}
+
 function formatUsageText(): string {
   return [
     'Usage: npx tsx scripts/preflight-env.ts [options] [env-file]',
     '',
-    'Read-only preflight validator for local and operator .env files against',
+    'Read-only preflight validator for local and operator .env files (or process.env) against',
     'runtime environment rules (src/env.ts) and Docker Compose ":?" guards (docker-compose.yml).',
     'Raw secret values, connection URLs, and password hashes are never printed to stdout or stderr.',
     '',
     'Options:',
     '  -f, --env-file <path>      Path to .env file to validate (default: dotenv cascade .env.<mode>.local, .env.local, .env.<mode>, .env)',
+    '  --from-process-env         Validate variables directly from process.env instead of reading a .env file (defaults --target to host)',
     '  --compose-file <path>      Path to docker-compose.yml (default: docker-compose.yml)',
-    '  --target <mode>            Deployment target: compose | standalone | host (default: compose)',
+    '  --target <mode>            Deployment target: compose | standalone | host (default: compose, or host with --from-process-env)',
     '  --mode <mode>              Validation mode: development | production (default: development, or production when NODE_ENV=production)',
     '  --no-compose               Skip docker-compose.yml ":?" secret guard checks (alias for --target host)',
     '  -h, --help                 Show this help message',
@@ -1024,17 +1107,23 @@ export function formatPreflightReport(result: PreflightResult): string {
 
 export function runPreflightCli(
   argv: string[] = process.argv.slice(2),
-  cwd: string = process.cwd()
+  cwd: string = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env
 ): CliRunResult {
   let envFile: string | undefined;
+  let fromProcessEnv = false;
   let composeFile: string | undefined;
-  let target: PreflightTarget = 'compose';
+  let target: PreflightTarget | undefined;
   let mode: PreflightMode | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') {
       return { exitCode: 0, stdout: `${formatUsageText()}\n`, stderr: '' };
+    }
+    if (arg === '--from-process-env') {
+      fromProcessEnv = true;
+      continue;
     }
     if (arg === '--no-compose') {
       target = 'host';
@@ -1136,13 +1225,30 @@ export function runPreflightCli(
     }
   }
 
-  const result = runEnvPreflightFile({
-    cwd,
-    envFile,
-    composeFile,
-    target,
-    mode,
-  });
+  if (fromProcessEnv && envFile) {
+    return {
+      exitCode: 1,
+      stdout: '',
+      stderr: '❌ Cannot combine --from-process-env with an explicit --env-file path.\n',
+    };
+  }
+
+  const resolvedTarget: PreflightTarget = target ?? (fromProcessEnv ? 'host' : 'compose');
+  const result = fromProcessEnv
+    ? runEnvPreflightProcessEnv({
+      cwd,
+      composeFile,
+      target: resolvedTarget,
+      mode,
+      env,
+    })
+    : runEnvPreflightFile({
+      cwd,
+      envFile,
+      composeFile,
+      target: resolvedTarget,
+      mode,
+    });
   const report = `${formatPreflightReport(result)}\n`;
 
   if (result.ok) {

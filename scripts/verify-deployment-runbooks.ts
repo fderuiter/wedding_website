@@ -4022,7 +4022,7 @@ export function verifyDeploymentRunbooks(
 
   // 6. Vercel cron (`vercel.json`), buildCommand migration hook, Deploy with Vercel URL params, Stripe webhook & CRON_SECRET scheduler instructions, and MULTISITE_ENABLED shared tables
   const expectedVercelBuildCommand =
-    'DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build';
+    'if [ "${VERCEL:-}" = "1" ] && [ "${NODE_ENV:-}" = "production" ]; then npx tsx scripts/preflight-env.ts --from-process-env --target host --mode production; fi && DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build';
   const vercelJsonRaw = fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8');
   let vercelCronConfigured = false;
   let vercelBuildCommandConfigured = false;
@@ -4059,20 +4059,19 @@ export function verifyDeploymentRunbooks(
 
   const requiredVercelDeployEnvParams = [
     'DATABASE_URL',
-    'POSTGRES_URL_NON_POOLING',
-    'CRON_SECRET',
-    'TRUST_PROXY',
     'ADMIN_SETUP_TOKEN',
     'ADMIN_SESSION_SECRET',
     'GUEST_PASSCODE',
     'GUEST_SESSION_SECRET',
   ] as const;
+  const requiredVercelDeployEnvSet = new Set<string>(requiredVercelDeployEnvParams);
   const vercelDeployDocs: Array<readonly [string, string]> = [
     ['docs/deployment/vercel.md', vercelMd],
   ];
   const readmePath = path.join(repoRoot, 'README.md');
-  if (fs.existsSync(readmePath)) {
-    vercelDeployDocs.unshift(['README.md', fs.readFileSync(readmePath, 'utf8')]);
+  const readmeRaw = fs.existsSync(readmePath) ? fs.readFileSync(readmePath, 'utf8') : undefined;
+  if (readmeRaw !== undefined) {
+    vercelDeployDocs.unshift(['README.md', readmeRaw]);
   }
   for (const [docLabel, docContent] of vercelDeployDocs) {
     const vercelButtonMatch = docContent.match(/https:\/\/vercel\.com\/new\/clone\?[^\s)]+/);
@@ -4081,12 +4080,11 @@ export function verifyDeploymentRunbooks(
     } else {
       try {
         const parsedUrl = new URL(vercelButtonMatch[0]);
-        const envParams = new Set(
-          (parsedUrl.searchParams.get('env') ?? '')
-            .split(',')
-            .map((item) => item.trim())
-            .filter(Boolean)
-        );
+        const envParamsList = (parsedUrl.searchParams.get('env') ?? '')
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean);
+        const envParams = new Set(envParamsList);
         for (const requiredParam of requiredVercelDeployEnvParams) {
           if (!envParams.has(requiredParam)) {
             errors.push(
@@ -4094,9 +4092,57 @@ export function verifyDeploymentRunbooks(
             );
           }
         }
+        for (const extraParam of envParams) {
+          if (!requiredVercelDeployEnvSet.has(extraParam)) {
+            errors.push(
+              `${docLabel}: Deploy with Vercel URL \`env\` query parameter must not include optional or unexpected key \`${extraParam}\``
+            );
+          }
+        }
+        const envDescription = parsedUrl.searchParams.get('envDescription') ?? '';
+        if (
+          !envDescription.includes('ADMIN_SETUP_TOKEN') ||
+          !/16\+/.test(envDescription) ||
+          !/32\+/.test(envDescription) ||
+          !envDescription.includes('GUEST_SESSION_SECRET') ||
+          !envDescription.includes('GUEST_PASSCODE') ||
+          !/(?:differ|distinct)/i.test(envDescription)
+        ) {
+          errors.push(
+            `${docLabel}: Deploy with Vercel URL \`envDescription\` must state 16+ char minimum for \`ADMIN_SETUP_TOKEN\`, 32+ char minimum for session secrets, and that \`GUEST_SESSION_SECRET\` must differ from \`GUEST_PASSCODE\``
+          );
+        }
       } catch {
         errors.push(`${docLabel}: Deploy with Vercel URL is malformed`);
       }
+    }
+  }
+
+  const railwayDeployDocs: Array<readonly [string, string]> = [
+    ['docs/deployment/railway-render.md', railwayRenderMd],
+  ];
+  if (readmeRaw !== undefined) {
+    railwayDeployDocs.unshift(['README.md', readmeRaw]);
+  }
+  for (const [docLabel, docContent] of railwayDeployDocs) {
+    if (/https?:\/\/railway\.com\/new\?template=https?:\/\/github\.com\//i.test(docContent)) {
+      errors.push(
+        `${docLabel}: Must not link Railway deploy button to a raw GitHub URL via \`railway.com/new?template=https://github.com/...\``
+      );
+    }
+    if (
+      /automatically\s+sets\s+`?DATABASE_URL`?\s+as\s+a\s+shared/i.test(docContent) ||
+      /auto-shared\s+by\s+Railway/i.test(docContent) ||
+      /Railway\s+automatically\s+shares\s+`?DATABASE_URL`?/i.test(docContent)
+    ) {
+      errors.push(
+        `${docLabel}: Must not claim Railway automatically shares \`DATABASE_URL\`; instruct operators to bind \`DATABASE_URL=\${{Postgres.DATABASE_URL}}\` explicitly`
+      );
+    }
+    if (!docContent.includes('DATABASE_URL=${{Postgres.DATABASE_URL}}')) {
+      errors.push(
+        `${docLabel}: Must instruct Railway operators to bind \`DATABASE_URL=\${{Postgres.DATABASE_URL}}\` explicitly`
+      );
     }
   }
 

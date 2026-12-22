@@ -1852,7 +1852,6 @@ export function verifySetupGuides(
   }
   for (const [label, urlPrefix] of [
     ['Deploy to Render', 'https://render.com/deploy?repo='],
-    ['Deploy on Railway', 'https://railway.com/new?template='],
     ['Deploy with Vercel', 'https://vercel.com/new/clone?'],
   ] as const) {
     if (!visibleSetupSection.includes(label) || !visibleSetupSection.includes(urlPrefix)) {
@@ -1860,6 +1859,24 @@ export function verifySetupGuides(
         `README.md: Must surface the "${label}" button visibly under "## Setup & Installation" outside any <details> block`
       );
     }
+  }
+  if (/https?:\/\/railway\.com\/new\?template=https?:\/\/github\.com\//i.test(visibleSetupSection)) {
+    errors.push(
+      'README.md: "Deploy on Railway" button must not link to a raw GitHub repository via "https://railway.com/new?template=https://github.com/..."'
+    );
+  }
+  const hasGuidedRailwayLink = visibleSetupSection.includes(
+    'docs/deployment/railway-render.md#railway-setup'
+  );
+  const hasPublishedRailwayTemplateLink =
+    /https:\/\/railway\.com\/(?:template|deploy)\/[A-Za-z0-9_-]+/.test(visibleSetupSection);
+  if (
+    !visibleSetupSection.includes('Deploy on Railway') ||
+    (!hasGuidedRailwayLink && !hasPublishedRailwayTemplateLink)
+  ) {
+    errors.push(
+      'README.md: Must surface the "Deploy on Railway" button visibly under "## Setup & Installation" linking to "docs/deployment/railway-render.md#railway-setup" or a published Railway template'
+    );
   }
   if (/DB_PASSWORD=\S+\s+docker\s+compose\s+up\s+-d(?:\s+--wait)?\s+db/.test(readmeRaw)) {
     errors.push(
