@@ -145,6 +145,41 @@ function findStaticZodImportChains(entryRelativePath: string): string[][] {
   );
 }
 
+function findStaticLocalImportChains(
+  entryRelativePath: string,
+  targetRelativePaths: readonly string[],
+): string[][] {
+  const entryAbsolutePath = path.join(REPO_ROOT, entryRelativePath);
+  const targetAbsolutePaths = new Set(
+    targetRelativePaths.map((relativePath) => path.join(REPO_ROOT, relativePath)),
+  );
+  const visited = new Set<string>();
+  const chains: string[][] = [];
+
+  const dfs = (currentFile: string, trail: string[]): void => {
+    if (visited.has(currentFile)) {
+      return;
+    }
+    visited.add(currentFile);
+
+    for (const specifier of collectStaticValueImports(currentFile)) {
+      const resolved = resolveLocalModule(currentFile, specifier);
+      if (!resolved || !resolved.startsWith(REPO_ROOT)) {
+        continue;
+      }
+      const nextTrail = [...trail, path.relative(REPO_ROOT, resolved)];
+      if (targetAbsolutePaths.has(resolved)) {
+        chains.push(nextTrail);
+        continue;
+      }
+      dfs(resolved, nextTrail);
+    }
+  };
+
+  dfs(entryAbsolutePath, [entryRelativePath]);
+  return chains;
+}
+
 describe('Root-layout and public-route client bundle Zod exclusion guard', () => {
   it('reaches zero modules importing zod from src/components/ThemeProvider.tsx', () => {
     const chains = findStaticZodImportChains('src/components/ThemeProvider.tsx');
@@ -238,5 +273,28 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
         specifier.startsWith('qrcode.react/'),
     );
     expect(heavyCheckoutChains).toEqual([]);
+  });
+
+  it('keeps GuestHelpModal.tsx and GuestHelpDialog.tsx free of static zod imports', () => {
+    expect(findStaticZodImportChains('src/components/guest/GuestHelpModal.tsx')).toEqual([]);
+    expect(findStaticZodImportChains('src/components/guest/GuestHelpDialog.tsx')).toEqual([]);
+  });
+
+  it('reaches zero static value import paths from RootLayoutClient.tsx to deferred GuestHelpDialog modules', () => {
+    const deferredTargets = [
+      'src/components/guest/GuestHelpDialog.tsx',
+      'src/components/guest/GuestSignInLinkRecovery.tsx',
+      'src/components/ui/SegmentedTabs.tsx',
+      'src/components/ui/forms.tsx',
+      'src/utils/linkifyText.ts',
+      'src/utils/rsvpDeadline.ts',
+      'src/utils/guestSignInRecovery.ts',
+      'src/utils/dateTime.ts',
+    ];
+    const chains = findStaticLocalImportChains(
+      'src/components/layout/RootLayoutClient.tsx',
+      deferredTargets,
+    );
+    expect(chains).toEqual([]);
   });
 });

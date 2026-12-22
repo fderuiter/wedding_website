@@ -514,7 +514,7 @@ describe('GuestAddressPage (/guest)', () => {
     helpTrigger.focus();
     fireEvent.click(helpTrigger);
 
-    const dialog = screen.getByRole('dialog', { name: /Guest Help & Support/i });
+    const dialog = await screen.findByRole('dialog', { name: /Guest Help & Support/i });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByText(/Physical envelopes & paper mailers/i)).toBeInTheDocument();
     expect(screen.getByText(/Digital announcements & emails/i)).toBeInTheDocument();
