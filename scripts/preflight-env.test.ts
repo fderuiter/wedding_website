@@ -58,11 +58,11 @@ describe('scripts/preflight-env.ts', () => {
     expect(guards).toEqual(
       expect.arrayContaining([
         'DB_PASSWORD',
-        'ADMIN_PASSWORD',
         'GUEST_PASSCODE',
         'GUEST_SESSION_SECRET',
       ])
     );
+    expect(guards).not.toContain('ADMIN_PASSWORD');
   });
 
   it('exits 0 when a .env file satisfies all production and Docker Compose secret rules', () => {
@@ -719,5 +719,88 @@ describe('scripts/preflight-env.ts', () => {
       mode: 'production',
     });
     expect(validRes.issues).toHaveLength(0);
+  });
+
+  it('validates Compose production deployments with browser bootstrap tokens, pre-hashed passwords, and missing admin credentials', () => {
+    const commonComposeLines = [
+      'DB_USER=wedding',
+      'DB_PASSWORD=a9f3e71b24c80d6512ab98cd34ef56789012abcd3456ef78',
+      'DB_NAME=wedding',
+      'ALLOWED_HOSTS="wedding.example.com,localhost,127.0.0.1"',
+      'GUEST_PASSCODE="autumn-orchard-celebration-2027"',
+      'GUEST_SESSION_SECRET="8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f"',
+      'E2E_TEST=false',
+    ];
+
+    // 1. Browser bootstrap pair without ADMIN_PASSWORD passes --target compose --mode production
+    const bootstrapEnvPath = path.join(tempDir, '.env.compose-bootstrap');
+    fs.writeFileSync(
+      bootstrapEnvPath,
+      [
+        ...commonComposeLines,
+        'ADMIN_SETUP_TOKEN="unique-admin-setup-token-16-chars-min"',
+        'ADMIN_SESSION_SECRET="1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b"',
+      ].join('\n'),
+      'utf8'
+    );
+    const bootstrapRes = runPreflightCli(
+      ['--target', 'compose', '--mode', 'production', '--env-file', bootstrapEnvPath],
+      tempDir
+    );
+    expect(bootstrapRes.exitCode).toBe(0);
+    expect(bootstrapRes.stderr).toBe('');
+    expect(bootstrapRes.stdout).toContain('Environment preflight passed');
+
+    // 2. Pre-hashed ADMIN_PASSWORD passes --target compose --mode production
+    const hashedEnvPath = path.join(tempDir, '.env.compose-hashed');
+    fs.writeFileSync(
+      hashedEnvPath,
+      [...commonComposeLines, `ADMIN_PASSWORD="${generateValidAdminScryptHash()}"`].join('\n'),
+      'utf8'
+    );
+    const hashedRes = runPreflightCli(
+      ['--target', 'compose', '--mode', 'production', '--env-file', hashedEnvPath],
+      tempDir
+    );
+    expect(hashedRes.exitCode).toBe(0);
+    expect(hashedRes.stderr).toBe('');
+
+    // 3. Missing both ADMIN_PASSWORD and bootstrap pair fails closed with missing-admin-password
+    const missingAdminEnvPath = path.join(tempDir, '.env.compose-missing-admin');
+    fs.writeFileSync(missingAdminEnvPath, commonComposeLines.join('\n'), 'utf8');
+    const missingAdminFileRes = runEnvPreflightFile({
+      cwd: tempDir,
+      envFile: '.env.compose-missing-admin',
+      target: 'compose',
+      mode: 'production',
+    });
+    expect(missingAdminFileRes.ok).toBe(false);
+    expect(missingAdminFileRes.issues.map((issue) => `${issue.key}:${issue.rule}`)).toContain(
+      'ADMIN_PASSWORD:missing-admin-password'
+    );
+    const missingAdminCliRes = runPreflightCli(
+      ['--target', 'compose', '--mode', 'production', '--env-file', missingAdminEnvPath],
+      tempDir
+    );
+    expect(missingAdminCliRes.exitCode).toBe(1);
+    expect(missingAdminCliRes.stderr).toContain('[ADMIN_PASSWORD]');
+
+    // 4. Partial bootstrap pair (ADMIN_SETUP_TOKEN without ADMIN_SESSION_SECRET) fails closed
+    const partialBootstrapEnvPath = path.join(tempDir, '.env.compose-partial-bootstrap');
+    fs.writeFileSync(
+      partialBootstrapEnvPath,
+      [...commonComposeLines, 'ADMIN_SETUP_TOKEN="unique-admin-setup-token-16-chars-min"'].join('\n'),
+      'utf8'
+    );
+    const partialBootstrapRes = runEnvPreflightFile({
+      cwd: tempDir,
+      envFile: '.env.compose-partial-bootstrap',
+      target: 'compose',
+      mode: 'production',
+    });
+    expect(partialBootstrapRes.ok).toBe(false);
+    expect(partialBootstrapRes.issues.map((issue) => `${issue.key}:${issue.rule}`)).toContain(
+      'ADMIN_PASSWORD:missing-admin-password'
+    );
   });
 });

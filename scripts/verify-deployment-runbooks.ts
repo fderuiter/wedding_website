@@ -1584,7 +1584,7 @@ export function verifyDeploymentRunbooks(
     );
   }
 
-  for (const requiredSecret of ['DB_PASSWORD', 'ADMIN_PASSWORD', 'GUEST_PASSCODE', 'GUEST_SESSION_SECRET']) {
+  for (const requiredSecret of ['DB_PASSWORD', 'GUEST_PASSCODE', 'GUEST_SESSION_SECRET']) {
     if (!composeContract.requiredVars.includes(requiredSecret)) {
       errors.push(
         `docker-compose.yml: Must require explicit operator value via \${${requiredSecret}:?...} without fallback defaults`
@@ -1593,6 +1593,18 @@ export function verifyDeploymentRunbooks(
     if (new RegExp(`\\$\\{${requiredSecret}:-`).test(composeRaw)) {
       errors.push(
         `docker-compose.yml: Must not define a default fallback (\${${requiredSecret}:-...}) for secret "${requiredSecret}"`
+      );
+    }
+  }
+  for (const adminAuthVar of ['ADMIN_PASSWORD', 'ADMIN_SETUP_TOKEN', 'ADMIN_SESSION_SECRET']) {
+    if (composeContract.appEnvMap.get(adminAuthVar) !== `\${${adminAuthVar}:-}`) {
+      errors.push(
+        `docker-compose.yml: \`app\` service must forward \`${adminAuthVar}\` with an empty default (\`\${${adminAuthVar}:-}\`) and no non-empty fallback value`
+      );
+    }
+    if (new RegExp(`\\$\\{${adminAuthVar}:-[^}]+\\}`).test(composeRaw)) {
+      errors.push(
+        `docker-compose.yml: Must not define a non-empty default fallback (\${${adminAuthVar}:-...}) for secret "${adminAuthVar}"`
       );
     }
   }
@@ -1697,6 +1709,22 @@ export function verifyDeploymentRunbooks(
       errors.push(
         'docker-compose.rollout.yml: `app-standby` service must scope `POSTGRES_URL_NON_POOLING` via `${CONTAINER_POSTGRES_URL_NON_POOLING:-}`'
       );
+    }
+    for (const adminAuthVar of ['ADMIN_PASSWORD', 'ADMIN_SETUP_TOKEN', 'ADMIN_SESSION_SECRET']) {
+      if (
+        !new RegExp(`^\\s*${adminAuthVar}:\\s*\\$\\{${adminAuthVar}:-\\}\\s*(?:#.*)?$`, 'm').test(
+          rolloutComposeRaw
+        )
+      ) {
+        errors.push(
+          `docker-compose.rollout.yml: \`app-standby\` service must forward \`${adminAuthVar}\` with an empty default (\`\${${adminAuthVar}:-}\`) and no non-empty fallback value`
+        );
+      }
+      if (new RegExp(`\\$\\{${adminAuthVar}:-[^}]+\\}`).test(rolloutComposeRaw)) {
+        errors.push(
+          `docker-compose.rollout.yml: Must not define a non-empty default fallback (\${${adminAuthVar}:-...}) for secret "${adminAuthVar}"`
+        );
+      }
     }
   }
   for (const schemaKey of envSchemaKeys) {
