@@ -62,39 +62,139 @@ export function resolveNodeModerationStatus(
   return 'APPROVED';
 }
 
+interface NormalizedUrlPrefix {
+  origin: string;
+  basePath: string;
+}
+
+function readNormalizedS3Env(key: string): string | undefined {
+  const raw = process.env[key];
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  const unquoted =
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+      ? trimmed.slice(1, -1).trim()
+      : trimmed;
+  return unquoted.length > 0 ? unquoted : undefined;
+}
+
+function normalizeUrlPrefix(rawUrl: string): NormalizedUrlPrefix | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return {
+      origin: parsed.origin,
+      basePath: parsed.pathname.replace(/\/+$/, ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getConfiguredS3UrlPrefixes(): NormalizedUrlPrefix[] {
+  const s3PublicUrl = readNormalizedS3Env('S3_PUBLIC_URL');
+  const s3Endpoint = readNormalizedS3Env('S3_ENDPOINT');
+  const s3Bucket = readNormalizedS3Env('S3_BUCKET');
+  const s3Region = readNormalizedS3Env('S3_REGION');
+
+  const candidates: string[] = [];
+  if (s3PublicUrl) {
+    candidates.push(s3PublicUrl);
+  }
+  if (s3Endpoint && s3Bucket) {
+    candidates.push(`${s3Endpoint.replace(/\/+$/, '')}/${s3Bucket}`);
+  }
+  if (s3Bucket && s3Region) {
+    candidates.push(`https://${s3Bucket}.s3.${s3Region}.amazonaws.com`);
+  }
+
+  const seen = new Set<string>();
+  const prefixes: NormalizedUrlPrefix[] = [];
+  for (const candidate of candidates) {
+    const normalized = normalizeUrlPrefix(candidate);
+    if (!normalized) {
+      continue;
+    }
+    const dedupeKey = `${normalized.origin}${normalized.basePath}`;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    prefixes.push(normalized);
+  }
+
+  prefixes.sort((a, b) => b.basePath.length - a.basePath.length);
+  return prefixes;
+}
+
+function isStrictlyUnderUploadsPath(relativePath: string): boolean {
+  if (
+    relativePath.includes('\0') ||
+    relativePath.includes('\\') ||
+    /%(?:00|2e|2f|5c)/i.test(relativePath)
+  ) {
+    return false;
+  }
+
+  const normalized = relativePath.replace(/\/+$/, '');
+  if (!normalized.startsWith('/uploads/') || normalized.length <= '/uploads/'.length) {
+    return false;
+  }
+  if (normalized.includes('//')) {
+    return false;
+  }
+
+  const segments = normalized.slice(1).split('/');
+  return !segments.some((seg) => seg === '.' || seg === '..');
+}
+
 export function isManagedStorageAssetUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') {
     return false;
   }
   const trimmed = rawUrl.trim();
-  if (!trimmed || trimmed.startsWith('data:')) {
+  if (
+    !trimmed ||
+    trimmed.startsWith('data:') ||
+    trimmed.includes('\0') ||
+    trimmed.includes('\\') ||
+    /%(?:00|2e|2f|5c)/i.test(trimmed)
+  ) {
     return false;
   }
   if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
-    return true;
+    const withoutQuery = trimmed.split('?')[0].split('#')[0];
+    const normalizedPath = withoutQuery.startsWith('/') ? withoutQuery : `/${withoutQuery}`;
+    return isStrictlyUnderUploadsPath(normalizedPath);
   }
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  if (/^https?:\/\//i.test(trimmed)) {
+    const schemeEnd = trimmed.indexOf('://');
+    const pathStart = trimmed.indexOf('/', schemeEnd + 3);
+    const rawPath = pathStart === -1 ? '' : trimmed.slice(pathStart).split('?')[0].split('#')[0];
+    if (rawPath.split('/').some((seg) => seg === '.' || seg === '..')) {
+      return false;
+    }
+
     try {
       const parsed = new URL(trimmed);
-      if (parsed.pathname.startsWith('/uploads/')) {
-        return true;
-      }
-      const s3PublicUrl = process.env.S3_PUBLIC_URL?.trim().replace(/\/$/, '');
-      if (s3PublicUrl && (trimmed === s3PublicUrl || trimmed.startsWith(`${s3PublicUrl}/`))) {
-        return true;
-      }
-      const s3Bucket = process.env.S3_BUCKET?.trim();
-      if (s3Bucket) {
-        if (
-          parsed.hostname.toLowerCase().startsWith(`${s3Bucket.toLowerCase()}.`) ||
-          parsed.pathname.startsWith(`/${s3Bucket}/`)
-        ) {
+      const prefixes = getConfiguredS3UrlPrefixes();
+      for (const prefix of prefixes) {
+        if (parsed.origin !== prefix.origin) {
+          continue;
+        }
+        let remainingPath: string | null = null;
+        if (!prefix.basePath) {
+          remainingPath = parsed.pathname;
+        } else if (parsed.pathname.startsWith(`${prefix.basePath}/`)) {
+          remainingPath = parsed.pathname.slice(prefix.basePath.length);
+        }
+        if (remainingPath !== null && isStrictlyUnderUploadsPath(remainingPath)) {
           return true;
         }
-      }
-      const s3Endpoint = process.env.S3_ENDPOINT?.trim().replace(/\/$/, '');
-      if (s3Endpoint && trimmed.startsWith(`${s3Endpoint}/`)) {
-        return true;
       }
     } catch {
       return false;
