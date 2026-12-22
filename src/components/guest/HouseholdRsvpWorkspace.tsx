@@ -969,6 +969,8 @@ function HouseholdRsvpWorkspaceComponent({
   }, [currentDraftPatch, effectiveRsvpOpen, normalizedInviteKey]);
 
   const appliedInitialScheduleRef = useRef<GuestScheduleBootstrapSnapshot | null>(null);
+  const retryRsvpButtonRef = useRef<HTMLButtonElement | null>(null);
+  const errorBannerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!initialSchedule) {
@@ -1020,13 +1022,23 @@ function HouseholdRsvpWorkspaceComponent({
     };
   }, [fetchSchedule, initialSchedule]);
 
-  // Focus first invalid control deterministically after validation error commit
+  // Focus first invalid control deterministically after validation error commit,
+  // or hand focus to the server-error retry button / banner when no invalid control exists.
   useEffect(() => {
     if (validationAttemptSeq === 0) return;
     if (workspaceRef.current) {
-      focusFirstInvalidControl(workspaceRef.current);
+      const focused = focusFirstInvalidControl(workspaceRef.current);
+      if (!focused) {
+        if (retryRsvpButtonRef.current && !retryRsvpButtonRef.current.disabled) {
+          retryRsvpButtonRef.current.focus();
+        } else if (errorBannerRef.current) {
+          errorBannerRef.current.focus();
+        } else {
+          requestFocusHandoff(() => retryRsvpButtonRef.current ?? errorBannerRef.current);
+        }
+      }
     }
-  }, [validationAttemptSeq]);
+  }, [requestFocusHandoff, validationAttemptSeq]);
 
   const updatePartyDraft = useCallback(
     (memberId: string, field: PartyDraftEditableField, value: string) => {
@@ -1525,6 +1537,15 @@ function HouseholdRsvpWorkspaceComponent({
     storageKey,
   ]);
 
+  const handleRetryFailedRsvp = useCallback(() => {
+    const failedTarget = rsvpManager.lastFailedSubmission;
+    if (failedTarget?.scope === 'single') {
+      void handleSubmitSingle(failedTarget.subEventId);
+      return;
+    }
+    void handleSubmitAll();
+  }, [handleSubmitAll, handleSubmitSingle, rsvpManager.lastFailedSubmission]);
+
   const handleToggleReceiptCollapse = useCallback(() => {
     setIsReceiptCollapsed((prev) => !prev);
   }, []);
@@ -1673,18 +1694,41 @@ function HouseholdRsvpWorkspaceComponent({
 
       {rsvpManager.batchError && (
         <div
+          ref={errorBannerRef}
+          tabIndex={-1}
           role="alert"
           data-testid="rsvp-workspace-error-banner"
-          className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/35 p-4 sm:p-5 text-sm text-rose-900 dark:text-rose-100 flex items-start gap-3 shadow-sm"
+          className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/35 p-4 sm:p-5 text-sm text-rose-900 dark:text-rose-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary,#B91C1C)] focus-visible:ring-offset-2"
         >
-          <Icon
-            name="AlertTriangle"
-            className="h-5 w-5 text-rose-700 dark:text-rose-300 shrink-0 mt-0.5"
-          />
-          <div className="space-y-1">
-            <p className="font-bold">Please review the highlighted RSVP fields</p>
-            <p className="leading-relaxed">{rsvpManager.batchError}</p>
+          <div className="flex items-start gap-3">
+            <Icon
+              name="AlertTriangle"
+              className="h-5 w-5 text-rose-700 dark:text-rose-300 shrink-0 mt-0.5"
+            />
+            <div className="space-y-1">
+              <p className="font-bold">
+                {rsvpManager.batchErrorKind === 'server'
+                  ? 'Could not save your RSVP'
+                  : rsvpManager.batchErrorKind === 'closed'
+                    ? 'RSVP is closed'
+                    : 'Please review the highlighted RSVP fields'}
+              </p>
+              <p className="leading-relaxed">{rsvpManager.batchError}</p>
+            </div>
           </div>
+          {rsvpManager.batchErrorKind === 'server' && (
+            <Button
+              ref={retryRsvpButtonRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              busy={rsvpManager.isAnySubmitting}
+              onClick={handleRetryFailedRsvp}
+              className="shrink-0 self-start sm:self-center"
+            >
+              Retry RSVP
+            </Button>
+          )}
         </div>
       )}
 

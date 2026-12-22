@@ -3888,4 +3888,132 @@ describe('HouseholdRsvpWorkspace & GuestPortalClient unified draft sync', () => 
     );
     expect(screen.getByLabelText(/Song Request/i)).toHaveValue('September');
   });
+
+  it('displays server-error heading, populates LiveStatusRegion, focuses Retry RSVP, and re-runs failed RSVP request on 500 error', async () => {
+    let rsvpPostAttempts = 0;
+    const fetchMock = global.fetch as jest.Mock;
+    fetchMock.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/rsvp/draft')) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      if (url.includes('/api/rsvp') && init?.method === 'POST') {
+        rsvpPostAttempts += 1;
+        if (rsvpPostAttempts === 1) {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({
+              success: false,
+              error: 'We ran into a temporary server issue. Your selections are still here.',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: [
+              {
+                subEventId: 'se-ceremony',
+                status: 'attending',
+                plusOneCount: 0,
+                dietaryNotes: '',
+                mealSelections: [],
+                customAnswers: {},
+                plusOneNames: [],
+                memberRsvps: [
+                  {
+                    householdMemberId: 'm-1',
+                    status: 'attending',
+                    mealOptionId: '',
+                    dietaryNotes: '',
+                  },
+                ],
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes('/api/rsvp/draft')) {
+        return { ok: true, status: 200, json: async () => ({ success: true }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: [] }) };
+    });
+
+    const { container } = render(
+      <HouseholdRsvpWorkspace
+        invitationCode="VANCE26"
+        guestName="Eleanor Vance"
+        initialMembers={[
+          {
+            id: 'm-1',
+            fullName: 'Eleanor Vance',
+            firstName: 'Eleanor',
+            lastName: 'Vance',
+            role: 'PRIMARY',
+            email: 'eleanor@example.org',
+            phone: null,
+            dietaryNotes: null,
+            tags: [],
+            displayOrder: 0,
+            seatNumber: null,
+          },
+        ]}
+        initialSchedule={{
+          events: [
+            {
+              id: 'se-ceremony',
+              title: 'Wedding Ceremony',
+              startTime: '2026-09-20T16:30:00.000Z',
+              endTime: '2026-09-20T18:00:00.000Z',
+              category: 'Ceremony',
+              locationName: 'Conservatory Garden',
+              location: '',
+              attireRules: null,
+              description: '',
+              isPrivate: false,
+              isReadOnly: false,
+              mealOptions: [],
+              customQuestions: [],
+              userRsvp: null,
+            },
+          ],
+          plusOneAllocations: 0,
+          savedPlusOneNames: [],
+          rsvpOpen: true,
+          rsvpDeadlineDate: '2026-09-01',
+          rsvpFormattedDeadline: 'September 1, 2026',
+          timezone: 'America/Los_Angeles',
+          rsvpClosedMessage: null,
+          showAddToCalendar: false,
+        }}
+      />
+    );
+
+    const card = await screen.findByTestId('rsvp-card-se-ceremony');
+    fireEvent.click(within(card).getByRole('radio', { name: /Attending/i }));
+    fireEvent.click(screen.getByTestId('rsvp-workspace-submit-all'));
+
+    const banner = await screen.findByTestId('rsvp-workspace-error-banner');
+    expect(banner).toHaveTextContent('Could not save your RSVP');
+    expect(banner).toHaveTextContent(/temporary server issue/i);
+
+    const statusRegion = container.querySelector('[role="status"]');
+    expect(statusRegion).toHaveTextContent(/temporary server issue/i);
+
+    const retryBtn = within(banner).getByRole('button', { name: /Retry RSVP/i });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(retryBtn);
+    });
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Clicking Retry RSVP re-runs the failed request and succeeds
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId('rsvp-workspace-error-banner')).not.toBeInTheDocument();
+    });
+    expect(rsvpPostAttempts).toBe(2);
+  });
 });

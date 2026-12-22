@@ -979,4 +979,94 @@ describe('GuestLoginPage Server Component scoped contactEmail validation', () =>
       unsubscribe();
     }
   });
+
+  it('guards rapid double submits in Find by Name with busy button state and restores focus on network failure', async () => {
+    const deferred: {
+      resolve: ((value: unknown) => void) | null;
+      reject: ((reason?: unknown) => void) | null;
+    } = { resolve: null, reject: null };
+    let lookupCalls = 0;
+
+    const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, data: { status: 'none' } }),
+        } as unknown as Response;
+      }
+      if (url.includes('/api/guest/name-lookup') && init?.method === 'POST') {
+        lookupCalls += 1;
+        return new Promise((resolve, reject) => {
+          deferred.resolve = resolve as (value: unknown) => void;
+          deferred.reject = reject;
+        }) as unknown as Promise<Response>;
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true }) } as unknown as Response;
+    });
+
+    try {
+      render(
+        <ThemeProvider config={{ rsvpAccessMode: 'OPEN_NAME_LOOKUP' }}>
+          <GuestLoginClient />
+        </ThemeProvider>
+      );
+
+      fireEvent.click(screen.getByRole('tab', { name: /Find by Name/i }));
+      const nameInput = screen.getByLabelText(/Full Name on Invitation/i);
+      fireEvent.change(nameInput, { target: { value: 'Eleanor Vance' } });
+
+      const submitBtn = screen.getByRole('button', { name: /Find My Household/i });
+      const form = submitBtn.closest('form')!;
+      submitBtn.focus();
+
+      // Trigger rapid duplicate submissions (e.g. double Enter / double click)
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      fireEvent.click(submitBtn);
+
+      expect(lookupCalls).toBe(1);
+      const busyBtn = screen.getByRole('button', { name: /Finding Household/i });
+      expect(busyBtn).not.toBeDisabled();
+      expect(busyBtn).toHaveAttribute('aria-busy', 'true');
+      expect(busyBtn).toHaveAttribute('aria-disabled', 'true');
+      expect(document.activeElement).toBe(busyBtn);
+
+      // Reject with network error -> focus returns to fullNameInputRef
+      deferred.reject?.(new TypeError('Failed to fetch'));
+      expect(
+        await screen.findByText(/Something went wrong while looking up your household/i)
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(document.activeElement).toBe(nameInput);
+      });
+
+      // Disambiguation verifier network failure -> focus returns to verifierInputRef
+      fireEvent.submit(form);
+      deferred.resolve?.({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: false,
+          requiresVerifier: true,
+          message: 'Multiple households match that name.',
+        }),
+      });
+
+      const verifierInput = await screen.findByLabelText(/Partner Name, Email, or Postal Code/i);
+      fireEvent.change(verifierInput, { target: { value: '94102' } });
+      fireEvent.submit(form);
+      deferred.reject?.(new TypeError('Network offline'));
+
+      expect(
+        await screen.findByText(/Something went wrong while looking up your household/i)
+      ).toBeInTheDocument();
+      await waitFor(() => {
+        expect(document.activeElement).toBe(verifierInput);
+      });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FormGroup,
   Label,
@@ -16,6 +16,12 @@ import { GuestHelpTrigger } from '@/components/guest/GuestHelpModal';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
 import { withBasePath } from '@/lib/basePath';
 import {
+  safeReadSessionJson,
+  safeWriteSessionJson,
+  setGuestSurfaceDirty,
+  useGuestBeforeUnloadGuard,
+} from '@/utils/guestDraftSync';
+import {
   validatePublicAddressCollectInput,
   type PublicAddressFieldKey,
 } from '@/utils/publicAddressValidation';
@@ -28,7 +34,7 @@ interface ChildMemberFormItem {
   dietaryNotes: string;
 }
 
-const ADDRESS_FIELD_KEYS: ReadonlyArray<AddressFieldKey> = [
+const MAIN_ADDRESS_FIELD_KEYS = [
   'guestName',
   'householdName',
   'email',
@@ -41,10 +47,32 @@ const ADDRESS_FIELD_KEYS: ReadonlyArray<AddressFieldKey> = [
   'zipCode',
   'country',
   'notes',
-];
+] as const;
+
+const ADDRESS_FIELD_KEYS: ReadonlyArray<AddressFieldKey> = MAIN_ADDRESS_FIELD_KEYS;
 
 const PARTNER_FIELD_KEYS = ['fullName', 'email', 'phone', 'dietaryNotes'] as const;
 const CHILD_FIELD_KEYS = ['fullName', 'dietaryNotes'] as const;
+
+const PUBLIC_ADDRESS_COLLECT_DRAFT_KEY = 'wedding_public_address_collect_draft_v1';
+const PUBLIC_ADDRESS_COLLECT_SURFACE_ID = 'guest-public-address-collect';
+const PUBLIC_ADDRESS_SERVER_ERROR_MESSAGE =
+  'We ran into a temporary server issue while saving your mailing address. Your entries are still here—please try again.';
+
+interface PublicAddressCollectDraft {
+  formData?: Partial<Record<AddressFieldKey, string>>;
+  showPartner?: boolean;
+  partnerData?: Partial<Record<(typeof PARTNER_FIELD_KEYS)[number], string>>;
+  childrenList?: Array<{
+    id?: string;
+    fullName?: string;
+    dietaryNotes?: string;
+  }>;
+}
+
+function asDraftString(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
 
 function extractErrorsList(node: unknown): string[] {
   if (!node || typeof node !== 'object') return [];
@@ -135,13 +163,131 @@ export default function GuestAddressCollectPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isRetryableError, setIsRetryableError] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Partial<Record<AddressFieldKey, string>>>({});
   const [invalidFocusTick, setInvalidFocusTick] = useState(0);
   const [statusAnnouncement, setStatusAnnouncement] = useState('');
   const formRef = useRef<HTMLFormElement | null>(null);
   const resetButtonRef = useRef<HTMLButtonElement | null>(null);
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null);
   const isSubmittingRef = useRef(false);
+  const hasRestoredDraftRef = useRef(false);
   const { requestFocusHandoff } = useFocusHandoff();
+
+  const isDirty = useMemo(() => {
+    if (submitted) return false;
+    const hasMainData = MAIN_ADDRESS_FIELD_KEYS.some((key) => Boolean(formData[key]));
+    const hasPartnerData = PARTNER_FIELD_KEYS.some((key) => Boolean(partnerData[key]));
+    const hasChildrenData =
+      childrenList.length > 0 &&
+      childrenList.some((child) => Boolean(child.fullName || child.dietaryNotes));
+    return hasMainData || hasPartnerData || hasChildrenData;
+  }, [childrenList, formData, partnerData, submitted]);
+
+  useEffect(() => {
+    const stored = safeReadSessionJson<PublicAddressCollectDraft>(PUBLIC_ADDRESS_COLLECT_DRAFT_KEY);
+    if (!stored || typeof stored !== 'object') {
+      hasRestoredDraftRef.current = true;
+      return;
+    }
+
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      const storedForm = stored.formData;
+      if (storedForm && typeof storedForm === 'object') {
+        const restoredMain = {
+          guestName: asDraftString(storedForm.guestName),
+          householdName: asDraftString(storedForm.householdName),
+          email: asDraftString(storedForm.email),
+          phone: asDraftString(storedForm.phone),
+          dietaryNotes: asDraftString(storedForm.dietaryNotes),
+          addressLine1: asDraftString(storedForm.addressLine1),
+          addressLine2: asDraftString(storedForm.addressLine2),
+          city: asDraftString(storedForm.city),
+          state: asDraftString(storedForm.state),
+          zipCode: asDraftString(storedForm.zipCode),
+          country: asDraftString(storedForm.country),
+          notes: asDraftString(storedForm.notes),
+          website: '', // Never restore honeypot field
+        };
+        if (MAIN_ADDRESS_FIELD_KEYS.some((key) => Boolean(restoredMain[key]))) {
+          setFormData(restoredMain);
+        }
+      }
+
+      const storedPartner = stored.partnerData;
+      if (storedPartner && typeof storedPartner === 'object') {
+        const restoredPartner = {
+          fullName: asDraftString(storedPartner.fullName),
+          email: asDraftString(storedPartner.email),
+          phone: asDraftString(storedPartner.phone),
+          dietaryNotes: asDraftString(storedPartner.dietaryNotes),
+        };
+        const hasPartnerValues = PARTNER_FIELD_KEYS.some((key) => Boolean(restoredPartner[key]));
+        if (stored.showPartner || hasPartnerValues) {
+          setShowPartner(true);
+          setPartnerData(restoredPartner);
+        }
+      } else if (stored.showPartner) {
+        setShowPartner(true);
+      }
+
+      if (Array.isArray(stored.childrenList) && stored.childrenList.length > 0) {
+        let maxSeq = nextChildSeqRef.current - 1;
+        const restoredChildren: ChildMemberFormItem[] = stored.childrenList
+          .slice(0, 10)
+          .filter((item): item is NonNullable<PublicAddressCollectDraft['childrenList']>[number] =>
+            Boolean(item && typeof item === 'object')
+          )
+          .map((item, idx) => {
+            const rawId = typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `child-${idx + 1}`;
+            const seqMatch = /^child-(\d+)$/.exec(rawId);
+            if (seqMatch) {
+              maxSeq = Math.max(maxSeq, Number(seqMatch[1]));
+            }
+            return {
+              id: rawId,
+              fullName: asDraftString(item.fullName),
+              dietaryNotes: asDraftString(item.dietaryNotes),
+            };
+          });
+        nextChildSeqRef.current = Math.max(nextChildSeqRef.current, maxSeq + 1, restoredChildren.length + 1);
+        if (restoredChildren.length > 0) {
+          setChildrenList(restoredChildren);
+        }
+      }
+      hasRestoredDraftRef.current = true;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!hasRestoredDraftRef.current) return;
+    if (submitted || !isDirty) {
+      safeWriteSessionJson(PUBLIC_ADDRESS_COLLECT_DRAFT_KEY, null);
+      return;
+    }
+    const { website: _honeypot, ...draftFormData } = formData;
+    safeWriteSessionJson<PublicAddressCollectDraft>(PUBLIC_ADDRESS_COLLECT_DRAFT_KEY, {
+      formData: draftFormData,
+      showPartner,
+      partnerData,
+      childrenList,
+    });
+  }, [childrenList, formData, isDirty, partnerData, showPartner, submitted]);
+
+  useEffect(() => {
+    setGuestSurfaceDirty(PUBLIC_ADDRESS_COLLECT_SURFACE_ID, isDirty);
+    return () => {
+      setGuestSurfaceDirty(PUBLIC_ADDRESS_COLLECT_SURFACE_ID, false);
+    };
+  }, [isDirty]);
+
+  useGuestBeforeUnloadGuard(!submitted);
 
   useEffect(() => {
     if (invalidFocusTick === 0) return;
@@ -155,9 +301,11 @@ export default function GuestAddressCollectPage() {
       setFieldErrors(nextFieldErrors);
       if (Object.keys(nextFieldErrors).length === 0 && errorMessage) {
         setErrorMessage(null);
+        setIsRetryableError(false);
       }
     } else if (errorMessage && Object.keys(fieldErrors).length === 0) {
       setErrorMessage(null);
+      setIsRetryableError(false);
     }
   };
 
@@ -191,13 +339,13 @@ export default function GuestAddressCollectPage() {
     clearFieldError(`children.${idx}.${field}`);
   };
 
-  const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
-    e.preventDefault();
+  const submitAddressForm = async () => {
     if (isSubmitting || isSubmittingRef.current) {
       return;
     }
 
     setErrorMessage(null);
+    setIsRetryableError(false);
     setFieldErrors({});
 
     const hasPartnerValues =
@@ -305,9 +453,9 @@ export default function GuestAddressCollectPage() {
         body: JSON.stringify(rawPayload),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => null);
 
-      if (!response.ok || !data.success) {
+      if (!response.ok || !data?.success) {
         const mappedErrors = extractFieldErrors(data?.details);
         const detailsRecord =
           data?.details && typeof data.details === 'object'
@@ -342,22 +490,57 @@ export default function GuestAddressCollectPage() {
           return;
         }
 
-        throw new Error(data.error || 'Failed to submit address. Please try again.');
+        const serverFallback =
+          response.status >= 500 || !data
+            ? PUBLIC_ADDRESS_SERVER_ERROR_MESSAGE
+            : 'Failed to submit address. Please try again.';
+        const resolvedError =
+          typeof data?.error === 'string' && data.error.trim()
+            ? data.error
+            : serverFallback;
+        const shouldAllowRetry = response.status >= 500 || response.status === 429 || !data;
+        setErrorMessage(resolvedError);
+        setIsRetryableError(shouldAllowRetry);
+        if (shouldAllowRetry) {
+          requestFocusHandoff(() => retryButtonRef.current, {
+            fallback: 'input[name="guestName"]',
+          });
+        } else {
+          requestFocusHandoff('input[name="guestName"]');
+        }
+        return;
       }
 
+      safeWriteSessionJson(PUBLIC_ADDRESS_COLLECT_DRAFT_KEY, null);
+      setGuestSurfaceDirty(PUBLIC_ADDRESS_COLLECT_SURFACE_ID, false);
       requestFocusHandoff(() => resetButtonRef.current);
       setStatusAnnouncement('Mailing address submitted successfully.');
       setSubmitted(true);
-    } catch (err: any) {
-      setErrorMessage(err.message || 'An unexpected error occurred.');
-      requestFocusHandoff('input[name="guestName"]');
+    } catch (err: unknown) {
+      const isSyntaxErr = err instanceof SyntaxError;
+      const errMsg =
+        !isSyntaxErr && err instanceof Error && err.message.trim()
+          ? err.message
+          : PUBLIC_ADDRESS_SERVER_ERROR_MESSAGE;
+      setErrorMessage(errMsg);
+      setIsRetryableError(true);
+      requestFocusHandoff(() => retryButtonRef.current, {
+        fallback: 'input[name="guestName"]',
+      });
     } finally {
       isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
+  const handleSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    await submitAddressForm();
+  };
+
   const handleReset = () => {
+    safeWriteSessionJson(PUBLIC_ADDRESS_COLLECT_DRAFT_KEY, null);
+    setGuestSurfaceDirty(PUBLIC_ADDRESS_COLLECT_SURFACE_ID, false);
     setFormData({
       guestName: '',
       householdName: '',
@@ -383,6 +566,7 @@ export default function GuestAddressCollectPage() {
     setChildrenList([]);
     setSubmitted(false);
     setErrorMessage(null);
+    setIsRetryableError(false);
     setFieldErrors({});
     setStatusAnnouncement('Mailing address form reset. Ready for another household.');
     requestFocusHandoff('input[name="guestName"]');
@@ -431,9 +615,22 @@ export default function GuestAddressCollectPage() {
               role="alert"
               aria-live="assertive"
               aria-atomic="true"
-              className="mb-6 p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm font-medium"
+              className="mb-6 p-4 rounded-xl bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-sm font-medium flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
             >
-              {errorMessage}
+              <span>{errorMessage}</span>
+              {isRetryableError && (
+                <Button
+                  ref={retryButtonRef}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  busy={isSubmitting}
+                  onClick={() => void submitAddressForm()}
+                  className="shrink-0 self-start sm:self-center"
+                >
+                  Retry Submission
+                </Button>
+              )}
             </div>
           )}
 

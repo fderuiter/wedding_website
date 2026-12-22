@@ -247,7 +247,9 @@ describe('useScheduleRsvpManager', () => {
 
     expect(receipt).toBeNull();
     expect(result.current.batchError).toBe('Network timeout occurred.');
-    expect(result.current.liveMessage).toBeNull();
+    expect(result.current.batchErrorKind).toBe('server');
+    expect(result.current.lastFailedSubmission).toEqual({ scope: 'all' });
+    expect(result.current.liveMessage).toBe('Network timeout occurred.');
 
     const event1 = result.current.getRsvpState('event-1');
     expect(event1.state).toBe('error');
@@ -1984,5 +1986,52 @@ describe('useScheduleRsvpManager', () => {
         dietaryNotes: '',
       })
     );
+  });
+
+  it('tracks batchErrorKind and lastFailedSubmission across single server failures, validation errors, and closed RSVPs', async () => {
+    const { result } = renderHook(() =>
+      useScheduleRsvpManager({ initialEvents: sampleEvents })
+    );
+
+    // 1. Validation error sets batchErrorKind='validation' and keeps liveMessage null
+    await act(async () => {
+      await result.current.submitSingle('event-1');
+    });
+    expect(result.current.batchErrorKind).toBe('validation');
+    expect(result.current.lastFailedSubmission).toBeNull();
+    expect(result.current.liveMessage).toBeNull();
+
+    // 2. Single-event server error sets batchErrorKind='server', records subEventId, and populates liveMessage
+    act(() => {
+      result.current.updateRsvp('event-1', { status: 'attending' });
+    });
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      json: async () => ({ success: false, error: 'Temporary server outage.' }),
+    });
+    await act(async () => {
+      await result.current.submitSingle('event-1');
+    });
+    expect(result.current.batchError).toBe('Temporary server outage.');
+    expect(result.current.batchErrorKind).toBe('server');
+    expect(result.current.lastFailedSubmission).toEqual({
+      scope: 'single',
+      subEventId: 'event-1',
+    });
+    expect(result.current.liveMessage).toBe('Temporary server outage.');
+
+    // 3. HTTP 403 RSVP closed sets batchErrorKind='closed' and clears lastFailedSubmission
+    (global.fetch as jest.Mock).mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      json: async () => ({ success: false, error: 'RSVPs are now closed.' }),
+    });
+    await act(async () => {
+      await result.current.submitSingle('event-1');
+    });
+    expect(result.current.batchErrorKind).toBe('closed');
+    expect(result.current.lastFailedSubmission).toBeNull();
+    expect(result.current.liveMessage).toBe('RSVPs are now closed.');
   });
 });

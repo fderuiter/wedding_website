@@ -1034,6 +1034,12 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
 
   const [isBatchSubmitting, setIsBatchSubmitting] = useState(false);
   const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchErrorKind, setBatchErrorKind] = useState<'validation' | 'server' | 'closed' | null>(
+    null
+  );
+  const [lastFailedSubmission, setLastFailedSubmission] = useState<
+    { scope: 'single'; subEventId: string } | { scope: 'all' } | null
+  >(null);
   const [batchSuccessMessage, setBatchSuccessMessage] = useState<string | null>(null);
   const [lastReceipt, setLastReceipt] = useState<RsvpSubmissionReceipt | null>(null);
   const [liveMessage, setLiveMessage] = useState<string | null>(null);
@@ -1209,6 +1215,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     (subEventId: string, updates: Partial<SubEventRsvpData>) => {
       if (readOnlyIdsRef.current?.has(subEventId)) return;
       setBatchError(null);
+      setBatchErrorKind(null);
+      setLastFailedSubmission(null);
       setBatchSuccessMessage(null);
 
       setEventsMap((prev) => {
@@ -1540,6 +1548,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       if (activeMembers.length === 0) return;
 
       setBatchError(null);
+      setBatchErrorKind(null);
+      setLastFailedSubmission(null);
       setBatchSuccessMessage(null);
 
       setEventsMap((prev) => {
@@ -1713,6 +1723,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       if (activeMembers.length === 0) return;
 
       setBatchError(null);
+      setBatchErrorKind(null);
+      setLastFailedSubmission(null);
       setBatchSuccessMessage(null);
 
       setEventsMap((prev) => {
@@ -2273,6 +2285,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
               ? `${uniqueIssues.length} items need attention: ${uniqueIssues.join('; ')}.`
               : summaryError || 'Please review the highlighted RSVP fields.';
         setBatchError(formattedSummary);
+        setBatchErrorKind('validation');
+        setLastFailedSubmission(null);
         setBatchSuccessMessage(null);
         setLiveMessage(null);
         setEventsMap((prev) => ({
@@ -2291,6 +2305,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
 
       inFlightSubmittingRef.current = true;
       setBatchError(null);
+      setBatchErrorKind(null);
+      setLastFailedSubmission(null);
       setBatchSuccessMessage(null);
       setEventsMap((prev) => ({
         ...prev,
@@ -2392,7 +2408,9 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         const isRsvpClosedError =
           err?.status === 403 && !/^Forbidden:\s*You do not have access/i.test(errorMessage);
         setBatchError(errorMessage);
-        setLiveMessage(isRsvpClosedError ? errorMessage : null);
+        setBatchErrorKind(isRsvpClosedError ? 'closed' : 'server');
+        setLastFailedSubmission(isRsvpClosedError ? null : { scope: 'single', subEventId });
+        setLiveMessage(errorMessage);
 
         setEventsMap((prev) => ({
           ...prev,
@@ -2545,6 +2563,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
             ? `1 item needs attention: ${uniqueIssues[0]}.`
             : `${uniqueIssues.length} items need attention: ${uniqueIssues.join('; ')}.`;
         setBatchError(formattedSummary);
+        setBatchErrorKind('validation');
+        setLastFailedSubmission(null);
         setBatchSuccessMessage(null);
         setLiveMessage(null);
         setEventsMap((prev) => {
@@ -2588,6 +2608,8 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
       inFlightSubmittingRef.current = true;
       setIsBatchSubmitting(true);
       setBatchError(null);
+      setBatchErrorKind(null);
+      setLastFailedSubmission(null);
       setBatchSuccessMessage(null);
 
       setEventsMap((prev) => {
@@ -2699,7 +2721,9 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
         const isRsvpClosedError =
           err?.status === 403 && !/^Forbidden:\s*You do not have access/i.test(errorMessage);
         setBatchError(errorMessage);
-        setLiveMessage(isRsvpClosedError ? errorMessage : null);
+        setBatchErrorKind(isRsvpClosedError ? 'closed' : 'server');
+        setLastFailedSubmission(isRsvpClosedError ? null : { scope: 'all' });
+        setLiveMessage(errorMessage);
 
         setEventsMap((prev) => {
           const next = { ...prev };
@@ -2741,11 +2765,15 @@ export function useScheduleRsvpManager(options?: UseScheduleRsvpManagerOptions) 
     syncHouseholdMembers,
     clearBatchFeedback: useCallback(() => {
       setBatchError(null);
+      setBatchErrorKind(null);
+      setLastFailedSubmission(null);
       setBatchSuccessMessage(null);
     }, []),
     dirtyCount,
     isAnySubmitting,
     batchError,
+    batchErrorKind,
+    lastFailedSubmission,
     batchSuccessMessage,
     lastReceipt,
     liveMessage,

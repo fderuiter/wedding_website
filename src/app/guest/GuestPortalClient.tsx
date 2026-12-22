@@ -1,12 +1,12 @@
 'use client';
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import InteractiveTimeline, {
   type ScheduleRsvpStatusInfo,
 } from '@/components/schedule/InteractiveTimeline';
 import { Button } from '@/components/ui/Button';
 import { useDirtyConfirmClose } from '@/components/ui/Dialog';
-import { FormGroup, Input, Label } from '@/components/ui/forms';
+import { FormGroup, FormMessage, Input, Label, focusFirstInvalidControl } from '@/components/ui/forms';
 import { Icon } from '@/components/ui/Icon';
 import { EnsureToastProvider, useOptionalToast } from '@/components/ui/ToastProvider';
 import {
@@ -19,7 +19,7 @@ import { HouseholdRsvpWorkspace } from '@/components/guest/HouseholdRsvpWorkspac
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useTheme } from '@/components/ThemeProvider';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
-import { useGuestAddressPortal } from '@/hooks/useGuestAddressPortal';
+import { useGuestAddressPortal, type AddressFormData } from '@/hooks/useGuestAddressPortal';
 import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
 import { useIsAnyGuestDraftDirty } from '@/utils/guestDraftSync';
@@ -29,6 +29,19 @@ interface GuestPortalClientProps {
 }
 
 function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
+  const { requestFocusHandoff } = useFocusHandoff();
+  const [addressSaveFailureSeq, setAddressSaveFailureSeq] = useState(0);
+  const addressFormRef = useRef<HTMLFormElement | null>(null);
+  const retrySaveButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const handleAddressSaveSuccess = useCallback(() => {
+    requestFocusHandoff('#guest-mailing-address-heading');
+  }, [requestFocusHandoff]);
+
+  const handleAddressSaveFailure = useCallback(() => {
+    setAddressSaveFailureSeq((seq) => seq + 1);
+  }, []);
+
   const {
     state,
     handleValidateCode,
@@ -47,7 +60,11 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
     isSaving,
     isAuthenticated,
     isAddressDirty,
-  } = useGuestAddressPortal({ preloadedSession });
+  } = useGuestAddressPortal({
+    preloadedSession,
+    onAddressSaveSuccess: handleAddressSaveSuccess,
+    onAddressSaveFailure: handleAddressSaveFailure,
+  });
   const theme = useTheme();
   const toastContext = useOptionalToast();
   const isOtherDraftDirty = useIsAnyGuestDraftDirty(!isAddressDirty);
@@ -57,7 +74,14 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   const [fallbackSwitchStatus, setFallbackSwitchStatus] = useState('');
   const codeInputRef = useRef<HTMLInputElement | null>(null);
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
-  const { requestFocusHandoff } = useFocusHandoff();
+
+  useEffect(() => {
+    if (addressSaveFailureSeq === 0 || !state.error) return;
+    const focused = focusFirstInvalidControl(addressFormRef.current);
+    if (!focused) {
+      requestFocusHandoff(() => retrySaveButtonRef.current);
+    }
+  }, [addressSaveFailureSeq, requestFocusHandoff, state.error]);
 
   const onSwitchHouseholdClick = useCallback(async () => {
     await handleSwitchHousehold();
@@ -96,6 +120,7 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
 
   const {
     form,
+    fieldErrors,
     code,
     guestName,
     householdName,
@@ -107,6 +132,11 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
     status,
     sessionType,
   } = state;
+  const hasAddressFieldErrors = Object.keys(fieldErrors).length > 0;
+  const isAddressFieldInvalid = (field: keyof AddressFormData): boolean =>
+    hasAddressFieldErrors ? Boolean(fieldErrors[field]) : Boolean(error);
+  const getAddressFieldDescribedBy = (field: keyof AddressFormData): string | undefined =>
+    isAddressFieldInvalid(field) ? 'guest-address-save-error-alert' : undefined;
   const hasActiveErrorToast = Boolean(
     error &&
       Array.isArray(toastContext?.toasts) &&
@@ -457,7 +487,8 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
             <div>
               <h2
                 id="guest-mailing-address-heading"
-                className="text-xl sm:text-2xl font-bold text-[var(--color-primary-text)] dark:text-red-300"
+                tabIndex={-1}
+                className="text-xl sm:text-2xl font-bold text-[var(--color-primary-text)] dark:text-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary,#B91C1C)] focus-visible:ring-offset-2 rounded-md"
               >
                 Mailing Address
               </h2>
@@ -473,12 +504,14 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
 
           {error && (
             <div
+              id="guest-address-save-error-alert"
               role={hasActiveErrorToast ? undefined : 'alert'}
               data-testid="guest-address-save-error-alert"
               className="rounded-2xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 p-4 text-sm text-rose-800 dark:text-rose-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
             >
               <span>{error}</span>
               <Button
+                ref={retrySaveButtonRef}
                 type="button"
                 variant="outline"
                 size="sm"
@@ -490,8 +523,11 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
             </div>
           )}
 
-          <form onSubmit={handleSaveAddress} className="space-y-4">
-            <FormGroup busy={isSaving}>
+          <form ref={addressFormRef} onSubmit={handleSaveAddress} className="space-y-4">
+            <FormGroup
+              busy={isSaving}
+              state={isAddressFieldInvalid('addressLine1') ? 'error' : 'default'}
+            >
               <Label htmlFor="address-line1">Address Line 1</Label>
               <Input
                 id="address-line1"
@@ -499,13 +535,22 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
                 type="text"
                 autoComplete="address-line1"
                 busy={isSaving}
+                aria-describedby={getAddressFieldDescribedBy('addressLine1')}
                 value={form.addressLine1}
                 onChange={(e) => setField('addressLine1', e.target.value)}
                 placeholder="123 Main Street"
               />
+              {fieldErrors.addressLine1 && (
+                <FormMessage id="address-line1-error" role="none">
+                  {fieldErrors.addressLine1}
+                </FormMessage>
+              )}
             </FormGroup>
 
-            <FormGroup busy={isSaving}>
+            <FormGroup
+              busy={isSaving}
+              state={isAddressFieldInvalid('addressLine2') ? 'error' : 'default'}
+            >
               <Label htmlFor="address-line2">Address Line 2 (Optional)</Label>
               <Input
                 id="address-line2"
@@ -513,14 +558,23 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
                 type="text"
                 autoComplete="address-line2"
                 busy={isSaving}
+                aria-describedby={getAddressFieldDescribedBy('addressLine2')}
                 value={form.addressLine2}
                 onChange={(e) => setField('addressLine2', e.target.value)}
                 placeholder="Apt 4B, Suite 100"
               />
+              {fieldErrors.addressLine2 && (
+                <FormMessage id="address-line2-error" role="none">
+                  {fieldErrors.addressLine2}
+                </FormMessage>
+              )}
             </FormGroup>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormGroup busy={isSaving}>
+              <FormGroup
+                busy={isSaving}
+                state={isAddressFieldInvalid('city') ? 'error' : 'default'}
+              >
                 <Label htmlFor="address-city">City</Label>
                 <Input
                   id="address-city"
@@ -528,13 +582,22 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
                   type="text"
                   autoComplete="address-level2"
                   busy={isSaving}
+                  aria-describedby={getAddressFieldDescribedBy('city')}
                   value={form.city}
                   onChange={(e) => setField('city', e.target.value)}
                   placeholder="San Francisco"
                 />
+                {fieldErrors.city && (
+                  <FormMessage id="address-city-error" role="none">
+                    {fieldErrors.city}
+                  </FormMessage>
+                )}
               </FormGroup>
 
-              <FormGroup busy={isSaving}>
+              <FormGroup
+                busy={isSaving}
+                state={isAddressFieldInvalid('state') ? 'error' : 'default'}
+              >
                 <Label htmlFor="address-state">State / Province / Region</Label>
                 <Input
                   id="address-state"
@@ -542,15 +605,24 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
                   type="text"
                   autoComplete="address-level1"
                   busy={isSaving}
+                  aria-describedby={getAddressFieldDescribedBy('state')}
                   value={form.state}
                   onChange={(e) => setField('state', e.target.value)}
                   placeholder="CA"
                 />
+                {fieldErrors.state && (
+                  <FormMessage id="address-state-error" role="none">
+                    {fieldErrors.state}
+                  </FormMessage>
+                )}
               </FormGroup>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <FormGroup busy={isSaving}>
+              <FormGroup
+                busy={isSaving}
+                state={isAddressFieldInvalid('zipCode') ? 'error' : 'default'}
+              >
                 <Label htmlFor="address-zip">ZIP / Postal Code</Label>
                 <Input
                   id="address-zip"
@@ -558,13 +630,22 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
                   type="text"
                   autoComplete="postal-code"
                   busy={isSaving}
+                  aria-describedby={getAddressFieldDescribedBy('zipCode')}
                   value={form.zipCode}
                   onChange={(e) => setField('zipCode', e.target.value)}
                   placeholder="94102"
                 />
+                {fieldErrors.zipCode && (
+                  <FormMessage id="address-zip-error" role="none">
+                    {fieldErrors.zipCode}
+                  </FormMessage>
+                )}
               </FormGroup>
 
-              <FormGroup busy={isSaving}>
+              <FormGroup
+                busy={isSaving}
+                state={isAddressFieldInvalid('country') ? 'error' : 'default'}
+              >
                 <Label htmlFor="address-country">Country</Label>
                 <Input
                   id="address-country"
@@ -572,10 +653,16 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
                   type="text"
                   autoComplete="country-name"
                   busy={isSaving}
+                  aria-describedby={getAddressFieldDescribedBy('country')}
                   value={form.country}
                   onChange={(e) => setField('country', e.target.value)}
                   placeholder="United States"
                 />
+                {fieldErrors.country && (
+                  <FormMessage id="address-country-error" role="none">
+                    {fieldErrors.country}
+                  </FormMessage>
+                )}
               </FormGroup>
             </div>
 
