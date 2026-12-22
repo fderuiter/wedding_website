@@ -1,6 +1,11 @@
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { axe, toHaveNoViolations } from 'jest-axe';
 import Forecast from '../Forecast';
+import { DemoContext, type DemoContextValue } from '@/components/demo/DemoContext';
+import { projectActiveDataset } from '@/lib/staticDemo/dtoMappers';
+import { createDemoStore } from '@/lib/staticDemo/store';
+import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { PublicAppConfig } from '@/lib/config';
 import { server } from '@/mocks/server';
 import { http, HttpResponse } from 'msw';
 
@@ -210,5 +215,168 @@ describe('Forecast Component', () => {
 
     const results = await axe(container);
     expect(results).toHaveNoViolations();
+  });
+
+  it('refetches /api/weather when archetype, resetCounter, or configOverrides change and cancels stale in-flight requests', async () => {
+    const buildDemoValue = (
+      archetype: ArchetypeId,
+      options?: { resetCounter?: number; configOverrides?: Partial<PublicAppConfig> },
+    ): DemoContextValue => {
+      const store = createDemoStore({ storage: null, initialArchetype: archetype });
+      if (options?.configOverrides && Object.keys(options.configOverrides).length > 0) {
+        store.updateConfigOverrides(options.configOverrides);
+      }
+      const snapshot = store.getSnapshot();
+      return {
+        isDemoMode: true,
+        persona: snapshot.persona,
+        archetype: snapshot.activeArchetype,
+        themePreset: snapshot.themePreset,
+        isToolbarCollapsed: snapshot.isToolbarCollapsed,
+        setupAuthenticated: snapshot.setupAuthenticated,
+        configOverrides: snapshot.configOverrides,
+        activeModules: snapshot.activeModules,
+        activeDataset: projectActiveDataset(snapshot),
+        shippingAddress: {} as DemoContextValue['shippingAddress'],
+        resetCounter: options?.resetCounter ?? snapshot.resetCounter,
+        setPersona: jest.fn(),
+        setArchetype: jest.fn(),
+        setThemePreset: jest.fn(),
+        setToolbarCollapsed: jest.fn(),
+        setSetupAuthenticated: jest.fn(),
+        updateConfigOverrides: jest.fn(),
+        applySampleSelection: jest.fn(),
+        validateInviteCode: jest.fn(),
+        resetDemo: jest.fn(),
+      };
+    };
+
+    const resolvers: Array<(value: Response) => void> = [];
+    const abortedSignals: boolean[] = [];
+
+    server.use(
+      http.get('/api/weather', ({ request }) => {
+        const idx = abortedSignals.length;
+        abortedSignals.push(false);
+        request.signal.addEventListener('abort', () => {
+          abortedSignals[idx] = true;
+        });
+
+        return new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        });
+      })
+    );
+
+    const { rerender } = render(
+      <DemoContext.Provider value={buildDemoValue('classic')}>
+        <Forecast />
+      </DemoContext.Provider>
+    );
+
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(1);
+    });
+
+    // Rapidly switch classic -> destination -> romantic before the first request completes
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('destination')}>
+        <Forecast />
+      </DemoContext.Provider>
+    );
+
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(2);
+    });
+    expect(abortedSignals[0]).toBe(true);
+
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('romantic')}>
+        <Forecast />
+      </DemoContext.Provider>
+    );
+
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(3);
+    });
+    expect(abortedSignals[1]).toBe(true);
+
+    // Resolve newest request (romantic) first, then resolve stale request (classic) later
+    await act(async () => {
+      resolvers[2](
+        HttpResponse.json({
+          isLiveForecast: false,
+          liveForecastAvailableDate: '2027-09-25',
+          daily: {
+            time: ['2027-10-11'],
+            weathercode: [1],
+            temperature_2m_max: [75],
+            temperature_2m_min: [57],
+            apparent_temperature_max: [73],
+            precipitation_probability_max: [15],
+            wind_speed_10m_max: [8],
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/2027-09-25/i)).toBeInTheDocument();
+    });
+
+    // Stale first response resolves out-of-order and must be ignored
+    await act(async () => {
+      resolvers[0](
+        HttpResponse.json({
+          isLiveForecast: false,
+          liveForecastAvailableDate: '2026-06-04',
+          daily: {
+            time: ['2026-06-20'],
+            weathercode: [3],
+            temperature_2m_max: [68],
+            temperature_2m_min: [50],
+            apparent_temperature_max: [66],
+            precipitation_probability_max: [30],
+            wind_speed_10m_max: [12],
+          },
+        }),
+      );
+    });
+
+    expect(screen.getByText(/2027-09-25/i)).toBeInTheDocument();
+    expect(screen.queryByText(/2026-06-04/i)).not.toBeInTheDocument();
+
+    // Incrementing resetCounter triggers a refetch
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('romantic', { resetCounter: 2 })}>
+        <Forecast />
+      </DemoContext.Provider>
+    );
+
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(4);
+    });
+
+    await act(async () => {
+      resolvers[3](
+        HttpResponse.json({
+          isLiveForecast: false,
+          liveForecastAvailableDate: '2028-01-05',
+          daily: {
+            time: ['2028-01-21'],
+            weathercode: [0],
+            temperature_2m_max: [80],
+            temperature_2m_min: [64],
+            apparent_temperature_max: [78],
+            precipitation_probability_max: [5],
+            wind_speed_10m_max: [6],
+          },
+        }),
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/2028-01-05/i)).toBeInTheDocument();
+    });
   });
 });

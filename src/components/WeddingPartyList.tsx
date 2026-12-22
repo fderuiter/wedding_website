@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import WeddingPartyCard from './WeddingPartyCard';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
-import { useOptionalDemo } from '@/components/demo/DemoContext';
+import { useEffectiveDemoSiteConfig, useOptionalDemo } from '@/components/demo/DemoContext';
 import { cn } from '@/utils/cn';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
@@ -45,14 +45,12 @@ const WeddingPartyList: React.FC<WeddingPartyListProps> = ({
     }
   });
 
-  const effectivePartner1Name = demo?.isDemoMode
-    ? demo.configOverrides.partner1Name || partner1Name
-    : demoOverrides?.config.partner1Name || partner1Name;
-  const effectivePartner2Name = demo?.isDemoMode
-    ? demo.configOverrides.partner2Name || partner2Name
-    : demoOverrides?.config.partner2Name || partner2Name;
-  const p1 = effectivePartner1Name?.trim() || '';
-  const p2 = effectivePartner2Name?.trim() || '';
+  const effectiveConfig = useEffectiveDemoSiteConfig({
+    partner1Name,
+    partner2Name,
+  });
+  const p1 = effectiveConfig.partner1Name?.trim() || '';
+  const p2 = effectiveConfig.partner2Name?.trim() || '';
   const partner1SideLabel = p1 ? `${p1}'s Side` : "Partner 1's Side";
   const partner2SideLabel = p2 ? `${p2}'s Side` : "Partner 2's Side";
 

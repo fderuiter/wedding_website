@@ -12,9 +12,14 @@ import { useDraftPreviewListener } from '@/hooks/useDraftPreviewListener';
 import { CategoryFilter } from '@/components/ui/CategoryFilter';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import EmptyState from '@/components/EmptyState';
-import { useOptionalDemo } from '@/components/demo/DemoContext';
+import { useEffectiveDemoSiteConfig, useOptionalDemo } from '@/components/demo/DemoContext';
 import { useStaticDemoPageOverrides } from '@/lib/staticDemo/runtime';
 import { partitionAttractionsByHotel } from '@/utils/attractions';
+import {
+  formatVenueStreetAddress,
+  hasValidCoordinates,
+  isNonPlaceholderVenueText,
+} from '@/utils/maps';
 
 interface ThingsToDoListProps {
   attractions: AttractionDTO[];
@@ -122,45 +127,32 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
   const hasVenueProp = Boolean(venue);
   const isVenueNull = venue === null;
 
-  const isDemoMode = Boolean(demo?.isDemoMode);
-  const demoOverrideLat = demo?.configOverrides.latitude;
-  const demoOverrideLng = demo?.configOverrides.longitude;
-  const demoOverrideVenueName = demo?.configOverrides.venueName;
-  const demoOverrideVenueAddress = demo?.configOverrides.venueAddress;
-  const demoArchetype = demo?.archetype;
+  const hasDemoConfig = Boolean(demo?.isDemoMode || demoOverrides?.config);
+  const effectiveConfig = useEffectiveDemoSiteConfig({
+    venueName: venue?.name,
+    venueAddress: venue?.address,
+    latitude: venue?.latitude ?? defaultCenter?.[0],
+    longitude: venue?.longitude ?? defaultCenter?.[1],
+    timezone,
+  });
 
-  const staticOverrideLat = demoOverrides?.config?.latitude;
-  const staticOverrideLng = demoOverrides?.config?.longitude;
-  const staticOverrideVenueName = demoOverrides?.config?.venueName;
-  const staticOverrideVenueAddress = demoOverrides?.config?.venueAddress;
-  const hasStaticOverrideConfig = Boolean(demoOverrides?.config);
+  const effectiveConfigLat = effectiveConfig.latitude;
+  const effectiveConfigLng = effectiveConfig.longitude;
+  const hasValidDemoCoords =
+    hasDemoConfig && hasValidCoordinates(effectiveConfigLat, effectiveConfigLng);
+  const effectiveConfigVenueName = isNonPlaceholderVenueText(effectiveConfig.venueName)
+    ? effectiveConfig.venueName.trim()
+    : venueName || 'Wedding Venue';
+  const effectiveConfigVenueAddress =
+    formatVenueStreetAddress(effectiveConfig) || venueAddress || '';
 
   const effectiveCenter = useMemo<[number, number] | undefined>(() => {
-    if (isDemoMode) {
-      if (
-        typeof demoOverrideLat === 'number' &&
-        typeof demoOverrideLng === 'number' &&
-        Number.isFinite(demoOverrideLat) &&
-        Number.isFinite(demoOverrideLng) &&
-        (demoOverrideLat !== 0 || demoOverrideLng !== 0)
-      ) {
-        return [demoOverrideLat, demoOverrideLng];
-      }
-      if (demoArchetype === 'destination') {
-        return [25.7743, -80.1304];
-      }
-      if (demoArchetype === 'romantic') {
-        return [38.2975, -122.2869];
-      }
-    } else if (
-      hasStaticOverrideConfig &&
-      typeof staticOverrideLat === 'number' &&
-      typeof staticOverrideLng === 'number' &&
-      Number.isFinite(staticOverrideLat) &&
-      Number.isFinite(staticOverrideLng) &&
-      (staticOverrideLat !== 0 || staticOverrideLng !== 0)
+    if (
+      hasValidDemoCoords &&
+      typeof effectiveConfigLat === 'number' &&
+      typeof effectiveConfigLng === 'number'
     ) {
-      return [staticOverrideLat, staticOverrideLng];
+      return [effectiveConfigLat, effectiveConfigLng];
     }
 
     if (hasDefaultCenter && typeof defaultCenterLat === 'number' && typeof defaultCenterLng === 'number') {
@@ -169,63 +161,25 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
 
     return undefined;
   }, [
-    isDemoMode,
-    demoOverrideLat,
-    demoOverrideLng,
-    demoArchetype,
-    hasStaticOverrideConfig,
-    staticOverrideLat,
-    staticOverrideLng,
+    hasValidDemoCoords,
+    effectiveConfigLat,
+    effectiveConfigLng,
     hasDefaultCenter,
     defaultCenterLat,
     defaultCenterLng,
   ]);
 
   const effectiveVenue = useMemo<VenueMapPin | null | undefined>(() => {
-    if (isDemoMode) {
-      if (
-        typeof demoOverrideLat === 'number' &&
-        typeof demoOverrideLng === 'number' &&
-        Number.isFinite(demoOverrideLat) &&
-        Number.isFinite(demoOverrideLng) &&
-        (demoOverrideLat !== 0 || demoOverrideLng !== 0)
-      ) {
-        return {
-          name: demoOverrideVenueName?.trim() || venueName || 'Wedding Venue',
-          address: demoOverrideVenueAddress?.trim() || venueAddress || '',
-          latitude: demoOverrideLat,
-          longitude: demoOverrideLng,
-        };
-      }
-      if (demoArchetype === 'destination') {
-        return {
-          name: 'Oceanview Palms Beachfront Pavilion',
-          address: '450 Ocean Drive, Miami Beach, FL 33139',
-          latitude: 25.7743,
-          longitude: -80.1304,
-        };
-      }
-      if (demoArchetype === 'romantic') {
-        return {
-          name: 'Willow Creek Botanical Arbor',
-          address: '1120 Silverado Trail, Napa, CA 94558',
-          latitude: 38.2975,
-          longitude: -122.2869,
-        };
-      }
-    } else if (
-      hasStaticOverrideConfig &&
-      typeof staticOverrideLat === 'number' &&
-      typeof staticOverrideLng === 'number' &&
-      Number.isFinite(staticOverrideLat) &&
-      Number.isFinite(staticOverrideLng) &&
-      (staticOverrideLat !== 0 || staticOverrideLng !== 0)
+    if (
+      hasValidDemoCoords &&
+      typeof effectiveConfigLat === 'number' &&
+      typeof effectiveConfigLng === 'number'
     ) {
       return {
-        name: staticOverrideVenueName?.trim() || venueName || 'Wedding Venue',
-        address: staticOverrideVenueAddress?.trim() || venueAddress || '',
-        latitude: staticOverrideLat,
-        longitude: staticOverrideLng,
+        name: effectiveConfigVenueName,
+        address: effectiveConfigVenueAddress,
+        latitude: effectiveConfigLat,
+        longitude: effectiveConfigLng,
       };
     }
 
@@ -240,17 +194,11 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
       longitude: venueLng,
     };
   }, [
-    isDemoMode,
-    demoOverrideLat,
-    demoOverrideLng,
-    demoOverrideVenueName,
-    demoOverrideVenueAddress,
-    demoArchetype,
-    hasStaticOverrideConfig,
-    staticOverrideLat,
-    staticOverrideLng,
-    staticOverrideVenueName,
-    staticOverrideVenueAddress,
+    hasValidDemoCoords,
+    effectiveConfigLat,
+    effectiveConfigLng,
+    effectiveConfigVenueName,
+    effectiveConfigVenueAddress,
     hasVenueProp,
     isVenueNull,
     venueName,
@@ -283,9 +231,7 @@ const ThingsToDoList: React.FC<ThingsToDoListProps> = ({
     effectiveCenterLng,
   ]);
 
-  const effectiveTimezone =
-    (demo?.isDemoMode ? demo.configOverrides.timezone : demoOverrides?.config?.timezone) ??
-    timezone;
+  const effectiveTimezone = effectiveConfig.timezone ?? timezone;
 
   const filterStatusMessage =
     selectedCategories.length > 0
