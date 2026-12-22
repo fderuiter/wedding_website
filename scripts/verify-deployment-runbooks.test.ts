@@ -379,9 +379,17 @@ describe('verify-deployment-runbooks', () => {
         .readFileSync(composePath, 'utf8')
         .replace('127.0.0.1:${DB_PORT:-5432}:5432', '${DB_PORT:-5432}:5432')
         .replace(/\$\{CONTAINER_DATABASE_URL:-/g, '${DATABASE_URL:-')
-        .replace('${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}', '${ADMIN_PASSWORD:-scrypt:c2FsdA==:aGFzaA==}')
+        .replace('${ADMIN_PASSWORD:-}', '${ADMIN_PASSWORD:-scrypt:c2FsdA==:aGFzaA==}')
         .replace('E2E_TEST: ${E2E_TEST:-false}', 'E2E_TEST: ${E2E_TEST:-true}')
         .replace('      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}\n', '')
+    );
+
+    const rolloutComposePath = path.join(tempDir, 'docker-compose.rollout.yml');
+    fs.writeFileSync(
+      rolloutComposePath,
+      fs
+        .readFileSync(rolloutComposePath, 'utf8')
+        .replace('${ADMIN_PASSWORD:-}', '${ADMIN_PASSWORD:-fallback-secret}')
     );
 
     const ciComposePath = path.join(tempDir, 'docker-compose.ci.yml');
@@ -408,12 +416,53 @@ describe('verify-deployment-runbooks', () => {
         expect.stringContaining(
           'docker-compose.yml: `app` service must scope container `DATABASE_URL` overrides via `${CONTAINER_DATABASE_URL:-...}`'
         ),
-        expect.stringContaining('docker-compose.yml: Must require explicit operator value via ${ADMIN_PASSWORD:?...}'),
+        expect.stringContaining(
+          'docker-compose.yml: `app` service must forward `ADMIN_PASSWORD` with an empty default (`${ADMIN_PASSWORD:-}`)'
+        ),
+        expect.stringContaining(
+          'docker-compose.yml: Must not define a non-empty default fallback (${ADMIN_PASSWORD:-...}) for secret "ADMIN_PASSWORD"'
+        ),
+        expect.stringContaining(
+          'docker-compose.rollout.yml: `app-standby` service must forward `ADMIN_PASSWORD` with an empty default (`${ADMIN_PASSWORD:-}`)'
+        ),
+        expect.stringContaining(
+          'docker-compose.rollout.yml: Must not define a non-empty default fallback (${ADMIN_PASSWORD:-...}) for secret "ADMIN_PASSWORD"'
+        ),
         expect.stringContaining('docker-compose.yml: Must not contain invalid 4-byte placeholder hash'),
         expect.stringContaining('docker-compose.yml: `app` service must set `E2E_TEST: ${E2E_TEST:-false}`'),
         expect.stringContaining('docker-compose.yml: `app` service environment must forward runtime variable "STRIPE_SECRET_KEY"'),
         expect.stringContaining('docker-compose.ci.yml: `app` service must isolate `E2E_TEST: ${E2E_TEST:-true}`'),
         expect.stringContaining('docs/deployment/docker-vps.md: Must not document invalid 4-byte placeholder hash'),
+      ])
+    );
+  });
+
+  it('rejects unconditional ADMIN_PASSWORD :? guards in docker-compose.yml and docker-compose.rollout.yml', () => {
+    const composePath = path.join(tempDir, 'docker-compose.yml');
+    fs.writeFileSync(
+      composePath,
+      fs
+        .readFileSync(composePath, 'utf8')
+        .replace('${ADMIN_PASSWORD:-}', '${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}')
+    );
+
+    const rolloutComposePath = path.join(tempDir, 'docker-compose.rollout.yml');
+    fs.writeFileSync(
+      rolloutComposePath,
+      fs
+        .readFileSync(rolloutComposePath, 'utf8')
+        .replace('${ADMIN_PASSWORD:-}', '${ADMIN_PASSWORD:?ADMIN_PASSWORD is required}')
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          'docker-compose.yml: `app` service must forward `ADMIN_PASSWORD` with an empty default (`${ADMIN_PASSWORD:-}`)'
+        ),
+        expect.stringContaining(
+          'docker-compose.rollout.yml: `app-standby` service must forward `ADMIN_PASSWORD` with an empty default (`${ADMIN_PASSWORD:-}`)'
+        ),
       ])
     );
   });

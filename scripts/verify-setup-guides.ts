@@ -876,7 +876,7 @@ export function verifySetupGuides(
   }
 
   // Validate hardened docker-compose.yml required-secret guards and isolated docker-compose.ci.yml overrides
-  for (const requiredSecret of ['DB_PASSWORD', 'ADMIN_PASSWORD', 'GUEST_PASSCODE', 'GUEST_SESSION_SECRET']) {
+  for (const requiredSecret of ['DB_PASSWORD', 'GUEST_PASSCODE', 'GUEST_SESSION_SECRET']) {
     if (!new RegExp(`\\$\\{${requiredSecret}:\\?`).test(composeRaw)) {
       errors.push(
         `docker-compose.yml: Must require explicit operator value via \${${requiredSecret}:?...}`
@@ -885,6 +885,22 @@ export function verifySetupGuides(
     if (new RegExp(`\\$\\{${requiredSecret}:-`).test(composeRaw)) {
       errors.push(
         `docker-compose.yml: Must not declare default fallback secret \${${requiredSecret}:-...}`
+      );
+    }
+  }
+  for (const adminAuthVar of ['ADMIN_PASSWORD', 'ADMIN_SETUP_TOKEN', 'ADMIN_SESSION_SECRET']) {
+    if (
+      !new RegExp(`^\\s*${adminAuthVar}:\\s*\\$\\{${adminAuthVar}:-\\}\\s*(?:#.*)?$`, 'm').test(
+        composeRaw
+      )
+    ) {
+      errors.push(
+        `docker-compose.yml: Must forward ${adminAuthVar} with an empty default (\${${adminAuthVar}:-}) and no non-empty fallback value`
+      );
+    }
+    if (new RegExp(`\\$\\{${adminAuthVar}:-[^}]+\\}`).test(composeRaw)) {
+      errors.push(
+        `docker-compose.yml: Must not declare non-empty default fallback secret \${${adminAuthVar}:-...}`
       );
     }
   }

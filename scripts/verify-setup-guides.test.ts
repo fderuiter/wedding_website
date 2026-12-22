@@ -444,6 +444,7 @@ describe('verify-setup-guides contract check', () => {
       fs
         .readFileSync(composePath, 'utf8')
         .replace('${DB_PASSWORD:?DB_PASSWORD is required}', '${DB_PASSWORD:-wedding123}')
+        .replace('${ADMIN_PASSWORD:-}', '${ADMIN_PASSWORD:-fallback-secret}')
         .replace('127.0.0.1:${DB_PORT:-5432}:5432', '${DB_PORT:-5432}:5432')
     );
 
@@ -482,6 +483,12 @@ describe('verify-setup-guides contract check', () => {
     expect(errors).toEqual(
       expect.arrayContaining([
         expect.stringContaining('docker-compose.yml: Must not declare default fallback secret ${DB_PASSWORD:-...}'),
+        expect.stringContaining(
+          'docker-compose.yml: Must forward ADMIN_PASSWORD with an empty default (${ADMIN_PASSWORD:-})'
+        ),
+        expect.stringContaining(
+          'docker-compose.yml: Must not declare non-empty default fallback secret ${ADMIN_PASSWORD:-...}'
+        ),
         expect.stringContaining('docker-compose.yml: Must bind PostgreSQL strictly to 127.0.0.1:${DB_PORT:-5432}:5432'),
         expect.stringContaining(
           'scripts/test-container.mjs: Must pass "--env-file .env.ci" with isolated "docker-compose.ci.yml" override manifest'
