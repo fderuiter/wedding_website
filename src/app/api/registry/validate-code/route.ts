@@ -26,7 +26,8 @@ type InvitationLookupResult =
   };
 
 async function findActiveInvitationCode(
-  rawCodeInput: string | undefined | null
+  rawCodeInput: string | undefined | null,
+  includeMembers = false
 ): Promise<InvitationLookupResult> {
   const rawCode = rawCodeInput?.trim() || '';
   const code = rawCode.toUpperCase();
@@ -39,9 +40,18 @@ async function findActiveInvitationCode(
     throw new ApiError(400, `Code must be at most ${MAX_PASSWORD_LENGTH} characters.`);
   }
 
-  const invite = await prisma.invitationCode.findUnique({
-    where: { code },
-  });
+  const invite = includeMembers
+    ? await prisma.invitationCode.findUnique({
+      where: { code },
+      include: {
+        members: {
+          orderBy: { displayOrder: 'asc' },
+        },
+      },
+    })
+    : await prisma.invitationCode.findUnique({
+      where: { code },
+    });
 
   if (!invite || invite.isSample || hasAddressCollectionTag(invite.partyTags)) {
     const isProduction = (process.env.NODE_ENV || env.NODE_ENV) === 'production';
@@ -79,7 +89,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     throw new ApiError(400, parsed.error.issues[0]?.message || 'Code is required.');
   }
 
-  const lookup = await findActiveInvitationCode(parsed.data.code);
+  const lookup = await findActiveInvitationCode(parsed.data.code, includeBootstrap);
   if (lookup.kind === 'shared_passcode') {
     return NextResponse.json(
       {

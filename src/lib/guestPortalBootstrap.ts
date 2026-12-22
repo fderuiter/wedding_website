@@ -2,12 +2,19 @@ import type { NextRequest } from 'next/server';
 import { subEventService } from '@/features/sub-events';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
-import { getHydratedGuestInvitation } from '@/lib/requestContext';
+import { prisma } from '@/lib/prisma';
+import {
+  buildHydratedGuestInvitation,
+  getHydratedGuestInvitation,
+  setHydratedGuestInvitation,
+} from '@/lib/requestContext';
+import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   isBootstrapFlagEnabled,
   type GuestBootstrapHouseholdMember,
   type GuestWorkspaceBootstrapSnapshot,
 } from '@/types/guestBootstrap';
+import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { parseExtraFields } from '@/utils/extraFields';
 import { evaluateRsvpCutoff } from '@/utils/rsvpDeadline';
 import type { RsvpDraftData } from '@/utils/rsvpPrompts';
@@ -51,7 +58,40 @@ export async function buildGuestWorkspaceBootstrap(
   request?: NextRequest
 ): Promise<GuestWorkspaceBootstrapSnapshot> {
   const normalizedCode = code.trim().toUpperCase();
-  const hydrated = getHydratedGuestInvitation(normalizedCode, request);
+  let hydrated = getHydratedGuestInvitation(normalizedCode, request);
+
+  if (!hydrated && normalizedCode && !isStaticExportBuild()) {
+    const delegate = (
+      prisma as unknown as {
+        invitationCode?: {
+          findUnique?: (args: {
+            where: { code: string; isSample: boolean };
+            include: { members: { orderBy: { displayOrder: 'asc' } } };
+          }) => Promise<Record<string, unknown> | null | undefined>;
+        };
+      }
+    )?.invitationCode;
+
+    if (typeof delegate?.findUnique === 'function') {
+      const invite = await delegate.findUnique({
+        where: { code: normalizedCode, isSample: false },
+        include: {
+          members: {
+            orderBy: { displayOrder: 'asc' },
+          },
+        },
+      });
+
+      if (invite && invite.isSample !== true && !hasAddressCollectionTag(invite.partyTags)) {
+        const resolvedGuestName =
+          typeof invite.guestName === 'string' && invite.guestName.trim()
+            ? invite.guestName
+            : '';
+        hydrated = buildHydratedGuestInvitation(invite, normalizedCode, resolvedGuestName);
+        setHydratedGuestInvitation(hydrated, request);
+      }
+    }
+  }
 
   const [
     events,

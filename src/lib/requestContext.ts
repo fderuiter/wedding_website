@@ -110,6 +110,62 @@ function toNullableString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+function normalizeHydratedMembers(
+  rawMembers: unknown,
+  fallbackInvitationCodeId: string
+): HydratedGuestHouseholdMember[] | undefined {
+  if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+    return undefined;
+  }
+
+  const normalized: HydratedGuestHouseholdMember[] = [];
+  for (let idx = 0; idx < rawMembers.length; idx += 1) {
+    const entry = rawMembers[idx];
+    if (!entry || typeof entry !== 'object') {
+      return undefined;
+    }
+    const record = entry as Record<string, unknown>;
+    if (typeof record.id !== 'string' || !record.id.trim()) {
+      return undefined;
+    }
+    const role =
+      record.role === 'PRIMARY' ||
+      record.role === 'PARTNER' ||
+      record.role === 'CHILD' ||
+      record.role === 'PLUS_ONE'
+        ? record.role
+        : 'PRIMARY';
+
+    normalized.push({
+      id: record.id,
+      invitationCodeId:
+        typeof record.invitationCodeId === 'string' && record.invitationCodeId.trim()
+          ? record.invitationCodeId
+          : fallbackInvitationCodeId,
+      fullName: typeof record.fullName === 'string' ? record.fullName : '',
+      firstName: toNullableString(record.firstName),
+      lastName: toNullableString(record.lastName),
+      role,
+      email: toNullableString(record.email),
+      phone: toNullableString(record.phone),
+      dietaryNotes: toNullableString(record.dietaryNotes),
+      tags: Array.isArray(record.tags)
+        ? record.tags.filter((tag): tag is string => typeof tag === 'string')
+        : [],
+      displayOrder:
+        typeof record.displayOrder === 'number' && Number.isFinite(record.displayOrder)
+          ? record.displayOrder
+          : idx,
+      seatNumber:
+        typeof record.seatNumber === 'number' && Number.isFinite(record.seatNumber)
+          ? record.seatNumber
+          : null,
+    });
+  }
+
+  return normalized;
+}
+
 export function buildHydratedGuestInvitation(
   raw: Record<string, unknown>,
   fallbackCode: string,
@@ -118,6 +174,7 @@ export function buildHydratedGuestInvitation(
   const normalizedCode = (typeof raw.code === 'string' && raw.code.trim() ? raw.code : fallbackCode)
     .trim()
     .toUpperCase();
+  const rawId = typeof raw.id === 'string' ? raw.id : '';
   const rawPartyTags = Array.isArray(raw.partyTags)
     ? raw.partyTags.filter((tag): tag is string => typeof tag === 'string')
     : [];
@@ -131,9 +188,10 @@ export function buildHydratedGuestInvitation(
       : typeof raw.usedAt === 'string' && !Number.isNaN(Date.parse(raw.usedAt))
         ? new Date(raw.usedAt)
         : null;
+  const hydratedMembers = normalizeHydratedMembers(raw.members, rawId);
 
   return {
-    id: typeof raw.id === 'string' ? raw.id : '',
+    id: rawId,
     code: normalizedCode,
     guestName: resolvedGuestName,
     householdName: toNullableString(raw.householdName),
@@ -155,6 +213,7 @@ export function buildHydratedGuestInvitation(
     zipCode: toNullableString(raw.zipCode),
     country: toNullableString(raw.country),
     isSample: Boolean(raw.isSample),
+    ...(hydratedMembers ? { members: hydratedMembers } : {}),
   };
 }
 
