@@ -486,7 +486,7 @@ describe('Navbar Component - Active aria-current Accessibility & Theme Tokens', 
     helpButton.focus();
     fireEvent.click(helpButton);
 
-    const dialog = screen.getByRole('dialog', { name: /Guest Help & Support/i });
+    const dialog = await screen.findByRole('dialog', { name: /Guest Help & Support/i });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByText(/Event RSVPs & Severe Allergy Notes/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /hosts@example\.com/i })).toBeInTheDocument();

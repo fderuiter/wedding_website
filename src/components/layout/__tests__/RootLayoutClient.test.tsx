@@ -253,7 +253,7 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
     }
   });
 
-  it('provides GuestHelpProvider so child route triggers open the shared modal with config contactEmail', () => {
+  it('provides GuestHelpProvider so child route triggers open the shared modal with config contactEmail', async () => {
     mockPathname = '/guest';
     const { GuestHelpTrigger } = jest.requireActual('@/components/guest/GuestHelpModal');
     const { fireEvent } = jest.requireActual('@testing-library/react');
@@ -265,7 +265,7 @@ describe('RootLayoutClient Standalone Presentation Suppression & Landmark Delega
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Need Help\?/i }));
-    expect(screen.getByRole('dialog', { name: /Guest Help & Support/i })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: /Guest Help & Support/i })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /couple@example\.com/i })).toBeInTheDocument();
   });
 

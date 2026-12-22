@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { useEffect } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
@@ -25,7 +27,7 @@ import {
   type GuestHelpTriggerProps,
 } from '../GuestHelpModal';
 
-function renderOpenHelpDialog(
+async function renderOpenHelpDialog(
   config?: GuestHelpConfig | null,
   initialCategory: GuestHelpCategory = 'passcode'
 ) {
@@ -40,6 +42,7 @@ function renderOpenHelpDialog(
 
   const utils = render(buildTree(config, initialCategory));
   fireEvent.click(screen.getByRole('button', { name: /Open Guest Help/i }));
+  await screen.findByRole('dialog');
 
   return {
     container: utils.container,
@@ -56,8 +59,8 @@ function renderOpenHelpDialog(
 }
 
 describe('GuestHelpModal sanitization helpers', () => {
-  it('strips HTML tags, angle brackets, URI schemes, and control characters from config strings rendered in the dialog', () => {
-    renderOpenHelpDialog({
+  it('strips HTML tags, angle brackets, URI schemes, and control characters from config strings rendered in the dialog', async () => {
+    await renderOpenHelpDialog({
       partner1Name: '  <script>alert("xss")</script>Alex\r\n  ',
       partner2Name: 'Taylor <img src=x onerror=alert(1)>',
       faqs: [
@@ -147,7 +150,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
 
     fireEvent.click(trigger);
 
-    const dialog = screen.getByRole('dialog', { name: /Guest Help & Support/i });
+    const dialog = await screen.findByRole('dialog', { name: /Guest Help & Support/i });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
 
     // Focus moves immediately to the first interactive element inside the dialog
@@ -171,8 +174,8 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     });
   });
 
-  it('renders passcode, dietary, and registry tabs with keyboard roving navigation', () => {
-    renderOpenHelpDialog(sampleConfig, 'passcode');
+  it('renders passcode, dietary, and registry tabs with keyboard roving navigation', async () => {
+    await renderOpenHelpDialog(sampleConfig, 'passcode');
 
     const passcodeTab = screen.getByRole('tab', { name: /Invitation Code/i });
     const dietaryTab = screen.getByRole('tab', { name: /RSVP & Dietary/i });
@@ -205,8 +208,8 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     expect(document.activeElement).toBe(passcodeTab);
   });
 
-  it('renders host email and telephone links from configuration and fallback when absent', () => {
-    const { rerenderConfig } = renderOpenHelpDialog(sampleConfig);
+  it('renders host email and telephone links from configuration and fallback when absent', async () => {
+    const { rerenderConfig } = await renderOpenHelpDialog(sampleConfig);
 
     const emailLink = screen.getByRole('link', { name: /couple@example\.com/i });
     expect(emailLink).toHaveAttribute(
@@ -224,7 +227,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     ).toBeInTheDocument();
   });
 
-  it('sanitizes malicious configuration strings and supports programmatic useGuestHelp hook', () => {
+  it('sanitizes malicious configuration strings and supports programmatic useGuestHelp hook', async () => {
     function CustomConsumer() {
       const { openHelp } = useGuestHelp();
       return (
@@ -248,7 +251,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Open Dietary Help/i }));
-    const dialog = screen.getByRole('dialog');
+    const dialog = await screen.findByRole('dialog');
     expect(dialog.innerHTML).not.toContain('<script>');
     expect(dialog.innerHTML).not.toContain('<img');
     expect(within(dialog).getByText(/Jordan & evil\(\)Casey's celebration/i)).toBeInTheDocument();
@@ -256,7 +259,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('passes automated jest-axe WCAG 2.1 AA accessibility checks across tabs', async () => {
-    const { container } = renderOpenHelpDialog(sampleConfig);
+    const { container } = await renderOpenHelpDialog(sampleConfig);
 
     expect(await axe(container)).toHaveNoViolations();
 
@@ -268,7 +271,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('displays the formatted active RSVP deadline while open and shows closed guidance linking to host contacts once RSVPs close', async () => {
-    const { container, rerenderConfig } = renderOpenHelpDialog(
+    const { container, rerenderConfig } = await renderOpenHelpDialog(
       {
         ...sampleConfig,
         rsvpOpen: true,
@@ -314,8 +317,8 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('explains companion full names, structured entrée menus, custom prompts, and severe allergies in both open and closed RSVP states', () => {
-    const { rerenderConfig } = renderOpenHelpDialog(
+  it('explains companion full names, structured entrée menus, custom prompts, and severe allergies in both open and closed RSVP states', async () => {
+    const { rerenderConfig } = await renderOpenHelpDialog(
       { ...sampleConfig, rsvpOpen: true, isRsvpOpen: true },
       'dietary'
     );
@@ -340,7 +343,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     ).toBeInTheDocument();
   });
 
-  it('propagates live RSVP closed config overrides from GuestHelpTrigger to GuestHelpProvider', () => {
+  it('propagates live RSVP closed config overrides from GuestHelpTrigger to GuestHelpProvider', async () => {
     render(
       <GuestHelpProvider
         pathname="/guest"
@@ -361,12 +364,12 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Host Contact Details & Help/i }));
 
-    expect(screen.getByTestId('help-modal-rsvp-closed')).toBeInTheDocument();
+    expect(await screen.findByTestId('help-modal-rsvp-closed')).toBeInTheDocument();
     expect(screen.getByText('Online RSVPs closed at midnight.')).toBeInTheDocument();
   });
 
   it('hides Wedding Q&A tab when no visible FAQs exist and renders it with sanitized links, roving tab order, and zero axe violations when couple FAQs exist', async () => {
-    const { container, rerenderConfig } = renderOpenHelpDialog({ ...sampleConfig, faqs: [] });
+    const { container, rerenderConfig } = await renderOpenHelpDialog({ ...sampleConfig, faqs: [] });
 
     expect(screen.queryByRole('tab', { name: /Wedding Q&A/i })).not.toBeInTheDocument();
 
@@ -422,7 +425,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     expect(await axe(container)).toHaveNoViolations();
   });
 
-  it('preserves global couple FAQs in GuestHelpProvider when GuestHelpTrigger supplies page config without faqs', () => {
+  it('preserves global couple FAQs in GuestHelpProvider when GuestHelpTrigger supplies page config without faqs', async () => {
     render(
       <GuestHelpProvider
         pathname="/guest"
@@ -451,7 +454,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /Need Passcode Help\?/i }));
-    const faqTab = screen.getByRole('tab', { name: /Wedding Q&A/i });
+    const faqTab = await screen.findByRole('tab', { name: /Wedding Q&A/i });
     fireEvent.click(faqTab);
     expect(screen.getByText('Are children invited?')).toBeInTheDocument();
   });
@@ -469,7 +472,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     }) as unknown as typeof fetch;
 
     try {
-      const { container, rerenderConfig } = renderOpenHelpDialog(
+      const { container, rerenderConfig } = await renderOpenHelpDialog(
         { ...sampleConfig, isMessagingActive: false },
         'passcode'
       );
@@ -522,7 +525,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     }
   });
 
-  it('skips FAQ link tokenization and network requests while closed, and parses each FAQ in a single pass when opened', () => {
+  it('skips FAQ link tokenization and network requests while closed, and parses each FAQ in a single pass when opened', async () => {
     const tokenizeMock = jest.mocked(tokenizeSafeLinks);
     tokenizeMock.mockClear();
     const originalFetch = global.fetch;
@@ -571,6 +574,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
 
       // Opening modal parses each FAQ item exactly once (single pass)
       fireEvent.click(screen.getByRole('button', { name: /Open Help/i }));
+      await screen.findByRole('dialog');
       expect(tokenizeMock).toHaveBeenCalledTimes(2);
       expect(fetchMock).not.toHaveBeenCalled();
     } finally {
@@ -638,7 +642,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     }
   });
 
-  it('uses FAQs synced via syncLiveConfig on the homepage without issuing a GET /api/faqs request', () => {
+  it('uses FAQs synced via syncLiveConfig on the homepage without issuing a GET /api/faqs request', async () => {
     const originalFetch = global.fetch;
     const fetchMock = jest.fn();
     global.fetch = fetchMock as unknown as typeof fetch;
@@ -677,7 +681,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
       );
 
       fireEvent.click(screen.getByRole('button', { name: /Open Help/i }));
-      const faqTab = screen.getByRole('tab', { name: /Wedding Q&A/i });
+      const faqTab = await screen.findByRole('tab', { name: /Wedding Q&A/i });
       fireEvent.click(faqTab);
 
       expect(screen.getByText('Are kids invited?')).toBeInTheDocument();
@@ -688,7 +692,7 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
   });
 
   it('links every tab aria-controls to a mounted shared SegmentedTabPanel across 3-tab and 4-tab FAQ modes with zero axe violations', async () => {
-    const { container } = renderOpenHelpDialog(
+    const { container } = await renderOpenHelpDialog(
       {
         ...sampleConfig,
         faqs: [
@@ -722,5 +726,173 @@ describe('GuestHelpModal component & WAI-ARIA compliance', () => {
     expect(panel).toHaveAttribute('aria-labelledby', faqTab.getAttribute('id'));
 
     expect(await axe(container)).toHaveNoViolations();
+  });
+});
+
+describe('GuestHelpModal dynamic split, intent preload, and triggerRef focus restoration', () => {
+  it('registers GuestHelpDialog behind next/dynamic with ssr: false, loading: () => null, and zero heavy static runtime imports', () => {
+    const shellSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/guest/GuestHelpModal.tsx'),
+      'utf8'
+    );
+
+    expect(shellSource).toContain("import dynamic from 'next/dynamic'");
+    expect(shellSource).toContain("import('./GuestHelpDialog').then((mod) => mod.GuestHelpDialog)");
+    expect(shellSource).toMatch(/ssr:\s*false/);
+    expect(shellSource).toMatch(/loading:\s*\(\)\s*=>\s*null/);
+
+    const staticRuntimeImportSpecifiers = Array.from(
+      shellSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+      (match) => match[1]
+    );
+
+    const forbiddenSpecifiers = [
+      '@tanstack/react-query',
+      'Dialog',
+      'Button',
+      'SegmentedTabs',
+      'ThemeProvider',
+      'rsvpDeadline',
+      'dateTime',
+      'linkifyText',
+      'basePath',
+      'GuestSignInLinkRecovery',
+      'GuestHelpDialog',
+      'zod',
+    ];
+    for (const specifier of staticRuntimeImportSpecifiers) {
+      for (const forbidden of forbiddenSpecifiers) {
+        expect(specifier).not.toContain(forbidden);
+      }
+    }
+
+    expect(shellSource).toContain('function preloadGuestHelpDialog()');
+    expect(shellSource).toMatch(
+      /\.catch\(\(\)\s*=>\s*\{[\s\S]*?hasPrefetchedGuestHelpDialog\s*=\s*false;[\s\S]*?guestHelpDialogPrefetchPromise\s*=\s*null;[\s\S]*?\}\)/
+    );
+  });
+
+  it('idempotently caches preloadGuestHelpDialog and resets its guard flag after a transient import failure', async () => {
+    let importAttempts = 0;
+    let dynamicOptions: { ssr?: boolean; loading?: () => React.ReactNode } | undefined;
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('next/dynamic', () => ({
+        __esModule: true,
+        default: (
+          _loader: () => Promise<unknown>,
+          options?: { ssr?: boolean; loading?: () => React.ReactNode }
+        ) => {
+          dynamicOptions = options;
+          return function MockDynamicGuestHelpDialog() {
+            return null;
+          };
+        },
+      }));
+
+      jest.doMock('../GuestHelpDialog', () => {
+        importAttempts += 1;
+        if (importAttempts === 1) {
+          throw new Error('Transient chunk load error');
+        }
+        return {
+          __esModule: true,
+          GuestHelpDialog: () => null,
+        };
+      });
+
+      const { GuestHelpTrigger: IsolatedTrigger } = await import('../GuestHelpModal');
+      const onPointerEnter = jest.fn();
+      const onMouseEnter = jest.fn();
+      const onFocus = jest.fn();
+
+      render(
+        <IsolatedTrigger
+          label="Prefetch Help"
+          onPointerEnter={onPointerEnter}
+          onMouseEnter={onMouseEnter}
+          onFocus={onFocus}
+        />
+      );
+
+      const trigger = screen.getByRole('button', { name: /Prefetch Help/i });
+
+      // First hover triggers import attempt #1 which fails; .catch() resets the guard flag
+      fireEvent.pointerEnter(trigger);
+      await waitFor(() => {
+        expect(importAttempts).toBe(1);
+      });
+      expect(onPointerEnter).toHaveBeenCalledTimes(1);
+
+      // Second hover retries because the failed attempt reset the guard flag
+      fireEvent.mouseEnter(trigger);
+      await waitFor(() => {
+        expect(importAttempts).toBe(2);
+      });
+      expect(onMouseEnter).toHaveBeenCalledTimes(1);
+
+      // Subsequent focus reuses the cached promise without a third import attempt
+      fireEvent.focus(trigger);
+      await waitFor(() => {
+        expect(onFocus).toHaveBeenCalledTimes(1);
+      });
+      expect(importAttempts).toBe(2);
+    });
+
+    expect(dynamicOptions?.ssr).toBe(false);
+    expect(dynamicOptions?.loading?.()).toBeNull();
+  });
+
+  it('restores focus via triggerRef for standalone GuestHelpTrigger and when onTrigger blurs focus before async mount', async () => {
+    // 1. Standalone GuestHelpTrigger without GuestHelpProvider
+    const { unmount } = render(
+      <GuestHelpTrigger
+        label="Standalone Help"
+        defaultCategory="passcode"
+        config={{ contactEmail: 'standalone@example.com' }}
+      />
+    );
+
+    const standaloneTrigger = screen.getByRole('button', { name: /Standalone Help/i });
+    standaloneTrigger.focus();
+    fireEvent.click(standaloneTrigger);
+
+    await screen.findByRole('dialog', { name: /Guest Help & Support/i });
+    expect(screen.getByRole('link', { name: /standalone@example\.com/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.activeElement).toBe(standaloneTrigger);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+    unmount();
+
+    // 2. Provider trigger whose onTrigger blurs activeElement before dialog mounts
+    render(
+      <GuestHelpProvider config={{ contactEmail: 'drawer@example.com' }} pathname="/guest">
+        <GuestHelpTrigger
+          label="Drawer Help"
+          variant="mobileNav"
+          onTrigger={() => {
+            if (document.activeElement instanceof HTMLElement) {
+              document.activeElement.blur();
+            }
+          }}
+        />
+      </GuestHelpProvider>
+    );
+
+    const drawerTrigger = screen.getByRole('button', { name: /Drawer Help/i });
+    drawerTrigger.focus();
+    expect(document.activeElement).toBe(drawerTrigger);
+
+    fireEvent.click(drawerTrigger);
+    await screen.findByRole('dialog', { name: /Guest Help & Support/i });
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(document.activeElement).toBe(drawerTrigger);
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
   });
 });
