@@ -12,6 +12,11 @@ global.fetch = globalFetch;
 describe('GuestAddressCollectPage (/guest/collect)', () => {
   beforeEach(() => {
     globalFetch.mockReset();
+    window.sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    window.sessionStorage.clear();
   });
 
   test('renders form with all inputs and submit button', () => {
@@ -697,5 +702,121 @@ describe('GuestAddressCollectPage (/guest/collect)', () => {
     expect(guestNameInput).toHaveAttribute('aria-invalid', 'true');
     expect(partnerEmail).toHaveAttribute('aria-invalid', 'true');
     expect(document.activeElement).toBe(guestNameInput);
+  });
+
+  test('persists draft in sessionStorage without honeypot, registers beforeunload guard when dirty, and clears draft on submit success and reset', async () => {
+    const addEventSpy = jest.spyOn(window, 'addEventListener');
+    const { unmount } = render(<GuestAddressCollectPage />);
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Eleanor Vance' } });
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), {
+      target: { value: '123 Main Street' },
+    });
+    fireEvent.change(screen.getByLabelText(/City/i), { target: { value: 'San Francisco' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CA' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '94102' } });
+    fireEvent.click(screen.getByTestId('collect-add-partner-button'));
+    fireEvent.change(screen.getByLabelText(/Partner Full Name/i), {
+      target: { value: 'Arthur Vance' },
+    });
+    fireEvent.click(screen.getByTestId('collect-add-child-button'));
+    fireEvent.change(screen.getByLabelText(/Child #1 Full Name/i), {
+      target: { value: 'Clara Vance' },
+    });
+
+    // Populate honeypot and confirm it is never persisted to sessionStorage
+    const honeypotInput = document.getElementById('website') as HTMLInputElement;
+    fireEvent.change(honeypotInput, { target: { value: 'https://bot.invalid' } });
+
+    await waitFor(() => {
+      const raw = window.sessionStorage.getItem('wedding_public_address_collect_draft_v1');
+      expect(raw).toBeTruthy();
+      expect(raw).not.toContain('bot.invalid');
+      expect(raw).not.toContain('"website"');
+    });
+
+    expect(
+      addEventSpy.mock.calls.some(([eventName]) => eventName === 'beforeunload')
+    ).toBe(true);
+
+    // Unmount and remount to simulate accidental reload
+    unmount();
+    render(<GuestAddressCollectPage />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/^Full Name/i)).toHaveValue('Eleanor Vance');
+      expect(screen.getByLabelText(/Street Address Line 1/i)).toHaveValue('123 Main Street');
+      expect(screen.getByLabelText(/Partner Full Name/i)).toHaveValue('Arthur Vance');
+      expect(screen.getByLabelText(/Child #1 Full Name/i)).toHaveValue('Clara Vance');
+    });
+    expect((document.getElementById('website') as HTMLInputElement).value).toBe('');
+
+    // Submit succeeds and clears stored draft
+    globalFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true }),
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Submit Address/i }));
+
+    expect(await screen.findByText('Address Received!')).toBeInTheDocument();
+    expect(window.sessionStorage.getItem('wedding_public_address_collect_draft_v1')).toBeNull();
+
+    // Resetting also keeps sessionStorage clear
+    fireEvent.click(screen.getByRole('button', { name: /Submit Another Address/i }));
+    expect(await screen.findByLabelText(/Full Name/i)).toHaveValue('');
+    expect(window.sessionStorage.getItem('wedding_public_address_collect_draft_v1')).toBeNull();
+    addEventSpy.mockRestore();
+  });
+
+  test('renders plain recovery message and working inline retry button on non-JSON 502 HTML response without exposing SyntaxError', async () => {
+    let attempts = 0;
+    globalFetch.mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return {
+          ok: false,
+          status: 502,
+          json: async () => {
+            throw new SyntaxError('Unexpected token < in JSON at position 0');
+          },
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    });
+
+    const { container } = render(<GuestAddressCollectPage />);
+
+    fireEvent.change(screen.getByLabelText(/Full Name/i), { target: { value: 'Eleanor Vance' } });
+    fireEvent.change(screen.getByLabelText(/Street Address Line 1/i), {
+      target: { value: '123 Main Street' },
+    });
+    fireEvent.change(screen.getByLabelText(/City/i), { target: { value: 'San Francisco' } });
+    fireEvent.change(screen.getByLabelText(/State \/ Province/i), { target: { value: 'CA' } });
+    fireEvent.change(screen.getByLabelText(/ZIP \/ Postal Code/i), { target: { value: '94102' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Submit Address/i }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveAttribute('id', 'address-collect-error');
+    expect(alert.textContent).not.toMatch(/SyntaxError|Unexpected token/i);
+    expect(alert).toHaveTextContent(/temporary server issue/i);
+
+    const retryBtn = screen.getByRole('button', { name: /Retry Submission/i });
+    expect(alert).toContainElement(retryBtn);
+    await waitFor(() => {
+      expect(document.activeElement).toBe(retryBtn);
+    });
+    expect(screen.getByLabelText(/Full Name/i)).toHaveValue('Eleanor Vance');
+    expect(await axe(container)).toHaveNoViolations();
+
+    // Clicking retry succeeds with preserved inputs
+    fireEvent.click(retryBtn);
+    expect(await screen.findByText('Address Received!')).toBeInTheDocument();
+    expect(attempts).toBe(2);
   });
 });

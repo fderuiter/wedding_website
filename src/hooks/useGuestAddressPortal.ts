@@ -73,6 +73,7 @@ interface GuestAddressPortalState {
   schedule: GuestScheduleBootstrapSnapshot | null;
   form: AddressFormData;
   baseline: AddressFormData;
+  fieldErrors: Partial<Record<keyof AddressFormData, string>>;
   error: string | null;
   rosterError: string | null;
   codeGuidance: string | null;
@@ -120,7 +121,12 @@ type GuestAddressPortalAction =
     householdName?: string | null;
     members: GuestHouseholdMemberItem[];
   }
-  | { type: 'SAVE_FAILURE'; error: string; isAuthError: boolean }
+  | {
+    type: 'SAVE_FAILURE';
+    error: string;
+    isAuthError: boolean;
+    fieldErrors?: Partial<Record<keyof AddressFormData, string>>;
+  }
   | { type: 'SAVE_ROSTER_FAILURE'; error: string; isAuthError: boolean }
   | { type: 'CLEAR_ROSTER_ERROR' }
   | { type: 'SET_FIELD'; field: keyof AddressFormData; value: string }
@@ -150,10 +156,44 @@ const initialGuestPortalState: GuestAddressPortalState = {
   schedule: null,
   form: { ...initialAddressData },
   baseline: { ...initialAddressData },
+  fieldErrors: {},
   error: null,
   rosterError: null,
   codeGuidance: null,
 };
+
+const ADDRESS_FORM_FIELDS: ReadonlyArray<keyof AddressFormData> = [
+  'addressLine1',
+  'addressLine2',
+  'city',
+  'state',
+  'zipCode',
+  'country',
+];
+
+function extractAddressFieldErrors(
+  details: unknown
+): Partial<Record<keyof AddressFormData, string>> {
+  if (!details || typeof details !== 'object' || Array.isArray(details)) {
+    return {};
+  }
+  const record = details as Record<string, unknown>;
+  const mapped: Partial<Record<keyof AddressFormData, string>> = {};
+  for (const field of ADDRESS_FORM_FIELDS) {
+    const raw = record[field];
+    if (typeof raw === 'string' && raw.trim()) {
+      mapped[field] = raw.trim();
+    } else if (Array.isArray(raw) && typeof raw[0] === 'string' && raw[0].trim()) {
+      mapped[field] = raw[0].trim();
+    } else if (raw && typeof raw === 'object') {
+      const errs = (raw as { _errors?: unknown })._errors;
+      if (Array.isArray(errs) && typeof errs[0] === 'string' && errs[0].trim()) {
+        mapped[field] = errs[0].trim();
+      }
+    }
+  }
+  return mapped;
+}
 
 function isAddressFormDirty(form: AddressFormData, baseline: AddressFormData): boolean {
   return (
@@ -265,6 +305,7 @@ function guestAddressPortalReducer(
         schedule: action.schedule !== undefined ? action.schedule : state.schedule,
         form: nextForm,
         baseline: nextBaseline,
+        fieldErrors: {},
         error: null,
         rosterError: null,
         codeGuidance: null,
@@ -319,6 +360,7 @@ function guestAddressPortalReducer(
         schedule: null,
         form: { ...initialAddressData },
         baseline: { ...initialAddressData },
+        fieldErrors: {},
         error: null,
         rosterError: null,
         codeGuidance: null,
@@ -328,6 +370,7 @@ function guestAddressPortalReducer(
       return {
         ...state,
         status: 'saving',
+        fieldErrors: {},
         error: null,
       };
 
@@ -347,6 +390,7 @@ function guestAddressPortalReducer(
         members: Array.isArray(action.members) ? action.members : state.members,
         baseline: { ...action.address },
         form: { ...action.address },
+        fieldErrors: {},
         error: null,
       };
 
@@ -368,6 +412,7 @@ function guestAddressPortalReducer(
           sessionActive: false,
           sessionType: state.hasPasscodeSession ? 'passcode' : 'none',
           schedule: null,
+          fieldErrors: {},
           error: action.error,
           rosterError: null,
         };
@@ -376,6 +421,7 @@ function guestAddressPortalReducer(
       return {
         ...state,
         status: 'error',
+        fieldErrors: action.fieldErrors ?? {},
         error: action.error,
       };
     }
@@ -405,16 +451,23 @@ function guestAddressPortalReducer(
         rosterError: null,
       };
 
-    case 'SET_FIELD':
+    case 'SET_FIELD': {
+      let nextFieldErrors = state.fieldErrors;
+      if (state.fieldErrors[action.field]) {
+        nextFieldErrors = { ...state.fieldErrors };
+        delete nextFieldErrors[action.field];
+      }
       return {
         ...state,
         form: {
           ...state.form,
           [action.field]: action.value,
         },
+        fieldErrors: nextFieldErrors,
         error: null,
         status: state.status === 'error' && state.sessionActive ? 'authenticated' : state.status,
       };
+    }
 
     case 'SET_CODE':
       return {
@@ -440,6 +493,8 @@ function guestAddressPortalReducer(
 export interface UseGuestAddressPortalOptions {
   preloadedSession?: HomepageScheduleSessionSnapshot | null;
   enableAddressForm?: boolean;
+  onAddressSaveSuccess?: () => void;
+  onAddressSaveFailure?: () => void;
 }
 
 interface GuestAddressApiResponse {
@@ -1553,10 +1608,13 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
 
         if (!res.ok || !data?.success) {
           const errMsg = data?.error || (res.status >= 500 ? 'Server error occurred while saving address.' : 'Failed to update address.');
+          const fieldErrors = extractAddressFieldErrors(data?.details ?? data?.fieldErrors);
+          optionsRef.current?.onAddressSaveFailure?.();
           dispatch({
             type: 'SAVE_FAILURE',
             error: errMsg,
             isAuthError: false,
+            fieldErrors,
           });
           addToast(errMsg, 'error');
           return;
@@ -1575,6 +1633,7 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         safeWriteSessionJson(getGuestAddressStorageKey(stateRef.current.code), null);
         lastSyncedAddressJsonRef.current = '';
 
+        optionsRef.current?.onAddressSaveSuccess?.();
         dispatch({
           type: 'SAVE_SUCCESS',
           address: updatedAddress,
@@ -1588,10 +1647,12 @@ export function useGuestAddressPortal(options?: UseGuestAddressPortalOptions) {
         if (isAbortError(err)) return;
 
         const errorMsg = err instanceof Error ? err.message : 'An error occurred while saving address.';
+        optionsRef.current?.onAddressSaveFailure?.();
         dispatch({
           type: 'SAVE_FAILURE',
           error: errorMsg,
           isAuthError: false,
+          fieldErrors: {},
         });
         addToast(errorMsg, 'error');
       } finally {

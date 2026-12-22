@@ -1735,4 +1735,142 @@ describe('GuestAddressPage (/guest)', () => {
     });
     expect(rosterAttempt).toBe(2);
   });
+
+  it('hands focus to #guest-mailing-address-heading on SAVE_SUCCESS before the submit button disables, and binds error alert + focus on SAVE_FAILURE', async () => {
+    let addressPutCount = 0;
+    globalFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : String((input as { url?: string })?.url ?? '');
+      if (url.includes('/api/guest/session')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { status: 'invitation', isVerified: true, code: 'VANCE26', guestName: 'Eleanor Vance' },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address') && init?.method === 'PUT') {
+        addressPutCount += 1;
+        if (addressPutCount === 1) {
+          return {
+            ok: false,
+            status: 400,
+            json: async () => ({
+              success: false,
+              error: 'Please check your postal code.',
+              details: { zipCode: 'Invalid postal code.' },
+            }),
+          };
+        }
+        if (addressPutCount === 2) {
+          return {
+            ok: false,
+            status: 500,
+            json: async () => ({
+              success: false,
+              error: 'Could not save your mailing address. Please try again.',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              addressLine1: '123 Main Street',
+              addressLine2: '',
+              city: 'San Francisco',
+              state: 'CA',
+              zipCode: '94102',
+              country: 'United States',
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/guest/address')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              guestName: 'Eleanor Vance',
+              code: 'VANCE26',
+              addressLine1: '',
+              addressLine2: '',
+              city: '',
+              state: '',
+              zipCode: '',
+              country: '',
+            },
+          }),
+        };
+      }
+      if (url.includes('/api/schedule')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, isGuest: true, rsvpOpen: true, data: [] }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+    });
+
+    render(<GuestAddressPage />);
+
+    const line1 = await screen.findByLabelText('Address Line 1');
+    const zip = screen.getByLabelText('ZIP / Postal Code');
+    fireEvent.change(line1, { target: { value: '123 Main Street' } });
+    fireEvent.change(zip, { target: { value: 'bad-zip' } });
+
+    const saveBtn = screen.getByRole('button', { name: /Save Mailing Address/i });
+    saveBtn.focus();
+    fireEvent.click(saveBtn);
+
+    // 1. Field-level SAVE_FAILURE binds id + aria-describedby and focuses #address-zip
+    const fieldAlert = await screen.findByTestId('guest-address-save-error-alert');
+    expect(fieldAlert).toHaveAttribute('id', 'guest-address-save-error-alert');
+    expect(zip).toHaveAttribute('aria-invalid', 'true');
+    expect(zip.getAttribute('aria-describedby')).toContain('guest-address-save-error-alert');
+    expect(line1).toHaveAttribute('aria-invalid', 'false');
+    await waitFor(() => {
+      expect(document.activeElement).toBe(zip);
+    });
+
+    // 2. Form-level 500 SAVE_FAILURE marks all 6 inputs with state="error" & aria-describedby and focuses first invalid input
+    fireEvent.change(zip, { target: { value: '94102' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Mailing Address/i }));
+
+    const formAlert = await screen.findByTestId('guest-address-save-error-alert');
+    expect(formAlert).toHaveAttribute('id', 'guest-address-save-error-alert');
+    for (const label of [
+      'Address Line 1',
+      'Address Line 2 (Optional)',
+      'City',
+      'State / Province / Region',
+      'ZIP / Postal Code',
+      'Country',
+    ]) {
+      const input = screen.getByLabelText(label);
+      expect(input).toHaveAttribute('aria-invalid', 'true');
+      expect(input.getAttribute('aria-describedby')).toContain('guest-address-save-error-alert');
+    }
+    await waitFor(() => {
+      expect(document.activeElement).toBe(line1);
+    });
+
+    // 3. SAVE_SUCCESS hands focus to #guest-mailing-address-heading instead of document.body
+    const retryBtn = screen.getByRole('button', { name: /Retry Save/i });
+    retryBtn.focus();
+    fireEvent.click(retryBtn);
+
+    const heading = document.getElementById('guest-mailing-address-heading');
+    expect(heading).not.toBeNull();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Save Mailing Address/i })).toBeDisabled();
+      expect(document.activeElement).toBe(heading);
+    });
+  });
 });

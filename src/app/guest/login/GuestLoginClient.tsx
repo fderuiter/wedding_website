@@ -65,6 +65,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
   const hostContactRef = useRef<HTMLElement>(null);
   const fullNameInputRef = useRef<HTMLInputElement>(null);
   const verifierInputRef = useRef<HTMLInputElement>(null);
+  const nameLookupInFlightRef = useRef(false);
   const [hasPhotoQrSession, setHasPhotoQrSession] = useState(false);
   const [hasPasscodeSession, setHasPasscodeSession] = useState(false);
   const [loginMode, setLoginMode] = useState<'code' | 'name'>('code');
@@ -109,6 +110,9 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
 
   const handleNameLookupSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (nameLookupInFlightRef.current || nameLoading) {
+      return;
+    }
     setNameError('');
 
     const trimmedName = fullName.trim();
@@ -127,6 +131,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
       return;
     }
 
+    nameLookupInFlightRef.current = true;
     setNameLoading(true);
     try {
       const res = await fetch(withBasePath('/api/guest/name-lookup'), {
@@ -171,7 +176,13 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
       }
     } catch {
       setNameError('Something went wrong while looking up your household. Please try again.');
+      if (requiresVerifier) {
+        verifierInputRef.current?.focus();
+      } else {
+        fullNameInputRef.current?.focus();
+      }
     } finally {
+      nameLookupInFlightRef.current = false;
       setNameLoading(false);
     }
   };
@@ -342,7 +353,7 @@ function GuestLoginForm({ hostContactMailtoUrl }: GuestLoginClientProps) {
               type="submit"
               variant="primary"
               size="lg"
-              aria-busy={nameLoading}
+              busy={nameLoading}
               style={{ borderRadius: '1rem', fontWeight: 700 }}
               className="w-full h-auto bg-primary bg-gradient-to-r from-primary to-secondary text-white px-6 py-4 rounded-2xl font-bold text-lg shadow-lg shadow-primary/20 hover:shadow-xl hover:shadow-primary/30 transition-all active:scale-[0.98]"
             >

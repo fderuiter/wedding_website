@@ -127,7 +127,6 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/app/api/guest/address/public/route.ts',
   'src/app/api/media/export/route.ts',
   'src/app/api/og/route.tsx',
-  'src/app/guest/collect/GuestAddressCollectClient.tsx',
   'src/app/metadata.ts',
   'src/app/page.tsx',
   'src/components/Dropzone.tsx',
