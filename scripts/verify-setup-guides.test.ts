@@ -1087,4 +1087,26 @@ describe('verify-setup-guides contract check', () => {
       ])
     );
   });
+
+  it('rejects raw GitHub repository URLs in README Railway deploy buttons while allowing guided setup links', () => {
+    const readmePath = path.join(tempDir, 'README.md');
+    fs.writeFileSync(
+      readmePath,
+      fs
+        .readFileSync(readmePath, 'utf8')
+        .replace(
+          /\(\.\/docs\/deployment\/railway-render\.md#railway-setup\)/g,
+          '(https://railway.com/new?template=https://github.com/fderuiter/wedding_website)'
+        ),
+      'utf8'
+    );
+
+    const errors = verifySetupGuides(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        'README.md: "Deploy on Railway" button must not link to a raw GitHub repository via "https://railway.com/new?template=https://github.com/..."',
+        'README.md: Must surface the "Deploy on Railway" button visibly under "## Setup & Installation" linking to "docs/deployment/railway-render.md#railway-setup" or a published Railway template',
+      ])
+    );
+  });
 });

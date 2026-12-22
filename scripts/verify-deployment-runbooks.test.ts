@@ -39,6 +39,7 @@ function copyRepoFixture(srcRoot: string, destRoot: string): void {
     'ARCHITECTURE.md',
     'CHANGELOG.md',
     'DEPLOYMENT.md',
+    'README.md',
     'docs/upgrading.md',
     'docs/versioning.md',
     'docs/runtime-contract.md',
@@ -1912,6 +1913,79 @@ describe('verify-deployment-runbooks', () => {
         expect.stringContaining('railway.toml: `[build]` must set `dockerfilePath = "Dockerfile"`'),
         expect.stringContaining('railway.toml: `[deploy]` must set `healthcheckPath = "/api/health"`'),
         expect.stringContaining('railway.toml: `[deploy]` `preDeployCommand` must not invoke `npx`'),
+      ])
+    );
+  });
+
+  it('rejects optional keys in Vercel env=, missing length hints in envDescription, stale vercel.json buildCommand, raw GitHub Railway links, and inaccurate Railway auto-shared DATABASE_URL claims', () => {
+    const readmePath = path.join(tempDir, 'README.md');
+    fs.writeFileSync(
+      readmePath,
+      fs
+        .readFileSync(readmePath, 'utf8')
+        .replace(
+          './docs/deployment/railway-render.md#railway-setup',
+          'https://railway.com/new?template=https://github.com/fderuiter/wedding_website'
+        )
+        .replace(
+          'env=DATABASE_URL,ADMIN_SETUP_TOKEN,ADMIN_SESSION_SECRET,GUEST_PASSCODE,GUEST_SESSION_SECRET',
+          'env=DATABASE_URL,POSTGRES_URL_NON_POOLING,CRON_SECRET,TRUST_PROXY,ADMIN_SETUP_TOKEN,ADMIN_SESSION_SECRET,GUEST_PASSCODE,GUEST_SESSION_SECRET'
+        )
+        .replace(
+          /envDescription=[^&)]+/,
+          'envDescription=Required%20PostgreSQL%20secrets'
+        )
+        .replace('DATABASE_URL=${{Postgres.DATABASE_URL}}', 'DATABASE_URL'),
+      'utf8'
+    );
+
+    const railwayRenderPath = path.join(tempDir, 'docs/deployment/railway-render.md');
+    fs.writeFileSync(
+      railwayRenderPath,
+      fs
+        .readFileSync(railwayRenderPath, 'utf8')
+        .replace(
+          '(#railway-setup)',
+          '(https://railway.com/new?template=https://github.com/fderuiter/wedding_website)'
+        )
+        .replace(
+          /DATABASE_URL=\$\{\{Postgres\.DATABASE_URL\}\}/g,
+          'DATABASE_URL'
+        )
+        .replace(
+          'In your web service\'s **Variables** tab, explicitly bind the PostgreSQL connection string',
+          'Railway automatically sets `DATABASE_URL` as a shared environment variable'
+        ),
+      'utf8'
+    );
+
+    fs.writeFileSync(
+      path.join(tempDir, 'vercel.json'),
+      JSON.stringify(
+        {
+          buildCommand:
+            'DATABASE_URL="${POSTGRES_URL_NON_POOLING:-$DATABASE_URL}" env -u POSTGRES_URL_NON_POOLING npx prisma migrate deploy && npm run build',
+          crons: [{ path: '/api/cron/broadcasts', schedule: '0 14 * * *' }],
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+
+    const errors = verifyDeploymentRunbooks(tempDir);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('vercel.json: Must set `buildCommand` to `if [ "${VERCEL:-}" = "1" ]'),
+        expect.stringContaining('README.md: Deploy with Vercel URL `env` query parameter must not include optional or unexpected key `POSTGRES_URL_NON_POOLING`'),
+        expect.stringContaining('README.md: Deploy with Vercel URL `env` query parameter must not include optional or unexpected key `CRON_SECRET`'),
+        expect.stringContaining('README.md: Deploy with Vercel URL `env` query parameter must not include optional or unexpected key `TRUST_PROXY`'),
+        expect.stringContaining('README.md: Deploy with Vercel URL `envDescription` must state 16+ char minimum for `ADMIN_SETUP_TOKEN`'),
+        expect.stringContaining('README.md: Must not link Railway deploy button to a raw GitHub URL'),
+        expect.stringContaining('README.md: Must instruct Railway operators to bind `DATABASE_URL=${{Postgres.DATABASE_URL}}` explicitly'),
+        expect.stringContaining('docs/deployment/railway-render.md: Must not link Railway deploy button to a raw GitHub URL'),
+        expect.stringContaining('docs/deployment/railway-render.md: Must not claim Railway automatically shares `DATABASE_URL`'),
+        expect.stringContaining('docs/deployment/railway-render.md: Must instruct Railway operators to bind `DATABASE_URL=${{Postgres.DATABASE_URL}}` explicitly'),
       ])
     );
   });

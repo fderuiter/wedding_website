@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import {
+  buildEntriesFromProcessEnv,
   type CliRunResult,
   extractComposeRequiredGuards,
   formatPreflightReport,
@@ -15,6 +16,7 @@ import {
   type PreflightTarget,
   type PreflightValidationOptions,
   runEnvPreflightFile,
+  runEnvPreflightProcessEnv,
   runPreflightCli,
   validateOperatorEnv,
 } from './preflight-env';
@@ -802,5 +804,82 @@ describe('scripts/preflight-env.ts', () => {
     expect(partialBootstrapRes.issues.map((issue) => `${issue.key}:${issue.rule}`)).toContain(
       'ADMIN_PASSWORD:missing-admin-password'
     );
+  });
+
+  it('validates Vercel production process.env via --from-process-env without requiring a .env file on disk', () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'preflight-env-empty-'));
+    try {
+      const validVercelEnv: NodeJS.ProcessEnv = {
+        VERCEL: '1',
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://wedding_app:strongpass@ep-example.us-east-1.aws.neon.tech/wedding_db?sslmode=require',
+        ADMIN_SETUP_TOKEN: 'setup-token-with-at-least-16-chars',
+        ADMIN_SESSION_SECRET: '1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b',
+        GUEST_PASSCODE: 'autumn-orchard-celebration-2027',
+        GUEST_SESSION_SECRET: '8f4a2e9c1d7b3a6f0e5c8d2a9b4f7e1c3d6a8b0e2f4c6d8a1b3e5f7a9c0d2e4f',
+      };
+
+      const builtEntries = buildEntriesFromProcessEnv(validVercelEnv);
+      expect(builtEntries.get('ADMIN_SETUP_TOKEN')?.value).toBe('setup-token-with-at-least-16-chars');
+
+      const directRes = runEnvPreflightProcessEnv({
+        cwd: emptyDir,
+        target: 'host',
+        mode: 'production',
+        env: validVercelEnv,
+      });
+      expect(directRes.ok).toBe(true);
+      expect(directRes.envFilePath).toBe('process.env');
+      expect(directRes.target).toBe('host');
+
+      const validCliRes = runPreflightCli(
+        ['--from-process-env', '--target', 'host', '--mode', 'production'],
+        emptyDir,
+        validVercelEnv
+      );
+      expect(validCliRes.exitCode).toBe(0);
+      expect(validCliRes.stdout).toContain('Environment preflight passed for "process.env"');
+
+      // Short ADMIN_SETUP_TOKEN (10 chars) and short GUEST_SESSION_SECRET (12 chars) fail fast with remediation
+      const shortSecretsCliRes = runPreflightCli(
+        ['--from-process-env', '--target', 'host', '--mode', 'production'],
+        emptyDir,
+        {
+          ...validVercelEnv,
+          ADMIN_SETUP_TOKEN: '1234567890',
+          GUEST_SESSION_SECRET: '123456789012',
+        }
+      );
+      expect(shortSecretsCliRes.exitCode).toBe(1);
+      expect(shortSecretsCliRes.stderr).toContain('[ADMIN_SETUP_TOKEN]');
+      expect(shortSecretsCliRes.stderr).toContain('at least 16 characters');
+      expect(shortSecretsCliRes.stderr).toContain('[GUEST_SESSION_SECRET]');
+      expect(shortSecretsCliRes.stderr).toContain('at least 32 characters');
+      expect(shortSecretsCliRes.stderr).toContain('Remediation:');
+
+      // Matching GUEST_SESSION_SECRET and GUEST_PASSCODE fails fast
+      const duplicateSecretCliRes = runPreflightCli(
+        ['--from-process-env', '--mode', 'production'],
+        emptyDir,
+        {
+          ...validVercelEnv,
+          GUEST_PASSCODE: 'shared-passcode-that-is-over-32-characters-long',
+          GUEST_SESSION_SECRET: 'shared-passcode-that-is-over-32-characters-long',
+        }
+      );
+      expect(duplicateSecretCliRes.exitCode).toBe(1);
+      expect(duplicateSecretCliRes.stderr).toContain('GUEST_SESSION_SECRET must not match GUEST_PASSCODE');
+
+      // Combining --from-process-env with --env-file is rejected
+      const conflictCliRes = runPreflightCli(
+        ['--from-process-env', '--env-file', '.env'],
+        emptyDir,
+        validVercelEnv
+      );
+      expect(conflictCliRes.exitCode).toBe(1);
+      expect(conflictCliRes.stderr).toContain('Cannot combine --from-process-env with an explicit --env-file path');
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
   });
 });
