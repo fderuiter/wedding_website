@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Heading } from '@/components/ui/Layout';
 import { Skeleton } from '@/components/ui/Skeleton';
 import { useTheme } from '@/components/ThemeProvider';
+import { useEffectiveDemoSiteConfig, useOptionalDemo } from '@/components/demo/DemoContext';
 import { getPresetTokens, parseMotionEasing, parseDurationSec } from '@/lib/theme/presets';
 
 interface WeatherData {
@@ -55,52 +56,70 @@ const Forecast: React.FC = () => {
   const [weatherData, setWeatherData] = useState<WeatherData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+
+  const demo = useOptionalDemo();
+  const effectiveConfig = useEffectiveDemoSiteConfig();
+  const demoArchetype = demo?.isDemoMode ? demo.archetype : undefined;
+  const demoResetCounter = demo?.isDemoMode ? demo.resetCounter : undefined;
+  const effectiveWeddingDateKey =
+    effectiveConfig.weddingDate instanceof Date
+      ? effectiveConfig.weddingDate.toISOString()
+      : (effectiveConfig.weddingDate ?? '');
+  const effectiveLatitude = effectiveConfig.latitude;
+  const effectiveLongitude = effectiveConfig.longitude;
+  const effectiveTimezone = effectiveConfig.timezone ?? '';
 
   const { themePreset } = useTheme();
   const presetTokens = getPresetTokens(themePreset);
   const duration = parseDurationSec(presetTokens['--motion-duration-slow'], 0.8);
 
-  const fetchWeather = useCallback(async () => {
+  const fetchWeather = useCallback(() => {
     setIsLoading(true);
     setError(null);
-    try {
-      const data = await apiClient.get<WeatherData>('/api/weather');
-      setWeatherData(data);
-    } catch (err) {
-      console.error('Error fetching weather:', err);
-      setError('Failed to load forecast. Please try again later.');
-    } finally {
-      setIsLoading(false);
-    }
+    setRetryCount((prev) => prev + 1);
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
     let cancelled = false;
 
-    const loadInitialWeather = async () => {
+    const loadWeather = async () => {
       try {
-        const data = await apiClient.get<WeatherData>('/api/weather');
-        if (!cancelled) {
+        const data = await apiClient.get<WeatherData>('/api/weather', {
+          signal: controller.signal,
+        });
+        if (!cancelled && !controller.signal.aborted) {
+          setError(null);
           setWeatherData(data);
         }
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           console.error('Error fetching weather:', err);
           setError('Failed to load forecast. Please try again later.');
         }
       } finally {
-        if (!cancelled) {
+        if (!cancelled && !controller.signal.aborted) {
           setIsLoading(false);
         }
       }
     };
 
-    void loadInitialWeather();
+    void loadWeather();
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, []);
+  }, [
+    retryCount,
+    demoArchetype,
+    demoResetCounter,
+    effectiveWeddingDateKey,
+    effectiveLatitude,
+    effectiveLongitude,
+    effectiveTimezone,
+  ]);
 
   if (isLoading) {
     return (

@@ -1,5 +1,5 @@
 import { createContext, createElement, Fragment, type ReactNode } from 'react';
-import type { DemoContextValue } from './DemoContext';
+import type { DemoContextValue, EffectiveDemoSiteConfig } from './DemoContext';
 
 export const DemoContext = createContext<DemoContextValue | null>(null);
 
@@ -15,4 +15,10 @@ export function DemoProvider({
 
 export function useOptionalDemo(): DemoContextValue | null {
   return null;
+}
+
+export function useEffectiveDemoSiteConfig(
+  fallback?: EffectiveDemoSiteConfig,
+): EffectiveDemoSiteConfig {
+  return fallback ?? {};
 }

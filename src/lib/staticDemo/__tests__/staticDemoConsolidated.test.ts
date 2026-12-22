@@ -193,6 +193,16 @@ describe('Consolidated staticDemo routes, showcase UI state, and runtime helpers
     expect(_runtimeParity.findStaticDemoGuestByCode('SMITH2026')).toBeNull();
 
     expect(_contextParity.useOptionalDemo()).toBeNull();
+    expect(_contextParity.useEffectiveDemoSiteConfig()).toEqual({});
+    expect(
+      _contextParity.useEffectiveDemoSiteConfig({
+        partner1Name: 'Server P1',
+        venueCity: 'Minneapolis',
+      }),
+    ).toEqual({
+      partner1Name: 'Server P1',
+      venueCity: 'Minneapolis',
+    });
     expect(_toolbarParity.DemoToolbar()).toBeNull();
     expect(_setupSlotParity.DemoSetupSlot({} as never)).toBeNull();
   });

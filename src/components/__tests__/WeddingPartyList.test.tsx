@@ -2,6 +2,11 @@ import { render, screen, act, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe } from 'jest-axe';
 import WeddingPartyList from '../WeddingPartyList';
+import { DemoContext, type DemoContextValue } from '@/components/demo/DemoContext';
+import { projectActiveDataset } from '@/lib/staticDemo/dtoMappers';
+import { createDemoStore } from '@/lib/staticDemo/store';
+import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { PublicAppConfig } from '@/lib/config';
 import type { WeddingPartyMemberDTO } from '@/features/wedding-party';
 
 describe('WeddingPartyList', () => {
@@ -294,5 +299,94 @@ describe('WeddingPartyList', () => {
 
     const results = await axe(container);
     expect(results).toHaveNoViolations();
+  });
+
+  it('updates side filter tabs across demo archetypes and preserves manual configOverrides precedence', () => {
+    const buildDemoValue = (
+      archetype: ArchetypeId,
+      configOverrides: Partial<PublicAppConfig> = {},
+    ): DemoContextValue => {
+      const store = createDemoStore({ storage: null, initialArchetype: archetype });
+      if (Object.keys(configOverrides).length > 0) {
+        store.updateConfigOverrides(configOverrides);
+      }
+      const snapshot = store.getSnapshot();
+      return {
+        isDemoMode: true,
+        persona: snapshot.persona,
+        archetype: snapshot.activeArchetype,
+        themePreset: snapshot.themePreset,
+        isToolbarCollapsed: snapshot.isToolbarCollapsed,
+        setupAuthenticated: snapshot.setupAuthenticated,
+        configOverrides: snapshot.configOverrides,
+        activeModules: snapshot.activeModules,
+        activeDataset: projectActiveDataset(snapshot),
+        shippingAddress: {} as DemoContextValue['shippingAddress'],
+        resetCounter: snapshot.resetCounter,
+        setPersona: jest.fn(),
+        setArchetype: jest.fn(),
+        setThemePreset: jest.fn(),
+        setToolbarCollapsed: jest.fn(),
+        setSetupAuthenticated: jest.fn(),
+        updateConfigOverrides: jest.fn(),
+        applySampleSelection: jest.fn(),
+        validateInviteCode: jest.fn(),
+        resetDemo: jest.fn(),
+      };
+    };
+
+    const { rerender } = render(
+      <DemoContext.Provider value={buildDemoValue('classic')}>
+        <WeddingPartyList
+          members={mockMembers}
+          partner1Name="Alex Morgan"
+          partner2Name="Taylor Jordan"
+        />
+      </DemoContext.Provider>
+    );
+
+    expect(screen.getByRole('tab', { name: "Alex Morgan's Side" })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: "Taylor Jordan's Side" })).toBeInTheDocument();
+
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('destination')}>
+        <WeddingPartyList
+          members={mockMembers}
+          partner1Name="Alex Morgan"
+          partner2Name="Taylor Jordan"
+        />
+      </DemoContext.Provider>
+    );
+
+    expect(screen.getByRole('tab', { name: "Elena Morales's Side" })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: "Julian Brooks's Side" })).toBeInTheDocument();
+
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('romantic')}>
+        <WeddingPartyList
+          members={mockMembers}
+          partner1Name="Alex Morgan"
+          partner2Name="Taylor Jordan"
+        />
+      </DemoContext.Provider>
+    );
+
+    expect(screen.getByRole('tab', { name: "Clara Bennett's Side" })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: "Oliver Wright's Side" })).toBeInTheDocument();
+
+    rerender(
+      <DemoContext.Provider
+        value={buildDemoValue('romantic', { partner1Name: 'Custom Partner' })}
+      >
+        <WeddingPartyList
+          members={mockMembers}
+          partner1Name="Alex Morgan"
+          partner2Name="Taylor Jordan"
+        />
+      </DemoContext.Provider>
+    );
+
+    expect(screen.getByRole('tab', { name: "Custom Partner's Side" })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: "Oliver Wright's Side" })).toBeInTheDocument();
   });
 });

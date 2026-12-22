@@ -1,5 +1,10 @@
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import ThingsToDoList from '../ThingsToDoList';
+import { DemoContext, type DemoContextValue } from '@/components/demo/DemoContext';
+import { projectActiveDataset } from '@/lib/staticDemo/dtoMappers';
+import { createDemoStore } from '@/lib/staticDemo/store';
+import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { PublicAppConfig } from '@/lib/config';
 import { formatDistanceFromVenue } from '@/utils/maps';
 
 jest.mock('@/utils/maps', () => {
@@ -484,5 +489,122 @@ describe('ThingsToDoList', () => {
     }).not.toThrow();
     expect(outsideBtn).toHaveFocus();
     outsideBtn.remove();
+  });
+
+  it('derives map center, venue pin, and timezone from activeDataset.siteConfig across archetypes and honors configOverrides', async () => {
+    const buildDemoValue = (
+      archetype: ArchetypeId,
+      configOverrides: Partial<PublicAppConfig> = {},
+    ): DemoContextValue => {
+      const store = createDemoStore({ storage: null, initialArchetype: archetype });
+      if (Object.keys(configOverrides).length > 0) {
+        store.updateConfigOverrides(configOverrides);
+      }
+      const snapshot = store.getSnapshot();
+      return {
+        isDemoMode: true,
+        persona: snapshot.persona,
+        archetype: snapshot.activeArchetype,
+        themePreset: snapshot.themePreset,
+        isToolbarCollapsed: snapshot.isToolbarCollapsed,
+        setupAuthenticated: snapshot.setupAuthenticated,
+        configOverrides: snapshot.configOverrides,
+        activeModules: snapshot.activeModules,
+        activeDataset: projectActiveDataset(snapshot),
+        shippingAddress: {} as DemoContextValue['shippingAddress'],
+        resetCounter: snapshot.resetCounter,
+        setPersona: jest.fn(),
+        setArchetype: jest.fn(),
+        setThemePreset: jest.fn(),
+        setToolbarCollapsed: jest.fn(),
+        setSetupAuthenticated: jest.fn(),
+        updateConfigOverrides: jest.fn(),
+        applySampleSelection: jest.fn(),
+        validateInviteCode: jest.fn(),
+        resetDemo: jest.fn(),
+      };
+    };
+
+    const { rerender } = render(
+      <DemoContext.Provider value={buildDemoValue('destination')}>
+        <ThingsToDoList
+          attractions={attractions as any}
+          defaultCenter={[44.9778, -93.265]}
+          venue={{
+            name: 'The Glasshouse Estate',
+            address: '123 Meadow Lane, Minneapolis, MN 55401',
+            latitude: 44.9778,
+            longitude: -93.265,
+          }}
+          timezone="America/Chicago"
+        />
+      </DemoContext.Provider>
+    );
+    await screen.findByTestId('things-to-do-map');
+
+    let latestMapProps = mapCalls[mapCalls.length - 1];
+    expect(latestMapProps.defaultCenter).toEqual([25.6938, -80.1628]);
+    expect(latestMapProps.venue).toEqual({
+      name: 'Oceanview Palms Resort & Spa',
+      address: '1 Ocean Drive, Key Biscayne, FL 33149',
+      latitude: 25.6938,
+      longitude: -80.1628,
+    });
+
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('romantic')}>
+        <ThingsToDoList
+          attractions={attractions as any}
+          defaultCenter={[44.9778, -93.265]}
+          venue={{
+            name: 'The Glasshouse Estate',
+            address: '123 Meadow Lane, Minneapolis, MN 55401',
+            latitude: 44.9778,
+            longitude: -93.265,
+          }}
+          timezone="America/Chicago"
+        />
+      </DemoContext.Provider>
+    );
+
+    latestMapProps = mapCalls[mapCalls.length - 1];
+    expect(latestMapProps.defaultCenter).toEqual([38.2919, -122.458]);
+    expect(latestMapProps.venue).toEqual({
+      name: 'Willow Creek Vineyard & Gardens',
+      address: '45 Country Lane, Sonoma, CA 95476',
+      latitude: 38.2919,
+      longitude: -122.458,
+    });
+
+    rerender(
+      <DemoContext.Provider
+        value={buildDemoValue('romantic', {
+          venueName: 'Custom Cliffside Villa',
+          latitude: 36.5552,
+          longitude: -121.9233,
+        })}
+      >
+        <ThingsToDoList
+          attractions={attractions as any}
+          defaultCenter={[44.9778, -93.265]}
+          venue={{
+            name: 'The Glasshouse Estate',
+            address: '123 Meadow Lane, Minneapolis, MN 55401',
+            latitude: 44.9778,
+            longitude: -93.265,
+          }}
+          timezone="America/Chicago"
+        />
+      </DemoContext.Provider>
+    );
+
+    latestMapProps = mapCalls[mapCalls.length - 1];
+    expect(latestMapProps.defaultCenter).toEqual([36.5552, -121.9233]);
+    expect(latestMapProps.venue).toEqual({
+      name: 'Custom Cliffside Villa',
+      address: '45 Country Lane, Sonoma, CA 95476',
+      latitude: 36.5552,
+      longitude: -121.9233,
+    });
   });
 });

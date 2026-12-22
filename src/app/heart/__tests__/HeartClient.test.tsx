@@ -9,7 +9,12 @@ import HeartScene from '../components/HeartScene';
 import { SceneCustomizerDrawer } from '../components/SceneCustomizerDrawer';
 import { Heart3D } from '../components/Heart3D';
 import HeartClient, { isWebGLAvailable, resolveInitialPerformanceTier } from '../HeartClient';
+import { DemoContext, type DemoContextValue } from '@/components/demo/DemoContext';
 import { ThemeProvider } from '@/components/ThemeProvider';
+import { projectActiveDataset } from '@/lib/staticDemo/dtoMappers';
+import { createDemoStore } from '@/lib/staticDemo/store';
+import type { ArchetypeId } from '@/lib/sampleData/archetypes';
+import type { PublicAppConfig } from '@/lib/config';
 import { resolveHeartFontUrl } from '../constants';
 
 type DynamicCaptureState = {
@@ -2053,5 +2058,98 @@ describe('HeartClient Easter Egg Accessibility and Live Region', () => {
     );
     const fallbackAxeResults = await axe(fallbackContainer);
     expect(fallbackAxeResults).toHaveNoViolations();
+  });
+
+  it('updates couple names across demo archetypes in both 3D HeartScene and 2D WebGLFallback while respecting configOverrides', () => {
+    const buildDemoValue = (
+      archetype: ArchetypeId,
+      configOverrides: Partial<PublicAppConfig> = {},
+    ): DemoContextValue => {
+      const store = createDemoStore({ storage: null, initialArchetype: archetype });
+      if (Object.keys(configOverrides).length > 0) {
+        store.updateConfigOverrides(configOverrides);
+      }
+      const snapshot = store.getSnapshot();
+      return {
+        isDemoMode: true,
+        persona: snapshot.persona,
+        archetype: snapshot.activeArchetype,
+        themePreset: snapshot.themePreset,
+        isToolbarCollapsed: snapshot.isToolbarCollapsed,
+        setupAuthenticated: snapshot.setupAuthenticated,
+        configOverrides: snapshot.configOverrides,
+        activeModules: snapshot.activeModules,
+        activeDataset: projectActiveDataset(snapshot),
+        shippingAddress: {} as DemoContextValue['shippingAddress'],
+        resetCounter: snapshot.resetCounter,
+        setPersona: jest.fn(),
+        setArchetype: jest.fn(),
+        setThemePreset: jest.fn(),
+        setToolbarCollapsed: jest.fn(),
+        setSetupAuthenticated: jest.fn(),
+        updateConfigOverrides: jest.fn(),
+        applySampleSelection: jest.fn(),
+        validateInviteCode: jest.fn(),
+        resetDemo: jest.fn(),
+      };
+    };
+
+    // 1. 3D WebGL mode
+    const { rerender, unmount } = render(
+      <DemoContext.Provider value={buildDemoValue('classic')}>
+        <HeartClient partner1Name="Alex Morgan" partner2Name="Taylor Jordan" />
+      </DemoContext.Provider>,
+    );
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Alex Morgan & Taylor Jordan',
+    );
+
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('destination')}>
+        <HeartClient partner1Name="Alex Morgan" partner2Name="Taylor Jordan" />
+      </DemoContext.Provider>,
+    );
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Elena Morales & Julian Brooks',
+    );
+
+    rerender(
+      <DemoContext.Provider value={buildDemoValue('romantic')}>
+        <HeartClient partner1Name="Alex Morgan" partner2Name="Taylor Jordan" />
+      </DemoContext.Provider>,
+    );
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Clara Bennett & Oliver Wright',
+    );
+
+    rerender(
+      <DemoContext.Provider
+        value={buildDemoValue('romantic', { partner1Name: 'Custom Bride' })}
+      >
+        <HeartClient partner1Name="Alex Morgan" partner2Name="Taylor Jordan" />
+      </DemoContext.Provider>,
+    );
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(
+      'Custom Bride & Oliver Wright',
+    );
+    unmount();
+
+    // 2. 2D WebGLFallback mode
+    (window as Window & { __mockWebGLSupport?: boolean }).__mockWebGLSupport = false;
+    const { rerender: rerenderFallback } = render(
+      <DemoContext.Provider value={buildDemoValue('destination')}>
+        <HeartClient partner1Name="Alex Morgan" partner2Name="Taylor Jordan" />
+      </DemoContext.Provider>,
+    );
+    expect(screen.getByTestId('webgl-fallback-heart')).toHaveTextContent('Elena Morales');
+    expect(screen.getByTestId('webgl-fallback-heart')).toHaveTextContent('Julian Brooks');
+
+    rerenderFallback(
+      <DemoContext.Provider value={buildDemoValue('romantic')}>
+        <HeartClient partner1Name="Alex Morgan" partner2Name="Taylor Jordan" />
+      </DemoContext.Provider>,
+    );
+    expect(screen.getByTestId('webgl-fallback-heart')).toHaveTextContent('Clara Bennett');
+    expect(screen.getByTestId('webgl-fallback-heart')).toHaveTextContent('Oliver Wright');
   });
 });

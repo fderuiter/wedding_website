@@ -5,7 +5,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 
 import { type ThemeLighting, useTheme } from '@/components/ThemeProvider';
-import { useOptionalDemo } from '@/components/demo/DemoContext';
+import { useEffectiveDemoSiteConfig, useOptionalDemo } from '@/components/demo/DemoContext';
 import {
   resolveHeart2DSceneStyle,
   SculptedHeartSvg,
@@ -402,8 +402,12 @@ export default function HeartClient({
   isAdmin?: boolean;
   isPreview?: boolean;
 }) {
-  const p1 = partner1Name || brideName || '';
-  const p2 = partner2Name || groomName || '';
+  const effectiveConfig = useEffectiveDemoSiteConfig({
+    partner1Name: partner1Name || brideName || '',
+    partner2Name: partner2Name || groomName || '',
+  });
+  const p1 = effectiveConfig.partner1Name || '';
+  const p2 = effectiveConfig.partner2Name || '';
   const toast = useOptionalToast();
   const isClientEmbeddedPreview = useSyncExternalStore(
     subscribeToEmbeddedPreview,
