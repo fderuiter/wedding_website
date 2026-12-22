@@ -480,34 +480,37 @@ export class SubEventService {
         where: { invitationCodeId: invite.id },
         orderBy: { displayOrder: 'asc' },
       });
+    }
 
-      const expectedMinCount = 1 + Math.max(0, invite.plusOneAllocations ?? 0);
-      if (
-        Array.isArray(dbMembers) &&
-        dbMembers.length < expectedMinCount &&
-        typeof this.client?.householdMember?.createMany === 'function'
-      ) {
-        const synthesized = deriveHouseholdMembersFromInvitation({
-          ...invite,
-          members: dbMembers.length > 0 ? dbMembers : undefined,
+    const expectedMinCount = 1 + Math.max(0, invite.plusOneAllocations ?? 0);
+    if (
+      invite.id &&
+      Array.isArray(dbMembers) &&
+      dbMembers.length < expectedMinCount &&
+      typeof this.client?.householdMember?.createMany === 'function'
+    ) {
+      const synthesized = deriveHouseholdMembersFromInvitation({
+        ...invite,
+        members: dbMembers.length > 0 ? dbMembers : undefined,
+      });
+      const missing = synthesized.slice(dbMembers.length);
+      if (missing.length > 0) {
+        await this.client.householdMember.createMany({
+          data: missing.map((m, idx) => ({
+            invitationCodeId: invite.id,
+            fullName: m.fullName,
+            firstName: m.firstName,
+            lastName: m.lastName,
+            role: m.role,
+            email: m.email,
+            phone: m.phone,
+            dietaryNotes: m.dietaryNotes,
+            tags: m.tags,
+            displayOrder: dbMembers!.length + idx,
+            seatNumber: m.seatNumber,
+          })),
         });
-        const missing = synthesized.slice(dbMembers.length);
-        if (missing.length > 0) {
-          await this.client.householdMember.createMany({
-            data: missing.map((m, idx) => ({
-              invitationCodeId: invite.id,
-              fullName: m.fullName,
-              firstName: m.firstName,
-              lastName: m.lastName,
-              role: m.role,
-              email: m.email,
-              phone: m.phone,
-              dietaryNotes: m.dietaryNotes,
-              tags: m.tags,
-              displayOrder: dbMembers!.length + idx,
-              seatNumber: m.seatNumber,
-            })),
-          });
+        if (typeof this.client?.householdMember?.findMany === 'function') {
           dbMembers = await this.client.householdMember.findMany({
             where: { invitationCodeId: invite.id },
             orderBy: { displayOrder: 'asc' },

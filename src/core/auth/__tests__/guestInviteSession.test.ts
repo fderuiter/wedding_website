@@ -251,6 +251,11 @@ describe('guestInviteSession', () => {
       );
       expect(mockFindUnique).toHaveBeenCalledWith({
         where: { code: 'ACTIVE2026', isSample: false },
+        include: {
+          members: {
+            orderBy: { displayOrder: 'asc' },
+          },
+        },
       });
     });
 
@@ -644,6 +649,70 @@ describe('guestInviteSession', () => {
         guest: { code: 'BOOT2026', guestName: 'Bootstrap Guest' },
       });
       expect(result.token).toBeTruthy();
+    });
+
+    it('defers broadcastRecipient.updateMany via Next.js after() inside an active request scope', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope?: <T>(
+            cb: () => Promise<T>
+          ) => Promise<{ result: T; flush: () => Promise<void>; pendingCount: () => number }>;
+        }
+      ).__runWithAfterScope;
+      expect(typeof runWithAfterScope).toBe('function');
+
+      const req = new NextRequest('http://localhost/api/guest/login', { method: 'POST' });
+      const { result, flush, pendingCount } = await runWithAfterScope!(async () =>
+        issueGuestInviteSession(
+          { id: 'inv-after-1', code: 'AFTER2026', guestName: 'Deferred Guest' },
+          req
+        )
+      );
+
+      expect(result.token).toBeTruthy();
+      expect(mockUpdateMany).not.toHaveBeenCalled();
+      expect(pendingCount()).toBe(1);
+
+      await flush();
+
+      expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+      expect(mockUpdateMany).toHaveBeenCalledWith({
+        where: { invitationCodeId: 'inv-after-1', status: 'SENT' },
+        data: { status: 'VIEWED' },
+      });
+    });
+
+    it('suppresses broadcastRecipient.updateMany errors in both after() scope and inline fallback', async () => {
+      const runWithAfterScope = (
+        globalThis as unknown as {
+          __runWithAfterScope?: <T>(
+            cb: () => Promise<T>
+          ) => Promise<{ result: T; flush: () => Promise<void>; pendingCount: () => number }>;
+        }
+      ).__runWithAfterScope;
+
+      mockUpdateMany.mockRejectedValue(new Error('DB pool exhausted'));
+
+      // 1. Inside active request scope (after() flush)
+      const afterReq = new NextRequest('http://localhost/api/guest/login', { method: 'POST' });
+      const { result: afterResult, flush } = await runWithAfterScope!(async () =>
+        issueGuestInviteSession(
+          { id: 'inv-err-after', code: 'ERRA2026', guestName: 'Resilient Guest' },
+          afterReq
+        )
+      );
+      expect(afterResult.token).toBeTruthy();
+      await expect(flush()).resolves.toBeUndefined();
+      expect(mockUpdateMany).toHaveBeenCalledTimes(1);
+
+      // 2. Outside active request scope (inline fallback)
+      const inlineReq = new NextRequest('http://localhost/api/guest/login', { method: 'POST' });
+      const inlineResult = await issueGuestInviteSession(
+        { id: 'inv-err-inline', code: 'ERRI2026', guestName: 'Inline Guest' },
+        inlineReq
+      );
+      expect(inlineResult.token).toBeTruthy();
+      expect(mockUpdateMany).toHaveBeenCalledTimes(2);
     });
   });
 });

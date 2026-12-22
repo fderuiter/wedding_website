@@ -1,6 +1,6 @@
 import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthoritativeAppConfig } from '@/lib/config';
 import {
@@ -75,10 +75,26 @@ interface InvitationLookupRecord extends Record<string, unknown> {
 interface InvitationCodeLookupDelegate {
   findUnique?: (args: {
     where: { code: string; isSample: boolean };
+    include?: { members: { orderBy: { displayOrder: 'asc' } } };
   }) => Promise<InvitationLookupRecord | null | undefined>;
   findFirst?: (args: {
     where: { code: { equals: string; mode: 'insensitive' }; isSample: boolean };
+    include?: { members: { orderBy: { displayOrder: 'asc' } } };
   }) => Promise<InvitationLookupRecord | null | undefined>;
+}
+
+async function runAfterOrInline(task: () => Promise<void>): Promise<void> {
+  let taskPromise: Promise<void> | undefined;
+  const run = () => (taskPromise ??= task());
+  if (typeof after === 'function') {
+    try {
+      after(run);
+      return;
+    } catch {
+      // Fall back to inline execution when called outside an active Next.js request scope
+    }
+  }
+  await run();
 }
 
 async function resolveActiveInvitationSession(
@@ -104,6 +120,11 @@ async function resolveActiveInvitationSession(
           code: normalizedCode,
           isSample: false,
         },
+        include: {
+          members: {
+            orderBy: { displayOrder: 'asc' },
+          },
+        },
       });
     }
 
@@ -112,6 +133,11 @@ async function resolveActiveInvitationSession(
         where: {
           code: { equals: normalizedCode, mode: 'insensitive' },
           isSample: false,
+        },
+        include: {
+          members: {
+            orderBy: { displayOrder: 'asc' },
+          },
         },
       });
     }
@@ -251,14 +277,21 @@ export async function issueGuestInviteSession<T extends GuestInviteSessionSubjec
   options?: IssueGuestInviteSessionOptions
 ): Promise<IssuedGuestInviteSession> {
   if (invite.id && typeof prisma.broadcastRecipient?.updateMany === 'function') {
-    await prisma.broadcastRecipient.updateMany({
-      where: {
-        invitationCodeId: invite.id,
-        status: 'SENT',
-      },
-      data: {
-        status: 'VIEWED',
-      },
+    const invitationCodeId = invite.id;
+    await runAfterOrInline(async () => {
+      try {
+        await prisma.broadcastRecipient.updateMany({
+          where: {
+            invitationCodeId,
+            status: 'SENT',
+          },
+          data: {
+            status: 'VIEWED',
+          },
+        });
+      } catch {
+        // Ignore broadcast tracking failures so login responses never fail or reject in background
+      }
     });
   }
 
