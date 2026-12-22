@@ -404,10 +404,80 @@ function getR2ConfigurationError(
   return null;
 }
 
+interface NormalizedS3UrlPrefix {
+  origin: string;
+  basePath: string;
+}
+
+function normalizeS3UrlPrefix(rawUrl: string): NormalizedS3UrlPrefix | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return {
+      origin: parsed.origin,
+      basePath: parsed.pathname.replace(/\/+$/, ''),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildConfiguredS3UrlPrefixes(options: {
+  bucket: string;
+  region: string;
+  endpoint?: string;
+  publicUrl?: string;
+}): NormalizedS3UrlPrefix[] {
+  const candidates: string[] = [];
+  if (options.publicUrl) {
+    candidates.push(options.publicUrl);
+  }
+  if (options.endpoint) {
+    candidates.push(`${options.endpoint.replace(/\/+$/, '')}/${options.bucket}`);
+  }
+  candidates.push(`https://${options.bucket}.s3.${options.region}.amazonaws.com`);
+
+  const seen = new Set<string>();
+  const prefixes: NormalizedS3UrlPrefix[] = [];
+  for (const candidate of candidates) {
+    const normalized = normalizeS3UrlPrefix(candidate);
+    if (!normalized) {
+      continue;
+    }
+    const dedupeKey = `${normalized.origin}${normalized.basePath}`;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    prefixes.push(normalized);
+  }
+
+  prefixes.sort((a, b) => b.basePath.length - a.basePath.length);
+  return prefixes;
+}
+
+function extractRelativePathFromPrefix(
+  parsed: URL,
+  prefix: NormalizedS3UrlPrefix
+): string | null {
+  if (parsed.origin !== prefix.origin) {
+    return null;
+  }
+  if (!prefix.basePath) {
+    return parsed.pathname;
+  }
+  if (parsed.pathname.startsWith(`${prefix.basePath}/`)) {
+    return parsed.pathname.slice(prefix.basePath.length);
+  }
+  return null;
+}
+
 class S3StorageProvider implements StorageProvider {
   private client: S3Client;
   private bucket: string;
-  private publicUrl: string;
+  private configuredUrlPrefixes: NormalizedS3UrlPrefix[];
 
   constructor() {
     const bucket = readNormalizedS3Env('S3_BUCKET');
@@ -438,13 +508,12 @@ class S3StorageProvider implements StorageProvider {
       forcePathStyle: endpoint ? true : undefined,
     });
 
-    if (publicUrl) {
-      this.publicUrl = publicUrl.replace(/\/$/, '');
-    } else if (endpoint) {
-      this.publicUrl = `${endpoint.replace(/\/$/, '')}/${bucket}`;
-    } else {
-      this.publicUrl = `https://${bucket}.s3.${region}.amazonaws.com`;
-    }
+    this.configuredUrlPrefixes = buildConfiguredS3UrlPrefixes({
+      bucket,
+      region,
+      endpoint,
+      publicUrl,
+    });
   }
 
   private normalizeUploadsKey(rawInput: string, ensureUploadsPrefix: boolean): string {
@@ -492,28 +561,41 @@ class S3StorageProvider implements StorageProvider {
       throw new PathContainmentError('Key or URL contains disallowed characters');
     }
 
-    if (this.publicUrl && keyOrUrl.startsWith(`${this.publicUrl}/`)) {
-      const stripped = keyOrUrl.slice(this.publicUrl.length + 1).split('?')[0].split('#')[0];
-      return this.normalizeUploadsKey(stripped, false);
-    }
+    if (/^https?:\/\//i.test(keyOrUrl)) {
+      const schemeEnd = keyOrUrl.indexOf('://');
+      const pathStart = keyOrUrl.indexOf('/', schemeEnd + 3);
+      const rawPath = pathStart === -1 ? '' : keyOrUrl.slice(pathStart).split('?')[0].split('#')[0];
+      if (rawPath.split('/').some((seg) => seg === '.' || seg === '..')) {
+        throw new PathContainmentError('Path traversal segment is forbidden');
+      }
 
-    if (keyOrUrl.startsWith('http://') || keyOrUrl.startsWith('https://')) {
+      let parsed: URL;
       try {
-        const parsed = new URL(keyOrUrl);
-        let pathname = parsed.pathname.replace(/^\/+/, '');
-        if (pathname.startsWith(`${this.bucket}/`)) {
-          pathname = pathname.substring(this.bucket.length + 1);
-        }
-        return this.normalizeUploadsKey(pathname, false);
-      } catch (err) {
-        if (err instanceof PathContainmentError) {
-          throw err;
+        parsed = new URL(keyOrUrl);
+      } catch {
+        throw new PathContainmentError('Invalid storage URL');
+      }
+
+      for (const prefix of this.configuredUrlPrefixes) {
+        const relativePath = extractRelativePathFromPrefix(parsed, prefix);
+        if (relativePath !== null) {
+          return this.normalizeUploadsKey(relativePath, false);
         }
       }
+
+      throw new PathContainmentError('Storage URL does not match configured S3 origin');
     }
 
     const withoutQuery = keyOrUrl.split('?')[0].split('#')[0];
     return this.normalizeUploadsKey(withoutQuery, false);
+  }
+
+  private extractContainedUploadsKey(keyOrUrl: string): string {
+    const key = this.extractKey(keyOrUrl);
+    if (!key.startsWith('uploads/') || key === 'uploads/') {
+      throw new PathContainmentError('Upload key must stay within uploads/');
+    }
+    return key;
   }
 
   async upload(input: StorageUploadInput, options?: UploadOptions): Promise<StorageObject> {
@@ -568,10 +650,7 @@ class S3StorageProvider implements StorageProvider {
   }
 
   async delete(keyOrUrl: string): Promise<void> {
-    const key = this.extractKey(keyOrUrl);
-    if (!key) {
-      throw new PathContainmentError('Storage key is required');
-    }
+    const key = this.extractContainedUploadsKey(keyOrUrl);
     await this.client.send(
       new DeleteObjectCommand({
         Bucket: this.bucket,
@@ -592,10 +671,7 @@ class S3StorageProvider implements StorageProvider {
   }
 
   async getMetadata(keyOrUrl: string): Promise<StorageObject | null> {
-    const key = this.extractKey(keyOrUrl);
-    if (!key) {
-      return null;
-    }
+    const key = this.extractContainedUploadsKey(keyOrUrl);
     try {
       const response = await this.client.send(
         new HeadObjectCommand({
@@ -642,10 +718,7 @@ class S3StorageProvider implements StorageProvider {
     keyOrUrl: string,
     options?: { headOnly?: boolean }
   ): Promise<LocalUploadStreamResult | null> {
-    const key = this.extractKey(keyOrUrl);
-    if (!key.startsWith('uploads/') || key === 'uploads/') {
-      throw new PathContainmentError('Upload key must stay within uploads/');
-    }
+    const key = this.extractContainedUploadsKey(keyOrUrl);
 
     try {
       if (options?.headOnly) {

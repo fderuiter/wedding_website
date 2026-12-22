@@ -27,6 +27,7 @@ import {
   isNodePublishedToGallery,
   resolveNodeModerationStatus,
 } from './photoMetadataHelpers';
+export { isManagedStorageAssetUrl };
 import {
   evaluateMediaExportEligibility,
   type LinkedPhotoNodeForExport,

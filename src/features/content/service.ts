@@ -359,8 +359,11 @@ export class ContentService {
 
       if (data.url && !mediaDeletedWithStorageCleanup && !isEntityBoundMedia) {
         try {
-          const { getStorageProvider } = await import('@/utils/storage');
-          await getStorageProvider().delete(data.url);
+          const { isManagedStorageAssetUrl } = await import('@/features/media');
+          if (isManagedStorageAssetUrl(data.url)) {
+            const { getStorageProvider } = await import('@/utils/storage');
+            await getStorageProvider().delete(data.url);
+          }
         } catch {
           // Ignore storage cleanup failures
         }

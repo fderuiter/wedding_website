@@ -6,6 +6,7 @@ import {
   resetStorageProvider,
   StorageUploadInputObject,
 } from '../storage';
+import { PathContainmentError } from '../pathContainment';
 import {
   S3Client,
   PutObjectCommand,
@@ -290,6 +291,63 @@ describe('Hybrid Storage Provider', () => {
       expect(cmd.input.Key).toBe('uploads/test.png');
       expect(capturedForcePathStyle).toBe(true);
       expect(provider.getPublicUrl('uploads/test.png')).toBe('/uploads/test.png');
+    });
+
+    it('preserves valid legacy URL extraction across S3_PUBLIC_URL with base path and S3_ENDPOINT when both are configured', async () => {
+      process.env.S3_ENDPOINT = 'https://custom.r2.endpoint/';
+      process.env.S3_PUBLIC_URL = 'https://pub-domain.com/wedding-assets/';
+
+      const provider = getStorageProvider();
+      await provider.delete('https://pub-domain.com/wedding-assets/uploads/public-item.png');
+      await provider.delete('https://custom.r2.endpoint/test-bucket/uploads/endpoint-item.png');
+
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect((mockSend.mock.calls[0][0] as DeleteObjectCommand).input.Key).toBe('uploads/public-item.png');
+      expect((mockSend.mock.calls[1][0] as DeleteObjectCommand).input.Key).toBe('uploads/endpoint-item.png');
+
+      mockSend.mockClear();
+      await expect(
+        provider.delete('https://pub-domain.com/wedding-assets-other/uploads/item.png')
+      ).rejects.toThrow(PathContainmentError);
+      await expect(
+        provider.delete('https://pub-domain.com/uploads/item.png')
+      ).rejects.toThrow(PathContainmentError);
+      expect(mockSend).not.toHaveBeenCalled();
+    });
+
+    it('rejects delete and getMetadata for keys outside uploads/, bare uploads, traversal keys, wrong-bucket URLs, and third-party /uploads/ URLs without calling S3Client.send', async () => {
+      process.env.S3_ENDPOINT = 'https://custom.r2.endpoint/';
+      process.env.S3_PUBLIC_URL = 'https://pub-domain.com/';
+
+      const provider = getStorageProvider();
+      const rejectedInputs = [
+        '',
+        'uploads',
+        'uploads/',
+        '/uploads',
+        '/uploads/',
+        'images/logo.png',
+        '/secrets/backup.sql',
+        'uploads-evil/photo.png',
+        '../canary.txt',
+        'uploads/../secret.txt',
+        'uploads/%2e%2e/secret.txt',
+        'https://pub-domain.com/private/secret.png',
+        'https://pub-domain.com/uploads/',
+        'https://pub-domain.com/uploads/../secret.png',
+        'https://pub-domain.com/uploads/sub/../other.png',
+        'https://custom.r2.endpoint/other-bucket/uploads/photo.png',
+        'https://other-bucket.s3.us-west-2.amazonaws.com/uploads/photo.png',
+        'https://evil.example.com/uploads/photo.png',
+        'http://pub-domain.com/uploads/photo.png',
+      ];
+
+      for (const badInput of rejectedInputs) {
+        await expect(provider.delete(badInput)).rejects.toThrow(PathContainmentError);
+        await expect(provider.getMetadata(badInput)).rejects.toThrow(PathContainmentError);
+      }
+
+      expect(mockSend).not.toHaveBeenCalled();
     });
   });
 

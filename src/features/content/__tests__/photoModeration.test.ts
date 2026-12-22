@@ -516,6 +516,63 @@ describe('Photo Moderation Service & Visibility Rules', () => {
         await fs.rm(canaryPath, { force: true });
       }
     });
+
+    it('skips fallback getStorageProvider().delete for unmanaged URLs when rejecting a photo without a linked media record', async () => {
+      const { LocalStorageProvider, resetStorageProvider } = await import('@/utils/storage');
+      resetStorageProvider();
+      const directStorageDelete = jest
+        .spyOn(LocalStorageProvider.prototype, 'delete')
+        .mockResolvedValue(undefined);
+
+      try {
+        for (const unmanagedUrl of [
+          'https://third-party.example.com/uploads/external.jpg',
+          '/images/placeholder.png',
+          '/uploads/',
+        ]) {
+          mockRepo.getNodeById!.mockResolvedValueOnce({
+            id: 'photo-unmanaged-reject',
+            type: 'Photo' as const,
+            tags: ['gallery'],
+            data: {
+              url: unmanagedUrl,
+              status: 'PENDING',
+              isVisible: false,
+            },
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          });
+          mockRepo.deleteNode!.mockResolvedValueOnce(undefined);
+
+          const result = await service.moderatePhoto('photo-unmanaged-reject', 'reject', 'AdminUser');
+          expect(result.deleted).toBe(true);
+        }
+
+        expect(directStorageDelete).not.toHaveBeenCalled();
+
+        // Managed /uploads/* URL without linked mediaId still falls back to storage deletion
+        mockRepo.getNodeById!.mockResolvedValueOnce({
+          id: 'photo-managed-fallback',
+          type: 'Photo' as const,
+          tags: ['gallery'],
+          data: {
+            url: '/uploads/photos/orphan.jpg',
+            status: 'PENDING',
+            isVisible: false,
+          },
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+        mockRepo.deleteNode!.mockResolvedValueOnce(undefined);
+
+        await service.moderatePhoto('photo-managed-fallback', 'reject', 'AdminUser');
+        expect(directStorageDelete).toHaveBeenCalledTimes(1);
+        expect(directStorageDelete).toHaveBeenCalledWith('/uploads/photos/orphan.jpg');
+      } finally {
+        directStorageDelete.mockRestore();
+        resetStorageProvider();
+      }
+    });
   });
 
   describe('moderatePhotosBatch', () => {
