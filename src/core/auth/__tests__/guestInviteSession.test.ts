@@ -251,11 +251,58 @@ describe('guestInviteSession', () => {
       );
       expect(mockFindUnique).toHaveBeenCalledWith({
         where: { code: 'ACTIVE2026', isSample: false },
+      });
+    });
+
+    it('includes ordered household members only for GET /api/schedule and GET /api/guest/session?bootstrap=true', async () => {
+      mockFindUnique.mockResolvedValue({
+        id: 'inv-active-2',
+        code: 'ROSTER2026',
+        guestName: 'Rivera Household',
+        isSample: false,
+        members: [],
+      });
+
+      const token = await signGuestInviteSessionToken({
+        code: 'ROSTER2026',
+        guestName: 'Rivera Household',
+      });
+
+      await getGuestInviteSession(
+        new NextRequest('http://localhost/api/schedule', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      expect(mockFindUnique).toHaveBeenLastCalledWith({
+        where: { code: 'ROSTER2026', isSample: false },
         include: {
           members: {
             orderBy: { displayOrder: 'asc' },
           },
         },
+      });
+
+      await getGuestInviteSession(
+        new NextRequest('http://localhost/api/guest/session?bootstrap=true', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      expect(mockFindUnique).toHaveBeenLastCalledWith({
+        where: { code: 'ROSTER2026', isSample: false },
+        include: {
+          members: {
+            orderBy: { displayOrder: 'asc' },
+          },
+        },
+      });
+
+      await getGuestInviteSession(
+        new NextRequest('http://localhost/api/guest/session', {
+          headers: { cookie: `${GUEST_INVITE_COOKIE}=${token}` },
+        })
+      );
+      expect(mockFindUnique).toHaveBeenLastCalledWith({
+        where: { code: 'ROSTER2026', isSample: false },
       });
     });
 

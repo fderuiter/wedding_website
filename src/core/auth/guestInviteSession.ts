@@ -8,7 +8,10 @@ import {
   getOrLoadGuestSession,
   setHydratedGuestInvitation,
 } from '@/lib/requestContext';
-import type { GuestWorkspaceBootstrapSnapshot } from '@/types/guestBootstrap';
+import {
+  isBootstrapFlagEnabled,
+  type GuestWorkspaceBootstrapSnapshot,
+} from '@/types/guestBootstrap';
 import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { getSafeCallbackUrl, normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
 import { isStaticExportBuild } from '@/lib/staticExport';
@@ -97,6 +100,47 @@ async function runAfterOrInline(task: () => Promise<void>): Promise<void> {
   await run();
 }
 
+const ORDERED_MEMBERS_INCLUDE = {
+  members: {
+    orderBy: { displayOrder: 'asc' as const },
+  },
+};
+
+function shouldHydrateMembersForRequest(req?: NextRequest): boolean {
+  if (!req) {
+    return false;
+  }
+  const method = typeof req.method === 'string' ? req.method.toUpperCase() : 'GET';
+  if (method !== 'GET') {
+    return false;
+  }
+  let pathname: string | undefined;
+  let searchParams: URLSearchParams | undefined;
+  if (req.nextUrl && typeof req.nextUrl.pathname === 'string') {
+    pathname = req.nextUrl.pathname;
+    searchParams = req.nextUrl.searchParams;
+  } else if (typeof req.url === 'string' && req.url) {
+    try {
+      const parsed = new URL(req.url, 'http://localhost');
+      pathname = parsed.pathname;
+      searchParams = parsed.searchParams;
+    } catch {
+      return false;
+    }
+  }
+  if (!pathname) {
+    return false;
+  }
+  const normalizedPathname = pathname.replace(/\/+$/, '') || '/';
+  if (normalizedPathname === '/api/schedule') {
+    return true;
+  }
+  if (normalizedPathname === '/api/guest/session') {
+    return isBootstrapFlagEnabled(searchParams?.get('bootstrap'));
+  }
+  return false;
+}
+
 async function resolveActiveInvitationSession(
   payload: GuestInviteSessionPayload,
   req?: NextRequest
@@ -113,6 +157,7 @@ async function resolveActiveInvitationSession(
       return null;
     }
 
+    const includeMembers = shouldHydrateMembersForRequest(req);
     let invite: InvitationLookupRecord | null | undefined;
     if (typeof delegate.findUnique === 'function') {
       invite = await delegate.findUnique({
@@ -120,11 +165,7 @@ async function resolveActiveInvitationSession(
           code: normalizedCode,
           isSample: false,
         },
-        include: {
-          members: {
-            orderBy: { displayOrder: 'asc' },
-          },
-        },
+        ...(includeMembers ? { include: ORDERED_MEMBERS_INCLUDE } : {}),
       });
     }
 
@@ -134,11 +175,7 @@ async function resolveActiveInvitationSession(
           code: { equals: normalizedCode, mode: 'insensitive' },
           isSample: false,
         },
-        include: {
-          members: {
-            orderBy: { displayOrder: 'asc' },
-          },
-        },
+        ...(includeMembers ? { include: ORDERED_MEMBERS_INCLUDE } : {}),
       });
     }
 
