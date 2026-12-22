@@ -21,6 +21,7 @@ import { GuestSignInLinkRecovery } from './GuestSignInLinkRecovery';
 import {
   getSafeHostEmailLink,
   getSafeHostPhoneLink,
+  sanitizeConfigText,
   type GuestHelpCategory,
   type GuestHelpConfig,
   type GuestHelpFaqItem,
@@ -32,17 +33,6 @@ const SUBTEXT_CLS = 'text-xs sm:text-sm text-gray-600 dark:text-zinc-300';
 const HEADING_SM_CLS = 'font-bold text-gray-900 dark:text-zinc-100';
 const LINK_BTN_CLS =
   'inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold focus-visible:ring-offset-2';
-
-function sanitizeConfigText(value?: string | null, maxLength = 120): string {
-  if (!value || typeof value !== 'string') return '';
-  return value
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .replace(/<[^>]*>/g, '')
-    .replace(/[<>]/g, '')
-    .replace(/\b(?:javascript|data|vbscript)\s*:/gi, '')
-    .trim()
-    .slice(0, maxLength);
-}
 
 const HELP_TABS: readonly {
   id: GuestHelpCategory;

@@ -71,13 +71,24 @@ const UNSAFE_RAW_RE = /[<>[\]\u0000-\u001F\u007F]/;
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring,var(--color-primary,#B91C1C))]';
 
-function sanitizeConfigText(value?: string | null, maxLength = 120): string {
+export function sanitizeConfigText(value?: string | null, maxLength = 120): string {
   if (!value || typeof value !== 'string') return '';
-  return value
-    .replace(/[\u0000-\u001F\u007F]/g, '')
-    .replace(/<[^>]*>/g, '')
+
+  let sanitized = value.replace(/[\u0000-\u001F\u007F]/g, '');
+
+  let previous: string;
+  do {
+    previous = sanitized;
+    sanitized = sanitized.replace(/<\/?[a-zA-Z!?][^<>]*>/g, '');
+  } while (sanitized !== previous);
+
+  do {
+    previous = sanitized;
+    sanitized = sanitized.replace(/\b(?:javascript|data|vbscript)\s*:/gi, '');
+  } while (sanitized !== previous);
+
+  return sanitized
     .replace(/[<>]/g, '')
-    .replace(/\b(?:javascript|data|vbscript)\s*:/gi, '')
     .trim()
     .slice(0, maxLength);
 }

@@ -82,6 +82,28 @@ describe('GuestHelpModal sanitization helpers', () => {
     expect(within(dialog).getByText('alert(1)')).toBeInTheDocument();
   });
 
+  it('iteratively strips nested HTML tags and angle brackets from config strings without leaving partial tag remnants', async () => {
+    await renderOpenHelpDialog({
+      partner1Name: '<scr<script>ipt>Alex',
+      partner2Name: '<<script>alert(1)</script>Taylor',
+      faqs: [
+        {
+          id: 'faq-nested-sanitize',
+          question: '<sc<script>ript>java<b>script:Need help?</script>',
+          answer: 'Plain answer',
+          isVisible: true,
+        },
+      ],
+    });
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.innerHTML).not.toContain('<script');
+    expect(within(dialog).getByText(/Alex & alert\(1\)Taylor's celebration/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: /Wedding Q&A/i }));
+    expect(within(dialog).getByText('Need help?')).toBeInTheDocument();
+  });
+
   it('validates and builds safe mailto links while rejecting XSS payloads', () => {
     const valid = getSafeHostEmailLink('  hosts@example.com  ');
     expect(valid).toEqual({
