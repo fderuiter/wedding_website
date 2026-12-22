@@ -8,7 +8,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { http as mswHttp, passthrough } from 'msw';
 import { server as mswServer } from '../src/mocks/server';
-import { createStaticExportServer, normalizeStaticBasePath } from './serve-static-export.mjs';
+import {
+  createStaticExportServer,
+  normalizeStaticBasePath,
+  parseServeStaticExportArgs,
+  resolveStaticBasePath,
+} from './serve-static-export.mjs';
 
 interface RawHttpResponse {
   statusCode: number;
@@ -84,6 +89,52 @@ describe('serve-static-export', () => {
     expect(normalizeStaticBasePath('///')).toBe('');
     expect(normalizeStaticBasePath('wedding_website/demo/')).toBe('/wedding_website/demo');
     expect(normalizeStaticBasePath('/wedding_website/demo///')).toBe('/wedding_website/demo');
+  });
+
+  it('parses --default-base-path CLI arguments and applies base-path precedence', () => {
+    expect(parseServeStaticExportArgs([])).toEqual({
+      defaultBasePath: '/wedding_website/demo',
+    });
+    expect(parseServeStaticExportArgs(['--default-base-path='])).toEqual({
+      defaultBasePath: '',
+    });
+    expect(parseServeStaticExportArgs(['--default-base-path', ''])).toEqual({
+      defaultBasePath: '',
+    });
+    expect(parseServeStaticExportArgs(['--default-base-path=/custom/demo'])).toEqual({
+      defaultBasePath: '/custom/demo',
+    });
+    expect(() => parseServeStaticExportArgs(['--default-base-path'])).toThrow(
+      /Missing value after --default-base-path/
+    );
+    expect(() => parseServeStaticExportArgs(['--unknown'])).toThrow(/Unknown option/);
+
+    // Direct invocation without --default-base-path keeps /wedding_website/demo default
+    expect(resolveStaticBasePath({ env: {} })).toBe('/wedding_website/demo');
+    // preview:export passes --default-base-path="" -> defaults to root /
+    expect(resolveStaticBasePath({ env: {}, defaultBasePath: '' })).toBe('');
+    // Explicit NEXT_PUBLIC_BASE_PATH overrides --default-base-path=""
+    expect(
+      resolveStaticBasePath({
+        env: { NEXT_PUBLIC_BASE_PATH: '/custom/preview/' },
+        defaultBasePath: '',
+      })
+    ).toBe('/custom/preview');
+    // Explicit empty NEXT_PUBLIC_BASE_PATH="" overrides default /wedding_website/demo
+    expect(
+      resolveStaticBasePath({
+        env: { NEXT_PUBLIC_BASE_PATH: '' },
+        defaultBasePath: '/wedding_website/demo',
+      })
+    ).toBe('');
+    // Explicit options.basePath overrides env and default
+    expect(
+      resolveStaticBasePath({
+        basePath: '/explicit',
+        env: { NEXT_PUBLIC_BASE_PATH: '/from-env' },
+        defaultBasePath: '',
+      })
+    ).toBe('/explicit');
   });
 
   it('serves subpath static assets with Content-Length, no-store headers, HEAD parity, keep-alive tuning, and base-path isolation', async () => {

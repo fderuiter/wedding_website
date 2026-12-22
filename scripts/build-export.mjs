@@ -1,7 +1,7 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatSpawnError, spawnCommand } from './lib/spawn-command.mjs';
 
 const SCRIPT_DIR = typeof __dirname !== 'undefined'
   ? __dirname
@@ -190,6 +190,31 @@ export function cleanupExportStage(targetRoot = rootDir) {
   }
 }
 
+export function resolveNextBuildCommand(targetRoot = rootDir, options = {}) {
+  const platform = options.platform ?? process.platform;
+  const execPath = options.execPath ?? process.execPath;
+  const existsSync = options.existsSync ?? fs.existsSync;
+
+  const nextJsEntrypoint = path.join(targetRoot, 'node_modules', 'next', 'dist', 'bin', 'next');
+  if (existsSync(nextJsEntrypoint)) {
+    return {
+      command: execPath,
+      args: [nextJsEntrypoint, 'build'],
+    };
+  }
+
+  const nextBin = path.join(
+    targetRoot,
+    'node_modules',
+    '.bin',
+    platform === 'win32' ? 'next.cmd' : 'next'
+  );
+  return {
+    command: nextBin,
+    args: ['build'],
+  };
+}
+
 function runBuildExport(targetRoot = rootDir) {
   let cleaned = false;
   const cleanup = () => {
@@ -219,14 +244,9 @@ function runBuildExport(targetRoot = rootDir) {
 
   try {
     const stageDir = stageExportWorkspace(targetRoot);
-    const nextBin = path.join(
-      targetRoot,
-      'node_modules',
-      '.bin',
-      process.platform === 'win32' ? 'next.cmd' : 'next'
-    );
+    const { command, args } = resolveNextBuildCommand(targetRoot);
 
-    const child = spawn(nextBin, ['build'], {
+    const child = spawnCommand(command, args, {
       cwd: stageDir,
       stdio: 'inherit',
       env: {
@@ -237,7 +257,7 @@ function runBuildExport(targetRoot = rootDir) {
 
     child.on('error', (err) => {
       cleanup();
-      console.error('Failed to spawn next build:', err);
+      console.error(`Failed to spawn next build: ${formatSpawnError(err, command)}`);
       process.exit(1);
     });
 

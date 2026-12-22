@@ -25,12 +25,47 @@ const MIME_TYPES = {
   '.xml': 'application/xml; charset=utf-8',
 };
 
-export function normalizeStaticBasePath(rawBasePath = '/wedding_website/demo') {
+const DEFAULT_STATIC_BASE_PATH = '/wedding_website/demo';
+
+export function normalizeStaticBasePath(rawBasePath = DEFAULT_STATIC_BASE_PATH) {
   const trimmed = String(rawBasePath || '').trim().replace(/\/+$/, '');
   if (!trimmed || trimmed === '/') {
     return '';
   }
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+}
+
+export function parseServeStaticExportArgs(argv = process.argv.slice(2)) {
+  const options = {
+    defaultBasePath: DEFAULT_STATIC_BASE_PATH,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--default-base-path') {
+      const next = argv[i + 1];
+      if (next === undefined) {
+        throw new Error('Missing value after --default-base-path.');
+      }
+      options.defaultBasePath = next;
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--default-base-path=')) {
+      options.defaultBasePath = arg.slice('--default-base-path='.length);
+      continue;
+    }
+    throw new Error(`Unknown option "${arg}".`);
+  }
+
+  return options;
+}
+
+export function resolveStaticBasePath(options = {}) {
+  const env = options.env ?? process.env;
+  const defaultBasePath = options.defaultBasePath ?? DEFAULT_STATIC_BASE_PATH;
+  const rawBasePath = options.basePath ?? env.NEXT_PUBLIC_BASE_PATH ?? defaultBasePath;
+  return normalizeStaticBasePath(rawBasePath);
 }
 
 function resolveCandidateFile(outRoot, relativeRequestPath) {
@@ -67,9 +102,11 @@ export function createStaticExportServer(options = {}) {
   const outRoot = path.resolve(
     options.outDir || process.env.STATIC_EXPORT_DIR || path.join(process.cwd(), 'out')
   );
-  const basePath = normalizeStaticBasePath(
-    options.basePath ?? process.env.NEXT_PUBLIC_BASE_PATH ?? '/wedding_website/demo'
-  );
+  const basePath = resolveStaticBasePath({
+    basePath: options.basePath,
+    env: process.env,
+    defaultBasePath: options.defaultBasePath,
+  });
 
   const fileBufferCache = new Map();
 
@@ -156,7 +193,15 @@ export function createStaticExportServer(options = {}) {
   return server;
 }
 
-function startCliServer() {
+function startCliServer(argv = process.argv.slice(2)) {
+  let parsedArgs;
+  try {
+    parsedArgs = parseServeStaticExportArgs(argv);
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+
   const outDir = path.resolve(
     process.env.STATIC_EXPORT_DIR || path.join(process.cwd(), 'out')
   );
@@ -170,9 +215,10 @@ function startCliServer() {
 
   const host = process.env.STATIC_AUDIT_HOST || '127.0.0.1';
   const port = Number.parseInt(process.env.STATIC_AUDIT_PORT || '4173', 10);
-  const basePath = normalizeStaticBasePath(
-    process.env.NEXT_PUBLIC_BASE_PATH ?? '/wedding_website/demo'
-  );
+  const basePath = resolveStaticBasePath({
+    env: process.env,
+    defaultBasePath: parsedArgs.defaultBasePath,
+  });
   const server = createStaticExportServer({ outDir, basePath });
 
   server.listen(port, host, () => {

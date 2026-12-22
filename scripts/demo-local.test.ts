@@ -114,4 +114,24 @@ describe('scripts/demo-local.mjs', () => {
     expect(buildCount).toBe(1);
     expect(serveCount).toBe(2);
   });
+
+  it('logs buildResult.error message and code when spawning the static showcase build fails', async () => {
+    const errors: string[] = [];
+    const code = await runDemoLocal({
+      rootDir: tempDir,
+      env: {},
+      runBuild: () => ({
+        status: null,
+        error: Object.assign(new Error('Invalid argument'), { code: 'EINVAL' }),
+      }),
+      runServe: async () => 0,
+      log: () => {},
+      errorLog: (msg: string) => errors.push(msg),
+    });
+
+    expect(code).toBe(1);
+    expect(errors[0]).toContain('Invalid argument');
+    expect(errors[0]).toContain('EINVAL');
+    expect(errors.join('\n')).toContain('Static showcase build failed.');
+  });
 });

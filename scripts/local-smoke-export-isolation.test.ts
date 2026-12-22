@@ -8,6 +8,7 @@ import {
   cleanupExportStage,
   persistExportStageCache,
   promoteStagedExportOutput,
+  resolveNextBuildCommand,
   restoreLegacyApiBackup,
   stageExportWorkspace,
 } from './build-export.mjs';
@@ -255,10 +256,14 @@ describe('local smoke isolation, staged static exports, and untracked next-env.d
 
     it('runs build-export.mjs end-to-end in a staged workspace, promotes out/, and removes .next/export-stage', () => {
       const scriptsDir = path.join(tempDir, 'scripts');
-      fs.mkdirSync(scriptsDir, { recursive: true });
+      fs.mkdirSync(path.join(scriptsDir, 'lib'), { recursive: true });
       fs.copyFileSync(
         path.join(repoRoot, 'scripts/build-export.mjs'),
         path.join(scriptsDir, 'build-export.mjs')
+      );
+      fs.copyFileSync(
+        path.join(repoRoot, 'scripts/lib/spawn-command.mjs'),
+        path.join(scriptsDir, 'lib', 'spawn-command.mjs')
       );
       fs.writeFileSync(path.join(tempDir, 'package.json'), '{"type":"module"}\n');
       fs.mkdirSync(path.join(tempDir, 'src', 'app', 'api'), { recursive: true });
@@ -292,6 +297,82 @@ describe('local smoke isolation, staged static exports, and untracked next-env.d
       expect(fs.existsSync(path.join(tempDir, 'src', 'app', 'api', 'route.ts'))).toBe(true);
       expect(fs.existsSync(path.join(tempDir, 'out', 'index.html'))).toBe(true);
       expect(fs.existsSync(path.join(tempDir, '.next', 'export-stage'))).toBe(false);
+    });
+
+    it('resolves Next.js JS entrypoint via process.execPath when present and falls back to .bin/next(.cmd)', () => {
+      const expectedJsEntrypoint = path.join(tempDir, 'node_modules', 'next', 'dist', 'bin', 'next');
+      expect(
+        resolveNextBuildCommand(tempDir, {
+          platform: 'win32',
+          execPath: 'C:\\Program Files\\nodejs\\node.exe',
+          existsSync: (targetPath: string) => targetPath === expectedJsEntrypoint,
+        })
+      ).toEqual({
+        command: 'C:\\Program Files\\nodejs\\node.exe',
+        args: [expectedJsEntrypoint, 'build'],
+      });
+
+      expect(
+        resolveNextBuildCommand(tempDir, {
+          platform: 'win32',
+          existsSync: () => false,
+        })
+      ).toEqual({
+        command: path.join(tempDir, 'node_modules', '.bin', 'next.cmd'),
+        args: ['build'],
+      });
+
+      expect(
+        resolveNextBuildCommand(tempDir, {
+          platform: 'linux',
+          existsSync: () => false,
+        })
+      ).toEqual({
+        command: path.join(tempDir, 'node_modules', '.bin', 'next'),
+        args: ['build'],
+      });
+    });
+
+    it('runs build-export.mjs via node_modules/next/dist/bin/next under a workspace path containing spaces', () => {
+      const spacedRoot = path.join(tempDir, 'my wedding workspace');
+      const scriptsDir = path.join(spacedRoot, 'scripts');
+      fs.mkdirSync(path.join(scriptsDir, 'lib'), { recursive: true });
+      fs.copyFileSync(
+        path.join(repoRoot, 'scripts/build-export.mjs'),
+        path.join(scriptsDir, 'build-export.mjs')
+      );
+      fs.copyFileSync(
+        path.join(repoRoot, 'scripts/lib/spawn-command.mjs'),
+        path.join(scriptsDir, 'lib', 'spawn-command.mjs')
+      );
+      fs.writeFileSync(path.join(spacedRoot, 'package.json'), '{"type":"module"}\n');
+      fs.mkdirSync(path.join(spacedRoot, 'src', 'app', 'api'), { recursive: true });
+      fs.writeFileSync(path.join(spacedRoot, 'src', 'app', 'page.tsx'), 'export default () => null;\n');
+
+      const nextDistBinDir = path.join(spacedRoot, 'node_modules', 'next', 'dist', 'bin');
+      fs.mkdirSync(nextDistBinDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(nextDistBinDir, 'next'),
+        [
+          "const fs = require('node:fs');",
+          "const path = require('node:path');",
+          "if (process.argv[2] !== 'build') process.exit(4);",
+          "if (process.env.STATIC_EXPORT !== 'true') process.exit(2);",
+          "fs.mkdirSync(path.join(process.cwd(), 'out'), { recursive: true });",
+          "fs.writeFileSync(path.join(process.cwd(), 'out', 'index.html'), '<!doctype html><title>Spaced</title>');",
+        ].join('\n'),
+        'utf8'
+      );
+
+      const res = spawnSync(process.execPath, [path.join(scriptsDir, 'build-export.mjs')], {
+        cwd: spacedRoot,
+        encoding: 'utf8',
+      });
+      expect(res.status).toBe(0);
+      expect(fs.readFileSync(path.join(spacedRoot, 'out', 'index.html'), 'utf8')).toContain(
+        'Spaced'
+      );
+      expect(fs.existsSync(path.join(spacedRoot, '.next', 'export-stage'))).toBe(false);
     });
 
     it('pins turbopack.root in next.config.ts to the repository root even from .next/export-stage', () => {

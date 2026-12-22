@@ -1,8 +1,12 @@
-import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  formatSpawnError,
+  resolveNpmCommand,
+  spawnCommandSync,
+} from './lib/spawn-command.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT_DIR = path.resolve(SCRIPT_DIR, '..');
@@ -229,7 +233,7 @@ export function bootstrapEnvFile(options = {}) {
 }
 
 function defaultRunCommand(command, args, cwd) {
-  return spawnSync(command, args, {
+  return spawnCommandSync(command, args, {
     cwd,
     stdio: 'inherit',
     env: process.env,
@@ -241,7 +245,17 @@ export function runSetupLocal(options = {}) {
   const runCommand = options.runCommand ?? defaultRunCommand;
   const log = options.log ?? ((msg) => console.log(msg));
   const errorLog = options.errorLog ?? ((msg) => console.error(msg));
-  const npmBin = options.npmBin ?? (process.platform === 'win32' ? 'npm.cmd' : 'npm');
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const execPath = options.execPath ?? process.execPath;
+  const npmInvocation = options.npmBin !== undefined
+    ? { command: options.npmBin, prefixArgs: [] }
+    : resolveNpmCommand({
+      env,
+      execPath,
+      platform,
+      existsSync: options.existsSync,
+    });
 
   if (options.help) {
     log(formatSetupUsage());
@@ -285,6 +299,9 @@ export function runSetupLocal(options = {}) {
     log('Starting local PostgreSQL container (docker compose up -d --wait db)...');
     const dockerRes = runCommand('docker', ['compose', 'up', '-d', '--wait', 'db'], rootDir);
     if (dockerRes.error || dockerRes.status !== 0) {
+      if (dockerRes.error) {
+        errorLog(formatSpawnError(dockerRes.error, 'docker'));
+      }
       errorLog('Failed to start PostgreSQL via Docker Compose.');
       errorLog(
         'Hint: Ensure Docker Desktop or the Docker daemon is running, or configure DATABASE_URL in .env and re-run with "npm run setup:local -- --skip-docker".'
@@ -299,15 +316,29 @@ export function runSetupLocal(options = {}) {
   }
 
   log('Validating .env configuration (npm run preflight:env)...');
-  const preflightRes = runCommand(npmBin, ['run', 'preflight:env'], rootDir);
+  const preflightRes = runCommand(
+    npmInvocation.command,
+    [...npmInvocation.prefixArgs, 'run', 'preflight:env'],
+    rootDir
+  );
   if (preflightRes.error || preflightRes.status !== 0) {
+    if (preflightRes.error) {
+      errorLog(formatSpawnError(preflightRes.error, npmInvocation.command));
+    }
     errorLog('Environment preflight failed. Fix the issues reported above and re-run setup:local.');
     return 1;
   }
 
   log('Applying Prisma migrations (npm run migrate:dev)...');
-  const migrateRes = runCommand(npmBin, ['run', 'migrate:dev'], rootDir);
+  const migrateRes = runCommand(
+    npmInvocation.command,
+    [...npmInvocation.prefixArgs, 'run', 'migrate:dev'],
+    rootDir
+  );
   if (migrateRes.error || migrateRes.status !== 0) {
+    if (migrateRes.error) {
+      errorLog(formatSpawnError(migrateRes.error, npmInvocation.command));
+    }
     errorLog('Prisma migrations failed. Verify PostgreSQL is reachable at DATABASE_URL and retry.');
     return 1;
   }

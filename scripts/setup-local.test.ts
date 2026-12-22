@@ -193,8 +193,120 @@ describe('scripts/setup-local.mjs', () => {
 
     expect(exitCode).toBe(1);
     const joinedErrors = errors.join('\n');
+    expect(joinedErrors).toContain('ENOENT');
     expect(joinedErrors).toContain('Docker');
     expect(joinedErrors).toContain('--skip-docker');
     expect(joinedErrors).toContain('npm run demo:local');
+  });
+
+  it('uses process.execPath with npm_execpath on win32 when available and falls back to npm.cmd when absent', () => {
+    const callsViaExecPath: Array<{ command: string; args: string[]; cwd: string }> = [];
+    const execPathExit = runSetupLocal({
+      rootDir: tempDir,
+      skipDocker: true,
+      platform: 'win32',
+      execPath: 'C:\\Program Files\\nodejs\\node.exe',
+      env: { npm_execpath: 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js' },
+      existsSync: () => true,
+      runCommand: (command: string, args: string[], cwd: string) => {
+        callsViaExecPath.push({ command, args, cwd });
+        return { status: 0 };
+      },
+      log: () => {},
+      errorLog: () => {},
+    });
+    expect(execPathExit).toBe(0);
+    expect(callsViaExecPath).toEqual([
+      {
+        command: 'C:\\Program Files\\nodejs\\node.exe',
+        args: ['C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js', 'run', 'preflight:env'],
+        cwd: tempDir,
+      },
+      {
+        command: 'C:\\Program Files\\nodejs\\node.exe',
+        args: ['C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js', 'run', 'migrate:dev'],
+        cwd: tempDir,
+      },
+    ]);
+
+    const callsViaCmdFallback: Array<{ command: string; args: string[]; cwd: string }> = [];
+    const fallbackExit = runSetupLocal({
+      rootDir: tempDir,
+      skipDocker: true,
+      platform: 'win32',
+      env: {},
+      existsSync: () => false,
+      runCommand: (command: string, args: string[], cwd: string) => {
+        callsViaCmdFallback.push({ command, args, cwd });
+        return { status: 0 };
+      },
+      log: () => {},
+      errorLog: () => {},
+    });
+    expect(fallbackExit).toBe(0);
+    expect(callsViaCmdFallback).toEqual([
+      { command: 'npm.cmd', args: ['run', 'preflight:env'], cwd: tempDir },
+      { command: 'npm.cmd', args: ['run', 'migrate:dev'], cwd: tempDir },
+    ]);
+  });
+
+  it('logs underlying spawn error details for docker, preflight:env, and migrate:dev failures', () => {
+    const dockerErrors: string[] = [];
+    const dockerExit = runSetupLocal({
+      rootDir: tempDir,
+      npmBin: 'npm.cmd',
+      runCommand: () => ({
+        status: null,
+        error: Object.assign(new Error('spawn docker ENOENT'), { code: 'ENOENT' }),
+      }),
+      log: () => {},
+      errorLog: (msg: string) => dockerErrors.push(msg),
+    });
+    expect(dockerExit).toBe(1);
+    expect(dockerErrors[0]).toContain('Failed to spawn "docker"');
+    expect(dockerErrors[0]).toContain('ENOENT');
+
+    const preflightErrors: string[] = [];
+    const preflightExit = runSetupLocal({
+      rootDir: tempDir,
+      skipDocker: true,
+      npmBin: 'npm.cmd',
+      runCommand: () => ({
+        status: null,
+        error: Object.assign(new Error('Invalid argument'), { code: 'EINVAL' }),
+      }),
+      log: () => {},
+      errorLog: (msg: string) => preflightErrors.push(msg),
+    });
+    expect(preflightExit).toBe(1);
+    expect(preflightErrors[0]).toContain('Failed to spawn "npm.cmd"');
+    expect(preflightErrors[0]).toContain('Invalid argument');
+    expect(preflightErrors[0]).toContain('EINVAL');
+    expect(preflightErrors.join('\n')).toContain('Environment preflight failed.');
+
+    const migrateErrors: string[] = [];
+    let callCount = 0;
+    const migrateExit = runSetupLocal({
+      rootDir: tempDir,
+      skipDocker: true,
+      npmBin: 'npm.cmd',
+      runCommand: () => {
+        callCount += 1;
+        if (callCount === 1) {
+          return { status: 0 };
+        }
+        return {
+          status: null,
+          error: Object.assign(new Error('Permission denied'), { code: 'EACCES' }),
+        };
+      },
+      log: () => {},
+      errorLog: (msg: string) => migrateErrors.push(msg),
+    });
+    expect(migrateExit).toBe(1);
+    expect(migrateErrors[0]).toContain('Failed to spawn "npm.cmd"');
+    expect(migrateErrors[0]).toContain('Permission denied');
+    expect(migrateErrors[0]).toContain('EACCES');
+    expect(migrateErrors.join('\n')).toContain('Prisma migrations failed.');
   });
 });
