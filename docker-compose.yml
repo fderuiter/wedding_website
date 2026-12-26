@@ -2,7 +2,7 @@
 
 services:
   db:
-    image: postgres:15-alpine@sha256:e18480a22d6e48f4d816a6696769b1ec09ac73a824c5649e49c7d8b684913f3d
+    image: postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1
     profiles: ["${CONTAINER_DATABASE_URL:+bundled-db}"]
     shm_size: "256mb"
     stop_grace_period: 30s
