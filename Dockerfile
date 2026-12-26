@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Authoritative Runtime Contract: docs/runtime-contract.md
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS base
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS base
 WORKDIR /app
 
 # Install OpenSSL, CA certificates, and binutils for Prisma TLS, ELF stripping, and $PREFIX/etc/npmrc
@@ -163,7 +163,7 @@ RUN --mount=type=cache,target=/app/.next/cache,sharing=locked \
     '
 
 # Runner stage: minimal Debian Bookworm runtime with stripped Node.js v22 binary and zero npm/npx/corepack/yarn
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runner
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 
