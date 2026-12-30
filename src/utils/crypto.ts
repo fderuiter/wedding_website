@@ -3,6 +3,13 @@
  * Designed for Edge runtime and Node.js compatibility using standard Web Crypto APIs.
  */
 
+import {
+  ALWAYS_BLOCKED_PROD_ADMIN_HASHES,
+  ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS,
+  E2E_FALLBACK_ADMIN_HASHES,
+  E2E_FALLBACK_SESSION_SECRETS,
+} from '../lib/blockedAdminSecrets.js';
+
 /**
  * Encodes a Uint8Array byte array into a URL-safe base64 string (base64url).
  *
@@ -189,14 +196,23 @@ export async function deriveAdminSigningKey(
   adminPassword?: string,
   adminSessionSecret?: string
 ): Promise<string> {
+  const isProduction = process.env.NODE_ENV === 'production';
+  const isE2ETestMode = process.env.E2E_TEST === 'true';
+  const e2eCacheScope = isProduction && isE2ETestMode ? 'e2e' : '';
+
   const normalizedSessionSecret =
     typeof adminSessionSecret === 'string' ? adminSessionSecret.trim() : '';
 
   if (normalizedSessionSecret) {
-    if (process.env.NODE_ENV === 'production' && normalizedSessionSecret.length < 32) {
+    if (
+      isProduction &&
+      (normalizedSessionSecret.length < 32 ||
+        ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS.has(normalizedSessionSecret) ||
+        (!isE2ETestMode && E2E_FALLBACK_SESSION_SECRETS.has(normalizedSessionSecret)))
+    ) {
       return '';
     }
-    const sessionCacheKey = `session\0${process.env.NODE_ENV ?? ''}\0${normalizedSessionSecret}`;
+    const sessionCacheKey = `session\0${process.env.NODE_ENV ?? ''}\0${e2eCacheScope}\0${normalizedSessionSecret}`;
     const cachedSession = getLruEntry(derivedAdminKeyCache, sessionCacheKey);
     if (cachedSession) {
       return cachedSession;
@@ -221,7 +237,17 @@ export async function deriveAdminSigningKey(
     return '';
   }
 
-  const cacheKey = `${process.env.NODE_ENV ?? ''}\0${adminPassword}`;
+  if (isProduction) {
+    const trimmedAdminPassword = adminPassword.trim();
+    if (
+      ALWAYS_BLOCKED_PROD_ADMIN_HASHES.has(trimmedAdminPassword) ||
+      (!isE2ETestMode && E2E_FALLBACK_ADMIN_HASHES.has(trimmedAdminPassword))
+    ) {
+      return '';
+    }
+  }
+
+  const cacheKey = `${process.env.NODE_ENV ?? ''}\0${e2eCacheScope}\0${adminPassword}`;
   const cached = getLruEntry(derivedAdminKeyCache, cacheKey);
   if (cached) {
     return cached;
