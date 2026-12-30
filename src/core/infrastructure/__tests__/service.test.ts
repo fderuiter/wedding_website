@@ -468,6 +468,134 @@ describe('BaseService Enhancements', () => {
     });
   });
 
+  describe('Dual create/update schemas and mass assignment stripping', () => {
+    const CreateSchema = z.object({
+      name: z.string().min(1, 'Name is required'),
+      isVisible: z.boolean().default(true),
+    });
+
+    const UpdateSchema = z.object({
+      name: z.string().min(1, 'Name is required').optional(),
+      isVisible: z.boolean().optional(),
+    });
+
+    it('uses createSchema on create and forwards only stripped parsed output to preSave and repo.create', async () => {
+      const txCreate = jest.fn(async (data) => ({ id: 'created-1', ...data }));
+      mockRepo.transaction.mockImplementationOnce(async (cb: any) =>
+        cb({
+          client: 'mock-tx-client',
+          create: txCreate,
+        })
+      );
+
+      const preSaveSpy = jest.fn(async (data) => data);
+      class DualSchemaService extends BaseService<any> {
+        constructor() {
+          super(mockRepo, 'DualEntity', {
+            createSchema: CreateSchema,
+            updateSchema: UpdateSchema,
+          });
+        }
+        protected override async preSave(data: any) {
+          return preSaveSpy(data);
+        }
+      }
+
+      const dualService = new DualSchemaService();
+      await dualService.create({
+        id: 'forged-id',
+        isSample: true,
+        createdAt: new Date('2020-01-01T00:00:00Z'),
+        unknownNested: { create: { evil: true } },
+        name: 'Legit Item',
+      });
+
+      expect(preSaveSpy).toHaveBeenCalledWith({ name: 'Legit Item', isVisible: true });
+      expect(txCreate).toHaveBeenCalledWith({ name: 'Legit Item', isVisible: true });
+      expect(txCreate.mock.calls[0][0]).not.toHaveProperty('id');
+      expect(txCreate.mock.calls[0][0]).not.toHaveProperty('isSample');
+      expect(txCreate.mock.calls[0][0]).not.toHaveProperty('createdAt');
+      expect(txCreate.mock.calls[0][0]).not.toHaveProperty('unknownNested');
+    });
+
+    it('uses updateSchema on update without injecting defaults and strips unknown keys', async () => {
+      const txUpdate = jest.fn(async (id, data) => ({ id, ...data }));
+      mockRepo.transaction.mockImplementationOnce(async (cb: any) =>
+        cb({
+          client: 'mock-tx-client',
+          update: txUpdate,
+        })
+      );
+
+      const preSaveSpy = jest.fn(async (data) => data);
+      class DualSchemaService extends BaseService<any> {
+        constructor() {
+          super(mockRepo, 'DualEntity', {
+            createSchema: CreateSchema,
+            updateSchema: UpdateSchema,
+          });
+        }
+        protected override async preSave(data: any) {
+          return preSaveSpy(data);
+        }
+      }
+
+      const dualService = new DualSchemaService();
+      await dualService.update('entity-1', {
+        id: 'forged-id',
+        isSample: true,
+        name: 'Updated Name',
+        extraField: 'should-be-stripped',
+      });
+
+      expect(preSaveSpy).toHaveBeenCalledWith({ name: 'Updated Name' });
+      expect(txUpdate).toHaveBeenCalledWith('entity-1', { name: 'Updated Name' });
+      expect(txUpdate.mock.calls[0][1]).not.toHaveProperty('isVisible');
+      expect(txUpdate.mock.calls[0][1]).not.toHaveProperty('isSample');
+      expect(txUpdate.mock.calls[0][1]).not.toHaveProperty('extraField');
+    });
+
+    it('uses updateSchema on updateBatch, strips unknown keys, and rejects empty-after-strip payloads', async () => {
+      const txUpdateMany = jest.fn(async ({ where, data }) =>
+        where.id.in.map((id: string) => ({ id, ...data }))
+      );
+      mockRepo.transaction.mockImplementation(async (cb: any) =>
+        cb({
+          client: 'mock-tx-client',
+          updateManyAndReturn: txUpdateMany,
+        })
+      );
+
+      const dualService = new BaseService<any>(mockRepo, 'DualEntity', {
+        createSchema: CreateSchema,
+        updateSchema: UpdateSchema,
+      });
+
+      // Valid partial field alongside poisoned keys
+      await dualService.updateBatch(['id-1', 'id-2'], {
+        isVisible: false,
+        isSample: true,
+        injectedRelation: { deleteMany: {} },
+      });
+
+      expect(txUpdateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['id-1', 'id-2'] } },
+        data: { isVisible: false },
+      });
+
+      // Only poisoned/unknown keys -> stripped to {} -> rejected before DB write
+      txUpdateMany.mockClear();
+      await expect(
+        dualService.updateBatch(['id-1'], {
+          id: 'forged',
+          isSample: true,
+          injectedRelation: { deleteMany: {} },
+        })
+      ).rejects.toThrow('Validation Error: At least one valid field is required for batch update.');
+      expect(txUpdateMany).not.toHaveBeenCalled();
+    });
+  });
+
   describe('count logic', () => {
     it('delegates to repo.count without defaultQueryArgs', async () => {
       const basicService = new BaseService(mockRepo, 'TestEntity');

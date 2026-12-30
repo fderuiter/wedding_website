@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { InvitationCodeSchema } from '@/features/registry';
+import { makePartialWithoutDefaults } from '@/utils/validationPrimitives';
 import { ALL_SEATING_TABLE_SHAPES, isLandmarkTableShape } from './utils/seatingHelpers';
 
 const SeatingTableShapeSchema = z.enum(ALL_SEATING_TABLE_SHAPES);
@@ -61,6 +62,7 @@ const SeatingTableInputBaseObjectSchema = SeatingTableBaseObjectSchema.omit({
   id: true,
   createdAt: true,
   updatedAt: true,
+  isSample: true,
   invitationCodes: true,
 });
 
@@ -68,7 +70,9 @@ export const SeatingTableInputSchema = SeatingTableInputBaseObjectSchema.superRe
   validateTableShapeCapacity
 );
 
-export const SeatingTableUpdateInputSchema = SeatingTableInputBaseObjectSchema.partial();
+export const SeatingTableUpdateInputSchema = makePartialWithoutDefaults(
+  SeatingTableInputBaseObjectSchema
+).superRefine(validateTableShapeCapacity);
 
 const MemberSeatAssignmentSchema = z.object({
   memberId: z.string().min(1),

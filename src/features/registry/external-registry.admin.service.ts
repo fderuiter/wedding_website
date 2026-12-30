@@ -1,7 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import { BaseService } from '@/core/infrastructure/service';
-import { formatZodError } from '@/utils/validationPrimitives';
 import {
   ExternalRegistryCreateInputSchema,
   ExternalRegistryDTO,
@@ -37,7 +36,10 @@ export class ExternalRegistryAdminService extends BaseService<ExternalRegistryDT
         ? new BaseRepository<ExternalRegistryDTO>('externalRegistry', dbClient)
         : new BaseRepository<ExternalRegistryDTO>('externalRegistry'),
       'ExternalRegistry',
-      ExternalRegistryUpdateInputSchema,
+      {
+        createSchema: ExternalRegistryCreateInputSchema,
+        updateSchema: ExternalRegistryUpdateInputSchema,
+      },
     );
   }
 
@@ -46,17 +48,14 @@ export class ExternalRegistryAdminService extends BaseService<ExternalRegistryDT
     author: string = 'Admin',
   ): Promise<ExternalRegistryDTO> {
     return this.repo.transaction(async (txRepo) => {
-      const parsed = ExternalRegistryCreateInputSchema.safeParse(data);
-      if (!parsed.success) {
-        throw new Error(`Validation Error: ${formatZodError(parsed.error)}`);
-      }
+      const parsed = await this.validate(data, txRepo.client, 'create');
 
       const rawInput = (
         typeof data === 'object' && data !== null ? data : {}
       ) as Record<string, unknown>;
       const hasExplicitDisplayOrder = rawInput.displayOrder !== undefined;
 
-      let resolvedDisplayOrder = parsed.data.displayOrder ?? 0;
+      let resolvedDisplayOrder = parsed.displayOrder ?? 0;
       const txClient = txRepo.client as ExternalRegistryTxClient | undefined;
 
       if (
@@ -78,13 +77,12 @@ export class ExternalRegistryAdminService extends BaseService<ExternalRegistryDT
       }
 
       const record = await txRepo.create({
-        name: parsed.data.name,
-        provider: parsed.data.provider ?? 'custom',
-        url: parsed.data.url,
-        note: parsed.data.note ?? '',
+        name: parsed.name,
+        provider: parsed.provider ?? 'custom',
+        url: parsed.url,
+        note: parsed.note ?? '',
         displayOrder: resolvedDisplayOrder,
-        isVisible: parsed.data.isVisible ?? true,
-        isSample: parsed.data.isSample ?? false,
+        isVisible: parsed.isVisible ?? true,
       });
 
       await this.createSnapshot(record.id, record, author, txRepo.client);
@@ -98,13 +96,10 @@ export class ExternalRegistryAdminService extends BaseService<ExternalRegistryDT
     author: string = 'Admin',
   ): Promise<ExternalRegistryDTO> {
     return this.repo.transaction(async (txRepo) => {
-      const parsed = ExternalRegistryUpdateInputSchema.safeParse(data);
-      if (!parsed.success) {
-        throw new Error(`Validation Error: ${formatZodError(parsed.error)}`);
-      }
+      const parsed = await this.validate(data, txRepo.client, 'update');
 
       const cleanedUpdate: Record<string, unknown> = {};
-      for (const [key, value] of Object.entries(parsed.data)) {
+      for (const [key, value] of Object.entries(parsed)) {
         if (value !== undefined) {
           cleanedUpdate[key] = value;
         }

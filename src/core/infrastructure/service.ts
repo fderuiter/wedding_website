@@ -3,16 +3,40 @@ import { BaseRepository, type ReorderColumn } from './repository';
 import { z } from 'zod';
 import { formatZodError } from '@/utils/validationPrimitives';
 
+export interface BaseServiceSchemas {
+  createSchema?: z.ZodType<any>;
+  updateSchema?: z.ZodType<any>;
+}
+
+export type BaseServiceSchemaOption = z.ZodType<any> | BaseServiceSchemas;
+
 export class BaseService<T extends { id: string }> {
   protected defaultQueryArgs?: any;
   protected reorderColumn: ReorderColumn | null = 'order';
   protected reorderEntityLabel?: string;
+  protected schema?: z.ZodType<any>;
+  protected createSchema?: z.ZodType<any>;
+  protected updateSchema?: z.ZodType<any>;
 
   constructor(
     public repo: BaseRepository<T>,
     public entityType: string,
-    protected schema?: z.ZodType<any>
-  ) {}
+    schemaOrOptions?: BaseServiceSchemaOption
+  ) {
+    if (schemaOrOptions) {
+      if (typeof (schemaOrOptions as z.ZodType<any>).safeParse === 'function') {
+        const singleSchema = schemaOrOptions as z.ZodType<any>;
+        this.schema = singleSchema;
+        this.createSchema = singleSchema;
+        this.updateSchema = singleSchema;
+      } else {
+        const options = schemaOrOptions as BaseServiceSchemas;
+        this.createSchema = options.createSchema;
+        this.updateSchema = options.updateSchema;
+        this.schema = options.createSchema ?? options.updateSchema;
+      }
+    }
+  }
 
   async findMany(args?: any): Promise<T[]> {
     if (!this.defaultQueryArgs) {
@@ -69,13 +93,34 @@ export class BaseService<T extends { id: string }> {
     return this.repo.findUnique(id);
   }
 
-  protected async validate(data: any, _client?: any): Promise<void> {
-    if (this.schema) {
-      const result = this.schema.safeParse(data);
+  protected getValidationSchema(mode: 'create' | 'update' = 'create'): z.ZodType<any> | undefined {
+    if (mode === 'update') {
+      return this.updateSchema ?? this.schema;
+    }
+    return this.createSchema ?? this.schema;
+  }
+
+  protected hasDefinedUpdateKeys(data: unknown): boolean {
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return false;
+    }
+    return Object.values(data as Record<string, unknown>).some((value) => value !== undefined);
+  }
+
+  protected async validate(
+    data: any,
+    _client?: any,
+    mode: 'create' | 'update' = 'create'
+  ): Promise<any> {
+    const activeSchema = this.getValidationSchema(mode);
+    if (activeSchema) {
+      const result = activeSchema.safeParse(data);
       if (!result.success) {
         throw new Error(`Validation Error: ${formatZodError(result.error)}`);
       }
+      return result.data;
     }
+    return data;
   }
 
   protected async preSave(data: any, _client?: any, _author?: string): Promise<any> {
@@ -85,8 +130,9 @@ export class BaseService<T extends { id: string }> {
 
   async create(data: any, author: string = 'Admin'): Promise<T> {
     return this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
-      const processedData = await this.preSave(data, txRepo.client, author);
+      const validated = await this.validate(data, txRepo.client, 'create');
+      const effectiveData = validated !== undefined ? validated : data;
+      const processedData = await this.preSave(effectiveData, txRepo.client, author);
       const record = await txRepo.create(processedData);
       await this.createSnapshot(record.id, record, author, txRepo.client);
       return record;
@@ -95,8 +141,9 @@ export class BaseService<T extends { id: string }> {
 
   async update(id: string, data: any, author: string = 'Admin'): Promise<T> {
     return this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
-      const processedData = await this.preSave(data, txRepo.client, author);
+      const validated = await this.validate(data, txRepo.client, 'update');
+      const effectiveData = validated !== undefined ? validated : data;
+      const processedData = await this.preSave(effectiveData, txRepo.client, author);
       const record = await txRepo.update(id, processedData);
       await this.createSnapshot(record.id, record, author, txRepo.client);
       return record;
@@ -111,8 +158,12 @@ export class BaseService<T extends { id: string }> {
       throw new Error('Validation Error: Maximum of 100 items allowed per batch request.');
     }
     return this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
-      const processedData = await this.preSave(data, txRepo.client, author);
+      const validated = await this.validate(data, txRepo.client, 'update');
+      const effectiveData = validated !== undefined ? validated : data;
+      if (!this.hasDefinedUpdateKeys(effectiveData)) {
+        throw new Error('Validation Error: At least one valid field is required for batch update.');
+      }
+      const processedData = await this.preSave(effectiveData, txRepo.client, author);
 
       let records: T[];
       if (typeof txRepo.updateManyAndReturn === 'function') {

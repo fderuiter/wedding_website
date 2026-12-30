@@ -2618,7 +2618,7 @@ class RegistryRepository implements IRegistryRepository {
           note: parsed.data.note ?? '',
           displayOrder: resolvedDisplayOrder,
           isVisible: parsed.data.isVisible ?? true,
-          isSample: parsed.data.isSample ?? false,
+          isSample: false,
         },
       });
 

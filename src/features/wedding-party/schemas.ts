@@ -19,7 +19,11 @@ export const WeddingPartyMemberSchema = z.object({
   updatedAt: z.date(),
 }).extend(createMediaAssociationSchema('photo').shape);
 
-export const WeddingPartyInputSchema = deriveAdminInputSchema(WeddingPartyMemberSchema, false);
-export const WeddingPartyUpdateInputSchema = deriveAdminInputSchema(WeddingPartyMemberSchema, true);
+export const WeddingPartyInputSchema = deriveAdminInputSchema(WeddingPartyMemberSchema, false).omit({
+  photo: true,
+});
+export const WeddingPartyUpdateInputSchema = deriveAdminInputSchema(WeddingPartyMemberSchema, true).omit({
+  photo: true,
+});
 
 export type WeddingPartyMemberDTO = z.infer<typeof WeddingPartyMemberSchema>;

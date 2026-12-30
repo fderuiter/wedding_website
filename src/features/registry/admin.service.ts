@@ -1,6 +1,10 @@
 import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
-import { RegistryItemInputSchema, RegistryItemDTO } from './schemas';
+import {
+  RegistryItemCreateInputSchema,
+  RegistryItemUpdateInputSchema,
+  RegistryItemDTO,
+} from './schemas';
 import { handleMediaFields } from '@/features/admin';
 import {
   assertGroupGiftMutationAllowed,
@@ -50,7 +54,10 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
         ? new BaseRepository<RegistryItemDTO>('registryItem', dbClient)
         : new BaseRepository<RegistryItemDTO>('registryItem'),
       'RegistryItem',
-      RegistryItemInputSchema
+      {
+        createSchema: RegistryItemCreateInputSchema,
+        updateSchema: RegistryItemUpdateInputSchema,
+      }
     );
   }
 
@@ -89,9 +96,9 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
 
   async update(id: string, data: any, author: string = 'Admin'): Promise<RegistryItemDTO> {
     const result = await this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
+      const validated = await this.validate(data, txRepo.client, 'update');
 
-      const rawPatch = (data ?? {}) as Record<string, unknown>;
+      const rawPatch = (validated ?? {}) as Record<string, unknown>;
       if (!touchesRegistryLedgerFields(rawPatch)) {
         const processedData = await this.preSave({ ...rawPatch }, txRepo.client, author, true);
         const record = await txRepo.update(id, processedData);
@@ -169,9 +176,12 @@ export class RegistryItemAdminService extends BaseService<RegistryItemDTO> {
       throw new Error('Validation Error: Maximum of 100 items allowed per batch request.');
     }
     const result = await this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
+      const validated = await this.validate(data, txRepo.client, 'update');
+      if (!this.hasDefinedUpdateKeys(validated)) {
+        throw new Error('Validation Error: At least one valid field is required for batch update.');
+      }
 
-      const rawPatch = (data ?? {}) as Record<string, unknown>;
+      const rawPatch = (validated ?? {}) as Record<string, unknown>;
       if (!touchesRegistryLedgerFields(rawPatch)) {
         const processedData = await this.preSave({ ...rawPatch }, txRepo.client, author, true);
         const records = await txRepo.updateManyAndReturn({

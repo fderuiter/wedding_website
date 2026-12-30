@@ -2,7 +2,7 @@ import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import { handleMediaFields } from '@/features/admin';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
-import { WeddingPartyInputSchema } from './schemas';
+import { WeddingPartyInputSchema, WeddingPartyUpdateInputSchema } from './schemas';
 
 function hasPhotoBindingInput(data: any): boolean {
   if (!data || typeof data !== 'object') {
@@ -33,7 +33,10 @@ export class WeddingPartyAdminService extends BaseService<any> {
         ? new BaseRepository('weddingPartyMember', dbClient)
         : new BaseRepository('weddingPartyMember'),
       'WeddingPartyMember',
-      WeddingPartyInputSchema
+      {
+        createSchema: WeddingPartyInputSchema,
+        updateSchema: WeddingPartyUpdateInputSchema,
+      }
     );
   }
 

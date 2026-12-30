@@ -40,7 +40,11 @@ export const AttractionSchema = z.object({
   updatedAt: z.date(),
 }).extend(createMediaAssociationSchema('image').shape);
 
-export const AttractionCreateInputSchema = deriveAdminInputSchema(AttractionSchema, false);
-export const AttractionInputSchema = deriveAdminInputSchema(AttractionSchema, true);
+export const AttractionCreateInputSchema = deriveAdminInputSchema(AttractionSchema, false).omit({
+  image: true,
+});
+export const AttractionInputSchema = deriveAdminInputSchema(AttractionSchema, true).omit({
+  image: true,
+});
 
 export type AttractionDTO = z.infer<typeof AttractionSchema>;
