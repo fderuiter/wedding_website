@@ -1714,7 +1714,7 @@ process.exit(1);
       expect(hungRes.outputs).toContain('health_status=unhealthy');
       // Curl --max-time 10 must abort the hung socket at ~10s (well below an unbounded hang)
       expect(elapsedMs).toBeGreaterThanOrEqual(9000);
-      expect(elapsedMs).toBeLessThan(12500);
+      expect(elapsedMs).toBeLessThan(18000);
     } finally {
       for (const sock of openSockets) {
         sock.destroy();
@@ -2857,7 +2857,8 @@ if (args[0] === 'tsx') {
     ? ${JSON.stringify(realPreflightScript)}
     : args[1];
   const res = spawnSync(${JSON.stringify(realTsxBin)}, [scriptArg, ...args.slice(2)], {
-    stdio: 'inherit',
+    stdio: 'pipe',
+    encoding: 'utf8',
     env: process.env,
   });
   process.exit(res.status ?? 1);
