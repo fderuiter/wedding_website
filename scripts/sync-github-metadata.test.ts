@@ -1066,26 +1066,114 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
     }
   });
 
-  it('triggers check-repo-metadata on push to main for metadata manifests, starter issues, issue templates, and sync script with contents: read and step summary reporting', () => {
+  it('validates manifests and social preview offline with --validate-only without calling gh', () => {
+    const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, 'utf8')) as {
+      description: string;
+      has_issues: boolean;
+      has_discussions: boolean;
+      topics: string[];
+    };
+
+    const env = createFakeGhEnvironment({
+      description: 'Drifted live description that must not be queried',
+      has_issues: !manifest.has_issues,
+      has_discussions: !manifest.has_discussions,
+      topics: ['drifted-topic'],
+      labels: [],
+      issues: [],
+    });
+
+    try {
+      const result = env.run(['--validate-only']);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('Validated manifests offline');
+      expect(env.readCalls()).toEqual([]);
+
+      const badManifestPath = path.join(env.tempDir, 'bad-manifest.json');
+      fs.writeFileSync(
+        badManifestPath,
+        JSON.stringify({
+          description: '',
+          topics: ['nextjs'],
+          has_issues: true,
+          has_discussions: true,
+        })
+      );
+      const invalidResult = env.run(['--validate-only', '--manifest', badManifestPath]);
+      expect(invalidResult.status).toBe(1);
+      expect(invalidResult.stderr).toContain('non-empty string');
+      expect(env.readCalls()).toEqual([]);
+
+      for (const combo of [
+        ['--validate-only', '--check'],
+        ['--validate-only', '--dry-run'],
+        ['--validate-only', '--seed-starter-issues'],
+        ['--check', '--validate-only'],
+        ['--dry-run', '--validate-only'],
+        ['--seed-starter-issues', '--validate-only'],
+      ]) {
+        const comboResult = env.run(combo);
+        expect(comboResult.status).toBe(1);
+        expect(comboResult.stderr).toContain('cannot be combined');
+      }
+    } finally {
+      env.cleanup();
+    }
+  });
+
+  it('triggers check-repo-metadata with offline push validation, advisory scheduled/dispatch drift checks, strict_metadata_check opt-in, and independent check-ghcr-release-parity job', () => {
+    interface WorkflowStep {
+      name?: string;
+      uses?: string;
+      with?: Record<string, unknown>;
+      env?: Record<string, string>;
+      'timeout-minutes'?: number;
+      run?: string;
+    }
+
+    interface WorkflowJob {
+      if?: string;
+      needs?: string | string[];
+      'timeout-minutes'?: number;
+      permissions?: Record<string, string>;
+      steps?: WorkflowStep[];
+    }
+
     interface ReadmeMaintenanceWorkflow {
+      permissions?: Record<string, string>;
       on?: {
         push?: {
           branches?: string[];
           paths?: string[];
         };
+        workflow_dispatch?: {
+          inputs?: {
+            strict_metadata_check?: {
+              type?: string;
+              default?: boolean;
+              required?: boolean;
+            };
+          };
+        };
       };
       jobs?: {
-        'check-repo-metadata'?: {
-          if?: string;
-          permissions?: Record<string, string>;
-          steps?: Array<{ name?: string; run?: string }>;
-        };
+        'readme-checks'?: WorkflowJob;
+        'check-repo-metadata'?: WorkflowJob;
+        'check-ghcr-release-parity'?: WorkflowJob;
+        'refresh-visual-assets'?: WorkflowJob;
       };
     }
 
     const workflow = parseYaml(
       fs.readFileSync(WORKFLOW_PATH, 'utf8')
     ) as ReadmeMaintenanceWorkflow;
+
+    expect(workflow.permissions).toEqual({});
+
+    const strictInput = workflow.on?.workflow_dispatch?.inputs?.strict_metadata_check;
+    expect(strictInput).toBeDefined();
+    expect(strictInput?.type).toBe('boolean');
+    expect(strictInput?.default).toBe(false);
 
     const pushPaths = workflow.on?.push?.paths ?? [];
     expect(workflow.on?.push?.branches).toContain('main');
@@ -1102,6 +1190,7 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
     const checkJob = workflow.jobs?.['check-repo-metadata'];
     expect(checkJob).toBeDefined();
     expect(checkJob?.permissions).toEqual({ contents: 'read' });
+    expect(checkJob?.['timeout-minutes']).toBe(10);
 
     const jobCondition = checkJob?.if ?? '';
     expect(jobCondition).toContain("github.event_name == 'push'");
@@ -1113,8 +1202,95 @@ describe('scripts/sync-github-metadata.sh and .github/repo-metadata.json', () =>
       step.run?.includes('./scripts/sync-github-metadata.sh --check')
     );
     expect(auditStep).toBeDefined();
+    expect(auditStep?.env?.EVENT_NAME).toBe('${{ github.event_name }}');
+    expect(auditStep?.env?.STRICT_METADATA_CHECK).toBe('${{ inputs.strict_metadata_check }}');
+    expect(auditStep?.run).toContain('./scripts/sync-github-metadata.sh --validate-only');
+    expect(auditStep?.run).toContain('::warning');
     expect(auditStep?.run).toContain('GITHUB_STEP_SUMMARY');
     expect(auditStep?.run).toContain('--seed-starter-issues');
     expect(auditStep?.run).toContain('docs/assets/social-preview.png');
+    expect(auditStep?.run).not.toContain('${{');
+    expect(
+      checkJob?.steps?.some((step) => step.run?.includes('./scripts/verify-ghcr-release-parity.sh'))
+    ).toBe(false);
+
+    const parityJob = workflow.jobs?.['check-ghcr-release-parity'];
+    expect(parityJob).toBeDefined();
+    expect(parityJob?.needs).toBeUndefined();
+    expect(parityJob?.permissions).toEqual({ contents: 'read' });
+    expect(parityJob?.['timeout-minutes']).toBe(10);
+    expect(parityJob?.if).toContain("github.event_name == 'schedule'");
+    expect(parityJob?.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(parityJob?.if).not.toContain("'push'");
+    expect(parityJob?.if).not.toContain('pull_request');
+    const parityCheckout = parityJob?.steps?.find((step) =>
+      step.uses?.startsWith('actions/checkout@')
+    );
+    expect(parityCheckout?.uses).toBe(
+      'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+    );
+    expect(parityCheckout?.with?.['persist-credentials']).toBe(false);
+    const parityStep = parityJob?.steps?.find((step) =>
+      step.run?.includes('./scripts/verify-ghcr-release-parity.sh')
+    );
+    expect(parityStep).toBeDefined();
+    expect(parityStep?.run).toContain('GITHUB_STEP_SUMMARY');
+
+    // Execute the check-repo-metadata audit step script directly to verify push, advisory, and strict modes
+    const env = createFakeGhEnvironment({
+      description: 'Drifted description',
+      has_issues: true,
+      has_discussions: true,
+      topics: ['nextjs'],
+      labels: [],
+      issues: [],
+    });
+    const summaryPath = path.join(env.tempDir, 'step-summary.md');
+
+    try {
+      const runAuditStep = (eventName: string, strictMetadataCheck: string) => {
+        fs.writeFileSync(summaryPath, '');
+        return spawnSync('bash', ['-euo', 'pipefail', '-c', auditStep!.run!], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${path.join(env.tempDir, 'bin')}:${process.env.PATH ?? ''}`,
+            TARGET_REPO: 'fderuiter/wedding_website',
+            EVENT_NAME: eventName,
+            STRICT_METADATA_CHECK: strictMetadataCheck,
+            GITHUB_STEP_SUMMARY: summaryPath,
+          },
+        });
+      };
+
+      const pushRun = runAuditStep('push', '');
+      expect(pushRun.status).toBe(0);
+      expect(pushRun.stdout).toContain('Validated manifests offline');
+      expect(env.readCalls()).toEqual([]);
+
+      const scheduleRun = runAuditStep('schedule', '');
+      expect(scheduleRun.status).toBe(0);
+      expect(scheduleRun.stdout).toContain('::warning');
+      expect(fs.readFileSync(summaryPath, 'utf8')).toContain(
+        'Repository Metadata & Starter Issue Drift Detected'
+      );
+
+      const defaultDispatchRun = runAuditStep('workflow_dispatch', 'false');
+      expect(defaultDispatchRun.status).toBe(0);
+      expect(defaultDispatchRun.stdout).toContain('::warning');
+      expect(fs.readFileSync(summaryPath, 'utf8')).toContain(
+        './scripts/sync-github-metadata.sh --seed-starter-issues --repo fderuiter/wedding_website'
+      );
+
+      const strictDispatchRun = runAuditStep('workflow_dispatch', 'true');
+      expect(strictDispatchRun.status).toBe(1);
+      expect(strictDispatchRun.stdout).toContain('::warning');
+      expect(fs.readFileSync(summaryPath, 'utf8')).toContain(
+        'Repository Metadata & Starter Issue Drift Detected'
+      );
+    } finally {
+      env.cleanup();
+    }
   });
 });

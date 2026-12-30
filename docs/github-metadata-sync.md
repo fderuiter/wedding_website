@@ -4,7 +4,7 @@ This runbook documents how maintainers audit and synchronize GitHub repository m
 
 ## Why Local `gh` CLI Execution
 
-Repository settings, label updates, and starter-issue creation require repository administration or triage write permissions. Rather than storing a long-lived write-scoped Personal Access Token (PAT) or GitHub App private key in GitHub Actions secrets, maintainers apply metadata, label, and starter-issue updates locally with an authenticated `gh` CLI session. Read-only drift checks run automatically on `push` to `main` (when metadata manifests, starter-issue manifests, Issue Forms, or the sync script change), on a weekly schedule, and via manual `workflow_dispatch` in [`.github/workflows/readme-maintenance.yml`](../.github/workflows/readme-maintenance.yml) using `contents: read` permissions, writing drift details and remediation steps to the workflow step summary on failure.
+Repository settings, label updates, and starter-issue creation require repository administration or triage write permissions. Rather than storing a long-lived write-scoped Personal Access Token (PAT) or GitHub App private key in GitHub Actions secrets, maintainers apply metadata, label, and starter-issue updates locally with an authenticated `gh` CLI session. In [`.github/workflows/readme-maintenance.yml`](../.github/workflows/readme-maintenance.yml) (with top-level `permissions: {}` and job-level `contents: read`), `check-repo-metadata` runs offline manifest validation (`--validate-only`) on `push` to `main` (when metadata manifests, starter-issue manifests, Issue Forms, or the sync script change) so documentation and manifest updates stay green while live GitHub state awaits manual maintainer sync. On a weekly `schedule` and default manual `workflow_dispatch`, `check-repo-metadata` runs live read-only drift checks (`--check`) in advisory mode, emitting a `::warning::` annotation and writing drift details and remediation steps to `GITHUB_STEP_SUMMARY` while exiting `0`. Dispatching the workflow with `strict_metadata_check: true` fails `check-repo-metadata` on any remaining drift. Live GitHub Release and GHCR multi-platform image parity runs in an independent `check-ghcr-release-parity` job on `schedule` and `workflow_dispatch` so parity audits execute regardless of metadata drift.
 
 ## Prerequisites
 
@@ -13,7 +13,15 @@ Repository settings, label updates, and starter-issue creation require repositor
 
 ## Usage
 
-### 1. Check for Drift (Read-Only)
+### 1. Validate Manifests Offline
+
+Validate `.github/repo-metadata.json`, `.github/labels.json`, `.github/starter-issues.json`, and `docs/assets/social-preview.png` (JSON syntax, GitHub length/size limits, and label cross-references) offline without calling `gh api`:
+
+```bash
+./scripts/sync-github-metadata.sh --validate-only
+```
+
+### 2. Check for Drift (Read-Only)
 
 Compare live GitHub settings, the live Open Graph social preview (`usesCustomOpenGraphImage` and `openGraphImageUrl` via `gh api graphql`), live repository labels, and open starter issues (at least 3 open non-PR issues carrying both `good first issue` and `help wanted`) against `.github/repo-metadata.json`, `.github/labels.json`, and `.github/starter-issues.json` without making changes. Exits `0` when in sync and `1` when drift is detected:
 
@@ -21,7 +29,7 @@ Compare live GitHub settings, the live Open Graph social preview (`usesCustomOpe
 ./scripts/sync-github-metadata.sh --check --repo fderuiter/wedding_website
 ```
 
-### 2. Preview Planned Changes (Dry Run)
+### 3. Preview Planned Changes (Dry Run)
 
 Print the exact REST API payloads that would be sent to `PATCH /repos/<owner>/<repo>`, `PUT /repos/<owner>/<repo>/topics`, `POST /repos/<owner>/<repo>/labels`, and `PATCH /repos/<owner>/<repo>/labels/<name>`, plus manual upload guidance if `social_preview` drift is detected. Pass `--seed-starter-issues` to also preview planned `POST /repos/<owner>/<repo>/issues` calls for missing starter issues:
 
@@ -30,7 +38,7 @@ Print the exact REST API payloads that would be sent to `PATCH /repos/<owner>/<r
 ./scripts/sync-github-metadata.sh --dry-run --seed-starter-issues --repo fderuiter/wedding_website
 ```
 
-### 3. Apply Metadata & Label Updates (Idempotent)
+### 4. Apply Metadata & Label Updates (Idempotent)
 
 Apply only the REST settings and labels that differ from the live repository state. Re-running the command after a sync is a safe no-op. If social preview drift is detected, the script prints the manual upload instructions without sending `PATCH` or `PUT` requests for the image:
 

@@ -5856,15 +5856,25 @@ process.exit(1);
     const checkRepoMetadataJob = readmeJobs['check-repo-metadata'];
     expect(checkRepoMetadataJob).toBeDefined();
     expect(checkRepoMetadataJob?.permissions).toEqual({ contents: 'read' });
+    expect(
+      checkRepoMetadataJob?.steps?.some((step) =>
+        step.run?.includes('./scripts/verify-ghcr-release-parity.sh')
+      )
+    ).toBe(false);
 
-    const parityStep = checkRepoMetadataJob?.steps?.find((step) =>
+    const checkGhcrReleaseParityJob = readmeJobs['check-ghcr-release-parity'];
+    expect(checkGhcrReleaseParityJob).toBeDefined();
+    expect(checkGhcrReleaseParityJob?.needs).toBeUndefined();
+    expect(checkGhcrReleaseParityJob?.permissions).toEqual({ contents: 'read' });
+    expect(checkGhcrReleaseParityJob?.if).toContain("github.event_name == 'schedule'");
+    expect(checkGhcrReleaseParityJob?.if).toContain("github.event_name == 'workflow_dispatch'");
+    expect(checkGhcrReleaseParityJob?.if).not.toContain('pull_request');
+    expect(checkGhcrReleaseParityJob?.if).not.toContain("'push'");
+
+    const parityStep = checkGhcrReleaseParityJob?.steps?.find((step) =>
       step.run?.includes('./scripts/verify-ghcr-release-parity.sh')
     );
     expect(parityStep).toBeDefined();
-    expect(parityStep?.if).toContain("github.event_name == 'schedule'");
-    expect(parityStep?.if).toContain("github.event_name == 'workflow_dispatch'");
-    expect(parityStep?.if).not.toContain('pull_request');
-    expect(parityStep?.if).not.toContain("'push'");
     expect(ciWorkflow).not.toContain('verify-ghcr-release-parity.sh');
 
     const parityScriptPath = path.join(process.cwd(), 'scripts', 'verify-ghcr-release-parity.sh');
