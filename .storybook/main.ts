@@ -1,22 +1,15 @@
-import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import tailwindcssPostcss from '@tailwindcss/postcss';
-import type { StorybookConfig } from '@storybook/react-webpack5';
+import type { StorybookConfig } from '@storybook/react-vite';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
 
 const config: StorybookConfig = {
   stories: ['../src/**/*.stories.@(js|jsx|mjs|ts|tsx)'],
   addons: ['@storybook/addon-docs'],
   framework: {
-    name: '@storybook/react-webpack5',
-    options: {
-      builder: {
-        fsCache: true,
-      },
-    },
+    name: '@storybook/react-vite',
+    options: {},
   },
   staticDirs: [
     { from: '../public/fonts', to: '/fonts' },
@@ -30,64 +23,61 @@ const config: StorybookConfig = {
       ? { NEXT_PUBLIC_BASE_PATH: process.env.NEXT_PUBLIC_BASE_PATH }
       : {}),
   }),
-  webpackFinal: async (webpackConfig) => {
-    webpackConfig.resolve = webpackConfig.resolve || {};
-    webpackConfig.resolve.alias = {
-      ...webpackConfig.resolve.alias,
-      '@': path.resolve(currentDir, '../src'),
-    };
+  viteFinal: async (viteConfig) => {
+    const existingAlias = viteConfig.resolve?.alias;
+    const srcPath = path.resolve(currentDir, '../src');
 
-    webpackConfig.experiments = {
-      ...webpackConfig.experiments,
-      typescript: false,
-    };
-
-    if (webpackConfig.module && webpackConfig.module.rules) {
-      // Add babel-loader for TypeScript and React TSX
-      webpackConfig.module.rules.push({
-        test: /\.(ts|tsx)$/,
-        exclude: /node_modules/,
-        use: [
-          {
-            loader: require.resolve('babel-loader'),
-            options: {
-              presets: [
-                [require.resolve('@babel/preset-env'), { targets: { browsers: 'defaults' } }],
-                [require.resolve('@babel/preset-react'), { runtime: 'automatic' }],
-                [require.resolve('@babel/preset-typescript'), { onlyRemoveTypeImports: false }],
-              ],
-            },
+    return {
+      ...viteConfig,
+      define: {
+        ...viteConfig.define,
+        'process.env.NEXT_PUBLIC_BASE_PATH': JSON.stringify(process.env.NEXT_PUBLIC_BASE_PATH ?? ''),
+      },
+      plugins: [
+        ...(viteConfig.plugins ?? []),
+        {
+          name: 'storybook-strip-server-barrel-exports',
+          enforce: 'pre',
+          resolveId(id: string) {
+            if (id === 'node:async_hooks' || id === 'async_hooks') {
+              return '\0storybook-async-hooks-stub';
+            }
+            return null;
           },
-        ],
-      });
-
-      // Update CSS rule to include postcss-loader for Tailwind CSS v4
-      const cssRule = webpackConfig.module.rules.find(
-        (rule): rule is Exclude<typeof rule, string | number | boolean | null | undefined> =>
-          Boolean(
-            rule &&
-            typeof rule === 'object' &&
-            'test' in rule &&
-            rule.test &&
-            rule.test.toString().includes('css')
-          )
-      );
-
-      if (cssRule && Array.isArray(cssRule.use)) {
-        cssRule.use.push({
-          loader: require.resolve('postcss-loader'),
-          options: {
-            postcssOptions: {
-              plugins: [
-                tailwindcssPostcss,
-              ],
-            },
+          load(id: string) {
+            if (id === '\0storybook-async-hooks-stub') {
+              return 'export class AsyncLocalStorage { getStore() { return undefined; } run(_store, callback) { return callback(); } }';
+            }
+            return null;
           },
-        });
-      }
-    }
-
-    return webpackConfig;
+          transform(code: string, id: string) {
+            const normalizedId = id.split('?')[0].replace(/\\/g, '/');
+            if (!/\/src\/features\/[^/]+\/index\.ts$/.test(normalizedId)) {
+              return null;
+            }
+            const filtered = code
+              .split('\n')
+              .filter(
+                (line) =>
+                  !/from ['"]\.\/(?:api\/|(?:[a-z-]+\.)*service['"]|notifications['"]|repository['"])/.test(
+                    line
+                  )
+              )
+              .join('\n');
+            return { code: filtered, map: null };
+          },
+        },
+      ],
+      resolve: {
+        ...viteConfig.resolve,
+        alias: Array.isArray(existingAlias)
+          ? [...existingAlias, { find: '@', replacement: srcPath }]
+          : {
+            ...existingAlias,
+            '@': srcPath,
+          },
+      },
+    };
   },
 };
 
