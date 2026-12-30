@@ -422,7 +422,7 @@ cmd_extract_changelog_notes() {
     exit 1
   fi
 
-  if ! printf '%s\n' "$extracted" | grep -q 'Adopter Action Required'; then
+  if [[ "$extracted" != *"Adopter Action Required"* ]]; then
     echo "::error::Extracted release notes from '${changelog_file}' are missing the required 'Adopter Action Required' callout." >&2
     exit 1
   fi

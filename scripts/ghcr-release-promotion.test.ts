@@ -2017,6 +2017,45 @@ process.exit(0);
           expect(invalidRes.status).toBe(1);
           expect(invalidRes.stderr).toContain('Invalid SemVer release version');
         }
+
+        // 8. extract-changelog-notes handles large (>64KB pipe buffer) release notes without SIGPIPE under pipefail
+        //    and still rejects sections missing the required 'Adopter Action Required' callout
+        const largeChangelog = path.join(tmpDir, 'CHANGELOG.large.md');
+        const largeBody = '- '.concat('x'.repeat(120), '\n').repeat(1200);
+        fs.writeFileSync(
+          largeChangelog,
+          [
+            '# Changelog',
+            '',
+            '## [3.0.0] - 2026-12-30',
+            '',
+            '> **Adopter Action Required**: No (Large release notes SIGPIPE regression check)',
+            '',
+            largeBody,
+            '## [2.9.0] - 2026-12-01',
+            '',
+            '- Missing required callout entry',
+            '',
+          ].join('\n')
+        );
+        const largeNotesOut = path.join(tmpDir, 'notes-3.0.0.md');
+        execFileSync(
+          'bash',
+          [INTEGRITY_SCRIPT, 'extract-changelog-notes', largeChangelog, 'v3.0.0', largeNotesOut],
+          { stdio: 'pipe' }
+        );
+        expect(fs.readFileSync(largeNotesOut, 'utf8')).toContain(
+          'Large release notes SIGPIPE regression check'
+        );
+
+        const missingCalloutOut = path.join(tmpDir, 'notes-2.9.0.md');
+        const missingCalloutRes = spawnSync(
+          'bash',
+          [INTEGRITY_SCRIPT, 'extract-changelog-notes', largeChangelog, 'v2.9.0', missingCalloutOut],
+          { encoding: 'utf8' }
+        );
+        expect(missingCalloutRes.status).toBe(1);
+        expect(missingCalloutRes.stderr).toContain("missing the required 'Adopter Action Required' callout");
       } finally {
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
