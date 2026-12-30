@@ -1,4 +1,11 @@
 import {
+  ALWAYS_BLOCKED_PROD_ADMIN_HASHES,
+  ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS,
+  BUILD_FALLBACK_ADMIN_PASSWORD,
+  E2E_FALLBACK_ADMIN_HASHES,
+  E2E_FALLBACK_SESSION_SECRETS,
+} from '../../lib/blockedAdminSecrets.js';
+import {
   base64urlEncode,
   base64urlEncodeBytes,
   base64urlDecode,
@@ -158,9 +165,15 @@ describe('src/utils/crypto', () => {
 
   describe('deriveAdminSigningKey', () => {
     const savedNodeEnv = process.env.NODE_ENV;
+    const savedE2ETest = process.env.E2E_TEST;
 
     afterEach(() => {
       (process.env as { NODE_ENV?: string }).NODE_ENV = savedNodeEnv;
+      if (savedE2ETest === undefined) {
+        delete process.env.E2E_TEST;
+      } else {
+        process.env.E2E_TEST = savedE2ETest;
+      }
     });
 
     test('caches derived admin signing keys per (NODE_ENV, adminPassword) and invalidates on secret or env change', async () => {
@@ -226,6 +239,62 @@ describe('src/utils/crypto', () => {
 
       // Short (<32 chars) ADMIN_SESSION_SECRET is rejected in production
       await expect(deriveAdminSigningKey(undefined, 'too-short-secret')).resolves.toBe('');
+    });
+
+    test('rejects BUILD_FALLBACK_ADMIN_PASSWORD and all ALWAYS_BLOCKED_PROD_ADMIN_HASHES in production even when E2E_TEST=true', async () => {
+      (process.env as { NODE_ENV?: string }).NODE_ENV = 'production';
+      delete process.env.E2E_TEST;
+
+      await expect(deriveAdminSigningKey(BUILD_FALLBACK_ADMIN_PASSWORD)).resolves.toBe('');
+      for (const blockedHash of ALWAYS_BLOCKED_PROD_ADMIN_HASHES) {
+        await expect(deriveAdminSigningKey(blockedHash)).resolves.toBe('');
+      }
+
+      process.env.E2E_TEST = 'true';
+      await expect(deriveAdminSigningKey(BUILD_FALLBACK_ADMIN_PASSWORD)).resolves.toBe('');
+      for (const blockedHash of ALWAYS_BLOCKED_PROD_ADMIN_HASHES) {
+        await expect(deriveAdminSigningKey(blockedHash)).resolves.toBe('');
+      }
+    });
+
+    test('rejects all ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS in production even when >= 32 chars or E2E_TEST=true', async () => {
+      (process.env as { NODE_ENV?: string }).NODE_ENV = 'production';
+      delete process.env.E2E_TEST;
+
+      for (const blockedSecret of ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS) {
+        await expect(deriveAdminSigningKey(undefined, blockedSecret)).resolves.toBe('');
+      }
+
+      process.env.E2E_TEST = 'true';
+      for (const blockedSecret of ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS) {
+        await expect(deriveAdminSigningKey(undefined, blockedSecret)).resolves.toBe('');
+      }
+    });
+
+    test('gates E2E fallback admin hashes and session secrets on E2E_TEST=true without leaking cached keys across transitions', async () => {
+      (process.env as { NODE_ENV?: string }).NODE_ENV = 'production';
+
+      for (const e2eHash of E2E_FALLBACK_ADMIN_HASHES) {
+        // Allowed when E2E_TEST=true (populates cache)
+        process.env.E2E_TEST = 'true';
+        const derivedInE2E = await deriveAdminSigningKey(e2eHash);
+        expect(derivedInE2E).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+        // Transitioning out of E2E_TEST must fail closed rather than returning cached key
+        delete process.env.E2E_TEST;
+        await expect(deriveAdminSigningKey(e2eHash)).resolves.toBe('');
+      }
+
+      for (const e2eSecret of E2E_FALLBACK_SESSION_SECRETS) {
+        // Allowed when E2E_TEST=true (populates cache)
+        process.env.E2E_TEST = 'true';
+        const derivedInE2E = await deriveAdminSigningKey(undefined, e2eSecret);
+        expect(derivedInE2E).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+        // Transitioning out of E2E_TEST must fail closed rather than returning cached key
+        delete process.env.E2E_TEST;
+        await expect(deriveAdminSigningKey(undefined, e2eSecret)).resolves.toBe('');
+      }
     });
   });
 

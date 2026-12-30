@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import {
+  ALWAYS_BLOCKED_PROD_ADMIN_HASHES,
+  ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS,
+  ALWAYS_BLOCKED_PROD_SESSION_SECRETS,
+  BUILD_FALLBACK_ADMIN_PASSWORD,
+  E2E_FALLBACK_ADMIN_HASHES,
+  E2E_FALLBACK_SESSION_SECRETS,
+} from './lib/blockedAdminSecrets.js';
+import {
   getProductionPostgresTlsError,
   isValidPostgresUrl,
   normalizePostgresUrl,
@@ -37,18 +45,6 @@ function isPlaceholderStripeKey(key: string): boolean {
 const SCRYPT_SALT_BYTES = 16;
 const SCRYPT_KEY_BYTES = 64;
 
-const BUILD_FALLBACK_ADMIN_PASSWORD =
-  'scrypt:AAAAAAAAAAAAAAAAAAAAAA==:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==';
-
-const ALWAYS_BLOCKED_PROD_ADMIN_HASHES = new Set([
-  'scrypt:c2FsdA==:aGFzaA==',
-  BUILD_FALLBACK_ADMIN_PASSWORD,
-]);
-
-const E2E_FALLBACK_ADMIN_HASHES = new Set([
-  'scrypt:d2VkZGluZy1lMmUtc2FsdA==:q++ok9TyDBa8bSKUlVR+j/tjiVTGj95CWT5HK8KkpIHzWRnv2t2hAhDz2PkdPUDsMO+ulGpXGCFQAqDKwK7Lxw==',
-]);
-
 const ALWAYS_BLOCKED_PROD_GUEST_PASSCODES = new Set([
   'wedding2026',
   'your-unique-guest-passcode',
@@ -61,29 +57,11 @@ const E2E_FALLBACK_GUEST_PASSCODES = new Set([
   'test-standalone-guest-passcode',
 ]);
 
-const ALWAYS_BLOCKED_PROD_SESSION_SECRETS = new Set([
-  'default-guest-session-secret',
-  'your-dedicated-guest-session-secret',
-  'replace-with-random-secret-at-least-32-characters',
-]);
-
-const E2E_FALLBACK_SESSION_SECRETS = new Set([
-  'playwright-e2e-session-secret-32-chars-min',
-  'test-guest-session-secret-key-at-least-32-chars',
-  'test-standalone-guest-session-secret-32chars',
-]);
-
 const ALWAYS_BLOCKED_PROD_ADMIN_SETUP_TOKENS = new Set([
   'your-admin-setup-token',
   'replace-with-random-setup-token',
   'default-admin-setup-token',
   'changeme',
-]);
-
-const ALWAYS_BLOCKED_PROD_ADMIN_SESSION_SECRETS = new Set([
-  'default-admin-session-secret',
-  'your-dedicated-admin-session-secret',
-  ...ALWAYS_BLOCKED_PROD_SESSION_SECRETS,
 ]);
 
 const DEFAULT_ALLOWED_HOSTS = 'localhost,127.0.0.1,*.localhost';
@@ -260,8 +238,7 @@ const isScriptRun = procArgv.some((arg: unknown) => typeof arg === 'string' && (
 
 const isStaticExport = isStaticExportBuild();
 
-const isBuildTime = isEdge ||
-                    isStaticExport ||
+const isBuildTime = isStaticExport ||
                     process.env.NEXT_PHASE === 'phase-production-build' ||
                     process.env.npm_lifecycle_event === 'build' ||
                     process.env.npm_lifecycle_event === 'build:docker' ||
@@ -745,8 +722,8 @@ if (process.env.NODE_ENV !== 'test') {
 
 let _env: z.infer<typeof envSchema>;
 
-if (process.env.NEXT_RUNTIME === 'edge' || isStaticExport || (isBuildTime && (!normalizeOptionalEnv(process.env.DATABASE_URL) || (!normalizeOptionalEnv(process.env.ADMIN_PASSWORD) && !(normalizeOptionalEnv(process.env.ADMIN_SETUP_TOKEN) && normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET))) || !normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || !normalizeOptionalEnv(process.env.GUEST_PASSCODE) || !normalizeOptionalEnv(process.env.GUEST_SESSION_SECRET)))) {
-  // Use fallbacks for build tasks
+if (isEdge || isStaticExport || (isBuildTime && (!normalizeOptionalEnv(process.env.DATABASE_URL) || (!normalizeOptionalEnv(process.env.ADMIN_PASSWORD) && !(normalizeOptionalEnv(process.env.ADMIN_SETUP_TOKEN) && normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET))) || !normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || !normalizeOptionalEnv(process.env.GUEST_PASSCODE) || !normalizeOptionalEnv(process.env.GUEST_SESSION_SECRET)))) {
+  // Use fallbacks for build tasks; in Edge runtime keep admin secrets fail-closed (undefined when unset)
   const fallbackDbUrl = normalizeOptionalEnv(process.env.DATABASE_URL);
   const fallbackShadowUrl = normalizeOptionalEnv(process.env.POSTGRES_URL_NON_POOLING);
   const fallbackMultisite = normalizeOptionalEnv(process.env.MULTISITE_ENABLED);
@@ -761,7 +738,9 @@ if (process.env.NEXT_RUNTIME === 'edge' || isStaticExport || (isBuildTime && (!n
     POSTGRES_URL_NON_POOLING: fallbackShadowUrl && isValidPostgresUrl(fallbackShadowUrl)
       ? normalizePostgresUrl(fallbackShadowUrl)
       : (fallbackShadowUrl || 'postgresql://dummy:dummy@localhost:5432/dummy_shadow'),
-    ADMIN_PASSWORD: normalizeOptionalEnv(process.env.ADMIN_PASSWORD) || (normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET) ? undefined : BUILD_FALLBACK_ADMIN_PASSWORD),
+    ADMIN_PASSWORD: isEdge
+      ? normalizeOptionalEnv(process.env.ADMIN_PASSWORD)
+      : normalizeOptionalEnv(process.env.ADMIN_PASSWORD) || (normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET) ? undefined : BUILD_FALLBACK_ADMIN_PASSWORD),
     ADMIN_SETUP_TOKEN: normalizeOptionalEnv(process.env.ADMIN_SETUP_TOKEN),
     ADMIN_SESSION_SECRET: normalizeOptionalEnv(process.env.ADMIN_SESSION_SECRET),
     ALLOWED_HOSTS: normalizeOptionalEnv(process.env.ALLOWED_HOSTS) || resolveDefaultAllowedHosts(process.env),
@@ -820,7 +799,11 @@ export const env = new Proxy(_env, {
       }
       if (prop === 'ADMIN_PASSWORD') {
         if (rawVal === undefined || rawVal === '') {
-          if (process.env.ADMIN_SETUP_TOKEN || process.env.ADMIN_SESSION_SECRET) {
+          if (
+            (process.env.NODE_ENV === 'production' && process.env.NEXT_RUNTIME === 'edge') ||
+            process.env.ADMIN_SETUP_TOKEN ||
+            process.env.ADMIN_SESSION_SECRET
+          ) {
             return undefined;
           }
           return target.ADMIN_PASSWORD;

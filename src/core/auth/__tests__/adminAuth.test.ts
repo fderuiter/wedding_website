@@ -12,7 +12,8 @@ import {
   isGuestRequest,
   signGuestToken,
 } from '@/core/auth/guest.server';
-import { base64urlEncode, hmacSha256 } from '@/utils/crypto';
+import { BUILD_FALLBACK_ADMIN_PASSWORD } from '@/lib/blockedAdminSecrets.js';
+import { base64urlEncode, deriveAdminSigningKey, hmacSha256 } from '@/utils/crypto';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
@@ -337,6 +338,95 @@ describe('admin authentication helpers', () => {
         } else {
           process.env.GUEST_SESSION_SECRET = savedGuestSecret;
         }
+      }
+    });
+  });
+
+  describe('Production Edge fail-closed verification', () => {
+    const validProdScryptHash =
+      'scrypt:dW5pdC10ZXN0LXNhbHQxNg==:PxxxlLtwOUqVGvw72ACcfwWGGFau07MUM+msUoc1D7VCuwBRorFQiYrVmcl29ZeTYQoAfO/azRoQ1cQKvm9Tmw==';
+    const validProdSessionSecret = 'a-dedicated-prod-admin-session-secret-32-chars-min!';
+
+    it('fails closed in production Edge when admin secrets are unset or set to BUILD_FALLBACK_ADMIN_PASSWORD, while allowing valid credentials', async () => {
+      const savedNodeEnv = process.env.NODE_ENV;
+      const savedNextRuntime = process.env.NEXT_RUNTIME;
+      const savedAdminPassword = process.env.ADMIN_PASSWORD;
+      const savedAdminSessionSecret = process.env.ADMIN_SESSION_SECRET;
+      const savedAdminSetupToken = process.env.ADMIN_SETUP_TOKEN;
+
+      try {
+        // Forge a cookie signed with the key derived from BUILD_FALLBACK_ADMIN_PASSWORD in non-prod mode
+        (process.env as { NODE_ENV?: string }).NODE_ENV = 'test';
+        const fallbackKey = await deriveAdminSigningKey(BUILD_FALLBACK_ADMIN_PASSWORD);
+        expect(fallbackKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        const payloadB64 = base64urlEncode(
+          JSON.stringify({ isAdmin: true, iat: Date.now(), exp: Date.now() + 60_000 })
+        );
+        const forgedToken = `${payloadB64}.${await hmacSha256(fallbackKey, payloadB64)}`;
+        const forgedReq = new NextRequest('https://wedding.example.com/admin', {
+          headers: {
+            host: 'wedding.example.com',
+            cookie: `${ADMIN_COOKIE}=${forgedToken}`,
+          },
+        });
+
+        // Switch to production Edge with unset admin secrets
+        (process.env as { NODE_ENV?: string }).NODE_ENV = 'production';
+        process.env.NEXT_RUNTIME = 'edge';
+        delete process.env.ADMIN_PASSWORD;
+        delete process.env.ADMIN_SESSION_SECRET;
+        delete process.env.ADMIN_SETUP_TOKEN;
+
+        await expect(verifyAdminToken(forgedToken)).resolves.toBeNull();
+        await expect(isAdminRequest(forgedReq, { edgeOnly: true })).resolves.toBe(false);
+
+        // Explicitly setting BUILD_FALLBACK_ADMIN_PASSWORD still fails closed
+        process.env.ADMIN_PASSWORD = BUILD_FALLBACK_ADMIN_PASSWORD;
+        await expect(verifyAdminToken(forgedToken)).resolves.toBeNull();
+        await expect(isAdminRequest(forgedReq, { edgeOnly: true })).resolves.toBe(false);
+
+        // Valid production scrypt ADMIN_PASSWORD succeeds
+        process.env.ADMIN_PASSWORD = validProdScryptHash;
+        const validPasswordToken = await signAdminToken({
+          isAdmin: true,
+          iat: Date.now(),
+          exp: Date.now() + 60_000,
+        });
+        const validPasswordReq = new NextRequest('https://wedding.example.com/admin', {
+          headers: {
+            host: 'wedding.example.com',
+            cookie: `${ADMIN_COOKIE}=${validPasswordToken}`,
+          },
+        });
+        await expect(verifyAdminToken(validPasswordToken)).resolves.toMatchObject({ isAdmin: true });
+        await expect(isAdminRequest(validPasswordReq, { edgeOnly: true })).resolves.toBe(true);
+
+        // Valid production ADMIN_SESSION_SECRET (>= 32 non-blocked chars) succeeds without ADMIN_PASSWORD
+        delete process.env.ADMIN_PASSWORD;
+        process.env.ADMIN_SESSION_SECRET = validProdSessionSecret;
+        const validSessionToken = await signAdminToken({
+          isAdmin: true,
+          iat: Date.now(),
+          exp: Date.now() + 60_000,
+        });
+        const validSessionReq = new NextRequest('https://wedding.example.com/admin', {
+          headers: {
+            host: 'wedding.example.com',
+            cookie: `${ADMIN_COOKIE}=${validSessionToken}`,
+          },
+        });
+        await expect(verifyAdminToken(validSessionToken)).resolves.toMatchObject({ isAdmin: true });
+        await expect(isAdminRequest(validSessionReq, { edgeOnly: true })).resolves.toBe(true);
+      } finally {
+        (process.env as { NODE_ENV?: string }).NODE_ENV = savedNodeEnv;
+        if (savedNextRuntime === undefined) delete process.env.NEXT_RUNTIME;
+        else process.env.NEXT_RUNTIME = savedNextRuntime;
+        if (savedAdminPassword === undefined) delete process.env.ADMIN_PASSWORD;
+        else process.env.ADMIN_PASSWORD = savedAdminPassword;
+        if (savedAdminSessionSecret === undefined) delete process.env.ADMIN_SESSION_SECRET;
+        else process.env.ADMIN_SESSION_SECRET = savedAdminSessionSecret;
+        if (savedAdminSetupToken === undefined) delete process.env.ADMIN_SETUP_TOKEN;
+        else process.env.ADMIN_SETUP_TOKEN = savedAdminSetupToken;
       }
     });
   });

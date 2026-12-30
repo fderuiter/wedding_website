@@ -43,6 +43,7 @@ describe('__Host- session cookie security and multi-cookie HMAC verification', (
     process.env = {
       ...originalEnv,
       TRUST_PROXY: '1',
+      ADMIN_SESSION_SECRET: 'prod-admin-secret-at-least-32-characters-long',
       GUEST_SESSION_SECRET: 'prod-guest-secret-at-least-32-characters-long',
       GUEST_PASSCODE: 'correct-horse-battery-staple',
       ALLOWED_HOSTS: 'wedding.example,localhost,localhost:3000,127.0.0.1:3000',

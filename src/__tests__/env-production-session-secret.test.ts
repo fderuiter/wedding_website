@@ -618,4 +618,69 @@ describe('Production Boot Guest Session Secret Validation', () => {
       expect(overrideParsed.allowedHosts).toBe('wedding.custom.example');
     });
   });
+
+  describe('Production Edge Runtime (NODE_ENV=production, NEXT_RUNTIME=edge)', () => {
+    function inspectEdgeEnv(
+      envOverrides: Record<string, string | undefined>,
+      script = 'import { env } from "./src/env.ts"; console.log(JSON.stringify({ adminPassword: env.ADMIN_PASSWORD ?? null, adminSessionSecret: env.ADMIN_SESSION_SECRET ?? null }));'
+    ) {
+      const cleanEnv: Record<string, string> = { PATH: process.env.PATH || '' };
+      for (const [key, val] of Object.entries(envOverrides)) {
+        if (val !== undefined) cleanEnv[key] = val;
+      }
+      return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: rootDir,
+        env: cleanEnv as unknown as NodeJS.ProcessEnv,
+        encoding: 'utf-8',
+      });
+    }
+
+    it('does not throw at import time and resolves env.ADMIN_PASSWORD to undefined when admin secrets and DB vars are unset', () => {
+      const res = inspectEdgeEnv({
+        NODE_ENV: 'production',
+        NEXT_RUNTIME: 'edge',
+      });
+
+      expect(res.status).toBe(0);
+      const parsed = JSON.parse(res.stdout.trim());
+      expect(parsed.adminPassword).toBeNull();
+      expect(parsed.adminSessionSecret).toBeNull();
+    });
+
+    it('resolves configured production ADMIN_PASSWORD and ADMIN_SESSION_SECRET in Edge runtime', () => {
+      const validAdminSessionSecret = 'a-dedicated-admin-session-secret-32-chars-min!';
+      const res = inspectEdgeEnv({
+        NODE_ENV: 'production',
+        NEXT_RUNTIME: 'edge',
+        ADMIN_PASSWORD: validAdminPassword,
+        ADMIN_SESSION_SECRET: validAdminSessionSecret,
+      });
+
+      expect(res.status).toBe(0);
+      const parsed = JSON.parse(res.stdout.trim());
+      expect(parsed.adminPassword).toBe(validAdminPassword);
+      expect(parsed.adminSessionSecret).toBe(validAdminSessionSecret);
+    });
+
+    it('returns undefined from the env Proxy getter in production Edge when process.env.ADMIN_PASSWORD is unset dynamically', () => {
+      const res = inspectEdgeEnv(
+        {
+          NODE_ENV: 'test',
+        },
+        [
+          'import { env } from "./src/env.ts";',
+          'process.env.NODE_ENV = "production";',
+          'process.env.NEXT_RUNTIME = "edge";',
+          'delete process.env.ADMIN_PASSWORD;',
+          'delete process.env.ADMIN_SESSION_SECRET;',
+          'delete process.env.ADMIN_SETUP_TOKEN;',
+          'console.log(JSON.stringify({ adminPassword: env.ADMIN_PASSWORD ?? null }));',
+        ].join(' ')
+      );
+
+      expect(res.status).toBe(0);
+      const parsed = JSON.parse(res.stdout.trim());
+      expect(parsed.adminPassword).toBeNull();
+    });
+  });
 });

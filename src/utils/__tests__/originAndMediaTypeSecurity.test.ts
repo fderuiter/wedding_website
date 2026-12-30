@@ -79,6 +79,7 @@ describe('Fetch Metadata origin enforcement, 415 Content-Type validation, and au
       TRUST_PROXY: '1',
       ALLOWED_HOSTS: 'wedding.example,localhost,localhost:3000',
       CRON_SECRET: 'cron-secret-value-for-tests-123456',
+      ADMIN_SESSION_SECRET: 'prod-admin-secret-at-least-32-characters-long',
       GUEST_SESSION_SECRET: 'prod-guest-secret-at-least-32-characters-long',
       GUEST_PASSCODE: 'valid-guest-passcode',
     };
