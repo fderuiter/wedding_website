@@ -134,7 +134,7 @@ describe('check-quality', () => {
     }).toThrow('process.exit: 0');
   });
 
-  it('configures reusable storybook-build job in .github/workflows/ci.yml, subpath cache/audit in .github/workflows/storybook.yml, and Webpack fsCache in .storybook/main.ts', () => {
+  it('configures reusable storybook-build job in .github/workflows/ci.yml, subpath cache/audit in .github/workflows/storybook.yml, and Vite framework in .storybook/main.ts', () => {
     const repoRoot = process.cwd();
     const ciWorkflow = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'ci.yml'), 'utf8');
     const storybookWorkflow = fs.readFileSync(
@@ -154,9 +154,10 @@ describe('check-quality', () => {
     expect(storybookWorkflow).toContain('NEXT_PUBLIC_BASE_PATH: ${{ steps.base-path.outputs.storybook_base }}');
     expect(storybookWorkflow).toContain('run: npm run build-storybook');
     expect(storybookWorkflow).toContain('run: npm run test:e2e:storybook');
-    expect(storybookMain).toContain('fsCache: true');
+    expect(storybookMain).toContain("'@storybook/react-vite'");
+    expect(storybookMain).not.toContain('@storybook/react-webpack5');
+    expect(storybookMain).toContain('viteFinal:');
     expect(storybookMain).toContain("'@storybook/addon-docs'");
-    expect(storybookMain).toContain('onlyRemoveTypeImports: false');
     expect(storybookMain).toContain('NEXT_PUBLIC_BASE_PATH');
     expect(storybookMain).toContain('../public/fonts');
     expect(storybookMain).toContain('../public/mockServiceWorker.js');
