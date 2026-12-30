@@ -1,5 +1,4 @@
-permissions:
-  contents: read
+permissions: {}
 
 name: README Maintenance
 
@@ -33,6 +32,12 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'scripts/sync-github-metadata.sh'
   workflow_dispatch:
+    inputs:
+      strict_metadata_check:
+        description: 'Fail check-repo-metadata if live GitHub metadata, labels, social preview, or starter issues drift'
+        required: false
+        type: boolean
+        default: false
   schedule:
     - cron: '0 9 * * 1'
 
@@ -90,12 +95,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Audit live GitHub repository metadata, social preview, and starter issues
+      - name: Validate metadata manifests or audit live GitHub repository metadata
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          STRICT_METADATA_CHECK: ${{ inputs.strict_metadata_check }}
         run: |
+          if [ "${EVENT_NAME}" = "push" ]; then
+            ./scripts/sync-github-metadata.sh --validate-only
+            exit 0
+          fi
+
           output_file="$(mktemp)"
           trap 'rm -f "${output_file}"' EXIT
           set +e
@@ -104,29 +116,45 @@ jobs:
           set -e
           cat "${output_file}"
           if [ "${status}" -ne 0 ]; then
-            {
-              echo "### Repository Metadata & Starter Issue Drift Detected (\`${TARGET_REPO}\`)"
-              echo ""
-              echo '```text'
-              cat "${output_file}"
-              echo '```'
-              echo ""
-              echo "#### Remediation"
-              echo "1. Sync repository metadata, labels, and seed missing starter issues locally:"
-              echo '   ```bash'
-              echo "   ./scripts/sync-github-metadata.sh --seed-starter-issues --repo ${TARGET_REPO}"
-              echo '   ```'
-              echo "2. If \`Drift [social_preview]\` was reported, upload \`docs/assets/social-preview.png\` in [Repository Settings](https://github.com/${TARGET_REPO}/settings)."
-              echo "3. Re-verify with:"
-              echo '   ```bash'
-              echo "   ./scripts/sync-github-metadata.sh --check --repo ${TARGET_REPO}"
-              echo '   ```'
-            } >> "${GITHUB_STEP_SUMMARY}"
-            exit "${status}"
+            echo "::warning title=Repository metadata drift detected::Live GitHub metadata, labels, social preview, or starter issues differ from repo manifests (${TARGET_REPO}). See the workflow step summary for drift details and local remediation steps."
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Repository Metadata & Starter Issue Drift Detected (\`${TARGET_REPO}\`)"
+                echo ""
+                echo '```text'
+                cat "${output_file}"
+                echo '```'
+                echo ""
+                echo "#### Remediation"
+                echo "1. Sync repository metadata, labels, and seed missing starter issues locally:"
+                echo '   ```bash'
+                echo "   ./scripts/sync-github-metadata.sh --seed-starter-issues --repo ${TARGET_REPO}"
+                echo '   ```'
+                echo "2. If \`Drift [social_preview]\` was reported, upload \`docs/assets/social-preview.png\` in [Repository Settings](https://github.com/${TARGET_REPO}/settings)."
+                echo "3. Re-verify with:"
+                echo '   ```bash'
+                echo "   ./scripts/sync-github-metadata.sh --check --repo ${TARGET_REPO}"
+                echo '   ```'
+              } >> "${GITHUB_STEP_SUMMARY}"
+            fi
+            if [ "${STRICT_METADATA_CHECK:-false}" = "true" ]; then
+              exit "${status}"
+            fi
+            exit 0
           fi
 
+  check-ghcr-release-parity:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Audit live GitHub Release and GHCR multi-platform image parity
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -10,6 +10,7 @@
 # Options:
 #   --dry-run                         Show planned API changes without modifying GitHub
 #   --check                           Verify live GitHub settings, labels, social preview, and starter issues (exit 1 on drift)
+#   --validate-only                   Validate local manifests and social preview asset offline without calling `gh api`
 #   --seed-starter-issues             Opt-in: idempotently create missing starter issues from the starter-issues manifest
 #   --repo <owner/repo>               Target repository (defaults to GITHUB_REPOSITORY or `gh repo view`)
 #   --manifest <path>                 Path to metadata JSON manifest (defaults to .github/repo-metadata.json)
@@ -41,6 +42,7 @@ issues declared in .github/starter-issues.json via `gh api`.
 Options:
   --dry-run                         Print planned REST API changes without writing to GitHub
   --check                           Exit 0 if live GitHub settings, labels, social preview, and starter issues match manifests, else exit 1
+  --validate-only                   Validate local JSON manifests and social preview asset offline without calling \`gh api\`
   --seed-starter-issues             Opt-in: create missing starter issues from the starter-issues manifest after label sync
   --repo <owner/repo>               Override target repository (owner/repo)
   --manifest <path>                 Path to metadata JSON manifest (default: .github/repo-metadata.json)
@@ -57,12 +59,20 @@ while [ "$#" -gt 0 ]; do
         echo "Error: --dry-run and --check cannot be combined." >&2
         exit 1
       fi
+      if [ "$MODE" = "validate-only" ]; then
+        echo "Error: --dry-run and --validate-only cannot be combined." >&2
+        exit 1
+      fi
       MODE="dry-run"
       shift
       ;;
     --check)
       if [ "$MODE" = "dry-run" ]; then
         echo "Error: --dry-run and --check cannot be combined." >&2
+        exit 1
+      fi
+      if [ "$MODE" = "validate-only" ]; then
+        echo "Error: --check and --validate-only cannot be combined." >&2
         exit 1
       fi
       if [ "$SEED_STARTER_ISSUES" -eq 1 ]; then
@@ -72,9 +82,25 @@ while [ "$#" -gt 0 ]; do
       MODE="check"
       shift
       ;;
+    --validate-only)
+      if [ "$MODE" = "dry-run" ] || [ "$MODE" = "check" ]; then
+        echo "Error: --validate-only cannot be combined with --dry-run or --check." >&2
+        exit 1
+      fi
+      if [ "$SEED_STARTER_ISSUES" -eq 1 ]; then
+        echo "Error: --validate-only and --seed-starter-issues cannot be combined." >&2
+        exit 1
+      fi
+      MODE="validate-only"
+      shift
+      ;;
     --seed-starter-issues)
       if [ "$MODE" = "check" ]; then
         echo "Error: --check and --seed-starter-issues cannot be combined." >&2
+        exit 1
+      fi
+      if [ "$MODE" = "validate-only" ]; then
+        echo "Error: --validate-only and --seed-starter-issues cannot be combined." >&2
         exit 1
       fi
       SEED_STARTER_ISSUES=1
@@ -124,7 +150,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-for required_cmd in gh jq; do
+REQUIRED_CMDS=(jq)
+if [ "$MODE" != "validate-only" ]; then
+  REQUIRED_CMDS+=(gh)
+fi
+
+for required_cmd in "${REQUIRED_CMDS[@]}"; do
   if ! command -v "$required_cmd" >/dev/null 2>&1; then
     echo "Error: Required command '${required_cmd}' is not installed or not on PATH." >&2
     exit 1
@@ -272,6 +303,11 @@ STARTER_ISSUES_VALIDATION_ERROR="$(jq -r \
 if [ -n "$STARTER_ISSUES_VALIDATION_ERROR" ]; then
   echo "Error: ${STARTER_ISSUES_VALIDATION_ERROR}" >&2
   exit 1
+fi
+
+if [ "$MODE" = "validate-only" ]; then
+  echo "Validated manifests offline: ${MANIFEST_PATH}, ${LABELS_MANIFEST_PATH}, and ${STARTER_ISSUES_MANIFEST_PATH}."
+  exit 0
 fi
 
 if [ -z "$TARGET_REPO" ]; then
