@@ -1707,7 +1707,15 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
         publish?: {
           'continue-on-error'?: boolean;
           outputs?: Record<string, string>;
-          steps?: Array<{ id?: string; name?: string; if?: string; uses?: string; with?: Record<string, unknown> }>;
+          steps?: Array<{
+            id?: string;
+            name?: string;
+            if?: string;
+            uses?: string;
+            run?: string;
+            env?: Record<string, string>;
+            with?: Record<string, unknown>;
+          }>;
         };
         'mirror-dockerhub'?: {
           needs?: string[];
@@ -1716,10 +1724,13 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
           'timeout-minutes'?: number;
           permissions?: Record<string, string>;
           steps?: Array<{
+            id?: string;
             name?: string;
             if?: string;
             uses?: string;
+            run?: string;
             env?: Record<string, string>;
+            with?: Record<string, unknown>;
             'timeout-minutes'?: number;
           }>;
         };
@@ -1761,6 +1772,26 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
     ]) {
       expect(findPublishStep(activeStepName)?.if ?? '').not.toContain('promote_existing');
     }
+    for (const ghcrAttestStepName of [
+      'Attest amd64 Build Provenance',
+      'Attest arm64 Build Provenance',
+      'Attest Build Provenance',
+      'Attest amd64 SPDX SBOM',
+      'Attest arm64 SPDX SBOM',
+      'Attest Index SPDX SBOM',
+    ]) {
+      const attestStep = findPublishStep(ghcrAttestStepName);
+      expect(attestStep?.with?.['push-to-registry']).toBe(true);
+      expect(attestStep?.env).toEqual({
+        HOME: '${{ steps.docker-config.outputs.docker_home }}',
+        DOCKER_CONFIG: '${{ steps.docker-config.outputs.docker_config }}',
+      });
+    }
+    expect(findPublishStep('Clean Up Scoped Registry Auth Directory')?.if).toBe('always()');
+    expect(findPublishStep('Clean Up Scoped Registry Auth Directory')?.env).toEqual({
+      SCOPED_DOCKER_HOME: '${{ steps.docker-config.outputs.docker_home }}',
+      SCOPED_DOCKER_CONFIG: '${{ steps.docker-config.outputs.docker_config }}',
+    });
 
     const sbomSumsStep = findPublishStep('Generate SPDX SBOM Checksum Manifest');
     expect(sbomSumsStep?.id).toBe('sbom-sums');
@@ -1793,17 +1824,106 @@ describe('Release Workflow CI Gating & Artifact Deduplication', () => {
       'Attest Docker Hub arm64 SPDX SBOM (optional)',
       'Attest Docker Hub Index SPDX SBOM (optional)',
     ]) {
-      expect(findMirrorStep(dockerHubAttestStepName)?.if ?? '').toBe(
+      const mirrorAttestStep = findMirrorStep(dockerHubAttestStepName);
+      expect(mirrorAttestStep?.if ?? '').toBe(
         "steps.merge-dockerhub.outputs.dockerhub_digest != ''"
       );
+      expect(mirrorAttestStep?.with?.['push-to-registry']).toBe(true);
+      expect(mirrorAttestStep?.env).toEqual({
+        HOME: '${{ steps.docker-config.outputs.docker_home }}',
+        DOCKER_CONFIG: '${{ steps.docker-config.outputs.docker_config }}',
+      });
     }
     expect(findMirrorStep('Clean Up Scoped Registry Auth Directory')?.if).toBe('always()');
+    expect(findMirrorStep('Clean Up Scoped Registry Auth Directory')?.env).toEqual({
+      SCOPED_DOCKER_HOME: '${{ steps.docker-config.outputs.docker_home }}',
+      SCOPED_DOCKER_CONFIG: '${{ steps.docker-config.outputs.docker_config }}',
+    });
     expect(findMirrorStep('Report Docker Hub Mirror Failure')?.if).toBe('failure()');
 
     // Downstream release.yml and deploy.yml gate on canonical GHCR workflow completion/publish outputs and remain unblocked when mirror-dockerhub fails with continue-on-error: true
     expect(releaseWorkflow).toContain("github.event.workflow_run.conclusion == 'success'");
     expect(deployWorkflow).toContain('needs.publish-artifact.outputs.image_digest');
     expect(deployWorkflow).toContain("needs.publish-artifact.result == 'success'");
+  });
+
+  it('creates scoped docker_home/.docker credentials readable via os.homedir() for actions/attest and deletes docker_home on cleanup', () => {
+    const publishJobs = parseWorkflowJobs(publishWorkflow);
+
+    for (const jobId of ['publish', 'mirror-dockerhub'] as const) {
+      const steps = publishJobs[jobId]?.steps ?? [];
+      const createStep = steps.find((step) => step.name === 'Create Scoped Registry Auth Directory');
+      const cleanupStep = steps.find((step) => step.name === 'Clean Up Scoped Registry Auth Directory');
+      expect(createStep?.id).toBe('docker-config');
+      expect(typeof createStep?.run).toBe('string');
+      expect(typeof cleanupStep?.run).toBe('string');
+
+      const runnerTemp = fs.mkdtempSync(path.join(os.tmpdir(), `publish-docker-home-${jobId}-`));
+      const githubOutputFile = path.join(runnerTemp, 'github_output.txt');
+      fs.writeFileSync(githubOutputFile, '');
+
+      try {
+        const createRes = spawnSync('bash', ['-eo', 'pipefail', '-c', createStep?.run ?? ''], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            RUNNER_TEMP: runnerTemp,
+            GITHUB_OUTPUT: githubOutputFile,
+          },
+        });
+        expect(createRes.status).toBe(0);
+
+        const outputs = Object.fromEntries(
+          fs
+            .readFileSync(githubOutputFile, 'utf8')
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => {
+              const sep = line.indexOf('=');
+              return [line.slice(0, sep), line.slice(sep + 1)];
+            })
+        );
+        expect(outputs.docker_home).toMatch(
+          new RegExp(`^${runnerTemp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/docker-config-`)
+        );
+        expect(outputs.docker_config).toBe(path.join(outputs.docker_home, '.docker'));
+        expect(fs.statSync(outputs.docker_home).mode & 0o777).toBe(0o700);
+        expect(fs.statSync(outputs.docker_config).mode & 0o777).toBe(0o700);
+
+        // Simulate docker/login-action writing $DOCKER_CONFIG/config.json and actions/attest reading path.join(os.homedir(), '.docker', 'config.json')
+        const expectedConfigFile = path.join(outputs.docker_config, 'config.json');
+        fs.writeFileSync(
+          expectedConfigFile,
+          JSON.stringify({ auths: { 'ghcr.io': { auth: 'dXNlcjp0b2tlbg==' } } })
+        );
+        const resolvedViaHomedir = execFileSync(
+          process.execPath,
+          ['-e', "const os=require('os'),path=require('path');process.stdout.write(path.join(os.homedir(),'.docker','config.json'))"],
+          {
+            encoding: 'utf8',
+            env: { ...process.env, HOME: outputs.docker_home },
+          }
+        );
+        expect(resolvedViaHomedir).toBe(expectedConfigFile);
+        expect(JSON.parse(fs.readFileSync(resolvedViaHomedir, 'utf8'))).toEqual({
+          auths: { 'ghcr.io': { auth: 'dXNlcjp0b2tlbg==' } },
+        });
+
+        const cleanupRes = spawnSync('bash', ['-eo', 'pipefail', '-c', cleanupStep?.run ?? ''], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            SCOPED_DOCKER_HOME: outputs.docker_home,
+            SCOPED_DOCKER_CONFIG: outputs.docker_config,
+          },
+        });
+        expect(cleanupRes.status).toBe(0);
+        expect(fs.existsSync(outputs.docker_home)).toBe(false);
+        expect(fs.existsSync(outputs.docker_config)).toBe(false);
+      } finally {
+        fs.rmSync(runnerTemp, { recursive: true, force: true });
+      }
+    }
   });
 
   it('isolates GHA cache_from in docker-compose.ci.yml, persists BuildKit cache mounts, skips PR mode=max writes, deduplicates amd64 Next.js and Storybook builds, and smoke-tests arm64 in CI', () => {

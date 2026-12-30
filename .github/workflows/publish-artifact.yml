@@ -922,8 +922,11 @@ jobs:
       - name: Create Scoped Registry Auth Directory
         id: docker-config
         run: |
-          SCOPED_DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config-XXXXXX")
-          chmod 700 "$SCOPED_DOCKER_CONFIG"
+          SCOPED_DOCKER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config-XXXXXX")
+          SCOPED_DOCKER_CONFIG="${SCOPED_DOCKER_HOME}/.docker"
+          mkdir -p "$SCOPED_DOCKER_CONFIG"
+          chmod 700 "$SCOPED_DOCKER_HOME" "$SCOPED_DOCKER_CONFIG"
+          echo "docker_home=${SCOPED_DOCKER_HOME}" >> "$GITHUB_OUTPUT"
           echo "docker_config=${SCOPED_DOCKER_CONFIG}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
@@ -1254,6 +1257,7 @@ jobs:
         if: needs.preflight.outputs.promote_existing != 'true'
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1265,6 +1269,7 @@ jobs:
         if: needs.preflight.outputs.promote_existing != 'true'
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1275,6 +1280,7 @@ jobs:
       - name: Attest Build Provenance
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1286,6 +1292,7 @@ jobs:
         if: needs.preflight.outputs.promote_existing != 'true'
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1298,6 +1305,7 @@ jobs:
         if: needs.preflight.outputs.promote_existing != 'true'
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1309,6 +1317,7 @@ jobs:
       - name: Attest Index SPDX SBOM
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1354,9 +1363,12 @@ jobs:
       - name: Clean Up Scoped Registry Auth Directory
         if: always()
         env:
+          SCOPED_DOCKER_HOME: ${{ steps.docker-config.outputs.docker_home }}
           SCOPED_DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         run: |
-          if [ -n "${SCOPED_DOCKER_CONFIG:-}" ] && [ -d "$SCOPED_DOCKER_CONFIG" ]; then
+          if [ -n "${SCOPED_DOCKER_HOME:-}" ] && [ -d "$SCOPED_DOCKER_HOME" ]; then
+            rm -rf "$SCOPED_DOCKER_HOME"
+          elif [ -n "${SCOPED_DOCKER_CONFIG:-}" ] && [ -d "$SCOPED_DOCKER_CONFIG" ]; then
             rm -rf "$SCOPED_DOCKER_CONFIG"
           fi
 
@@ -1493,8 +1505,11 @@ jobs:
         id: docker-config
         timeout-minutes: 2
         run: |
-          SCOPED_DOCKER_CONFIG=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config-XXXXXX")
-          chmod 700 "$SCOPED_DOCKER_CONFIG"
+          SCOPED_DOCKER_HOME=$(mktemp -d "${RUNNER_TEMP:-/tmp}/docker-config-XXXXXX")
+          SCOPED_DOCKER_CONFIG="${SCOPED_DOCKER_HOME}/.docker"
+          mkdir -p "$SCOPED_DOCKER_CONFIG"
+          chmod 700 "$SCOPED_DOCKER_HOME" "$SCOPED_DOCKER_CONFIG"
+          echo "docker_home=${SCOPED_DOCKER_HOME}" >> "$GITHUB_OUTPUT"
           echo "docker_config=${SCOPED_DOCKER_CONFIG}" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GHCR
@@ -1617,6 +1632,7 @@ jobs:
         if: steps.merge-dockerhub.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1629,6 +1645,7 @@ jobs:
         if: steps.merge-dockerhub.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1641,6 +1658,7 @@ jobs:
         if: steps.merge-dockerhub.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1653,6 +1671,7 @@ jobs:
         if: steps.merge-dockerhub.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1666,6 +1685,7 @@ jobs:
         if: steps.merge-dockerhub.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1679,6 +1699,7 @@ jobs:
         if: steps.merge-dockerhub.outputs.dockerhub_digest != ''
         timeout-minutes: 3
         env:
+          HOME: ${{ steps.docker-config.outputs.docker_home }}
           DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -1691,9 +1712,12 @@ jobs:
       - name: Clean Up Scoped Registry Auth Directory
         if: always()
         env:
+          SCOPED_DOCKER_HOME: ${{ steps.docker-config.outputs.docker_home }}
           SCOPED_DOCKER_CONFIG: ${{ steps.docker-config.outputs.docker_config }}
         run: |
-          if [ -n "${SCOPED_DOCKER_CONFIG:-}" ] && [ -d "$SCOPED_DOCKER_CONFIG" ]; then
+          if [ -n "${SCOPED_DOCKER_HOME:-}" ] && [ -d "$SCOPED_DOCKER_HOME" ]; then
+            rm -rf "$SCOPED_DOCKER_HOME"
+          elif [ -n "${SCOPED_DOCKER_CONFIG:-}" ] && [ -d "$SCOPED_DOCKER_CONFIG" ]; then
             rm -rf "$SCOPED_DOCKER_CONFIG"
           fi
 
