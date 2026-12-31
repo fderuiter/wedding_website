@@ -152,7 +152,7 @@ function makeDbConfig(overrides: Record<string, unknown> = {}) {
     sendgridApiKey: 'SG.secret_key_456',
     sendgridFrom: '',
     smsProvider: 'twilio',
-    twilioAccountSid: 'AC1234567890',
+    twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
     twilioAuthToken: 'twilio-secret-auth-token',
     twilioFromNumber: '+15550101234',
     broadcastBatchSize: 50,
