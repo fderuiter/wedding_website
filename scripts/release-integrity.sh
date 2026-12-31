@@ -313,11 +313,74 @@ cmd_generate_tree_sums() {
 }
 
 cmd_verify_tree_sums() {
-  local dir="${1:-}"
-  local manifest="${2:-}"
-  if [ -z "$dir" ]; then
-    echo "::error::Usage: $0 verify-tree-sums <dir> [<manifest>]" >&2
+  local dir=""
+  local manifest=""
+  local expected_sha256=""
+  local has_expected_sha256="false"
+  local positional=()
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --expected-sha256)
+        if [ "$#" -lt 2 ]; then
+          echo "::error::Missing value for --expected-sha256 in verify-tree-sums." >&2
+          exit 1
+        fi
+        has_expected_sha256="true"
+        expected_sha256="$2"
+        shift 2
+        ;;
+      --expected-sha256=*)
+        has_expected_sha256="true"
+        expected_sha256="${1#*=}"
+        shift
+        ;;
+      --manifest)
+        if [ "$#" -lt 2 ]; then
+          echo "::error::Missing value for --manifest in verify-tree-sums." >&2
+          exit 1
+        fi
+        manifest="$2"
+        shift 2
+        ;;
+      --manifest=*)
+        manifest="${1#*=}"
+        shift
+        ;;
+      --)
+        shift
+        while [ "$#" -gt 0 ]; do
+          positional+=("$1")
+          shift
+        done
+        ;;
+      -*)
+        echo "::error::Unknown option '$1' for verify-tree-sums." >&2
+        exit 1
+        ;;
+      *)
+        positional+=("$1")
+        shift
+        ;;
+    esac
+  done
+
+  if [ "${#positional[@]}" -ge 1 ]; then
+    dir="${positional[0]}"
+  fi
+  if [ -z "$manifest" ] && [ "${#positional[@]}" -ge 2 ]; then
+    manifest="${positional[1]}"
+  fi
+  if [ -z "$dir" ] || [ "${#positional[@]}" -gt 2 ]; then
+    echo "::error::Usage: $0 verify-tree-sums <dir> [<manifest>] [--expected-sha256 <sha256>]" >&2
     exit 1
+  fi
+
+  if [ "$has_expected_sha256" = "true" ]; then
+    if [[ ! "$expected_sha256" =~ ^[a-f0-9]{64}$ ]]; then
+      echo "::error::Missing or invalid expected SHA256SUMS digest '${expected_sha256}'." >&2
+      exit 1
+    fi
   fi
 
   local abs_dir abs_manifest parent_dir base_name manifest_rel=""
@@ -336,6 +399,15 @@ cmd_verify_tree_sums() {
   abs_manifest="$(resolve_abs_dir "$parent_dir")/${base_name}"
   if [[ "$abs_manifest" == "${abs_dir}/"* ]]; then
     manifest_rel="${abs_manifest#"${abs_dir}/"}"
+  fi
+
+  if [ "$has_expected_sha256" = "true" ]; then
+    local actual_sha256
+    actual_sha256=$(sha256sum -- "$abs_manifest" | awk '{print $1}')
+    if [ "$actual_sha256" != "$expected_sha256" ]; then
+      echo "::error::SHA256SUMS digest mismatch for '${manifest}' (expected '${expected_sha256}', got '${actual_sha256}')." >&2
+      exit 1
+    fi
   fi
 
   cmd_verify_sums --dir "$abs_dir" --manifest "$abs_manifest"

@@ -451,10 +451,22 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
         'pages_sums_sha256: ${{ steps.pages-checksums.outputs.pages_sums_sha256 }}'
       );
       expect(pagesVerifyJob).toContain(
+        'EXPECTED_DOCS_PORTAL_SUMS_SHA256: ${{ needs.docs-build.outputs.docs_portal_sums_sha256 }}'
+      );
+      expect(pagesVerifyJob).toContain(
+        'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist --expected-sha256 "${EXPECTED_DOCS_PORTAL_SUMS_SHA256:-}"'
+      );
+      expect(pagesVerifyJob).toContain(
+        'EXPECTED_DEMO_SUMS_SHA256: ${{ needs.static-export-build.outputs.demo_sums_sha256 }}'
+      );
+      expect(pagesVerifyJob).toContain(
+        'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/demo --expected-sha256 "${EXPECTED_DEMO_SUMS_SHA256:-}"'
+      );
+      expect(pagesVerifyJob).toContain(
         'EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}'
       );
       expect(pagesVerifyJob).toContain(
-        'if [ "$ACTUAL_STORYBOOK_SUMS_SHA256" != "$EXPECTED_STORYBOOK_SUMS_SHA256" ]; then'
+        'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook --expected-sha256 "${EXPECTED_STORYBOOK_SUMS_SHA256:-}"'
       );
       expect(pagesVerifyJob).toContain(
         'PAGES_SUMS_SHA256=$(sha256sum docs-portal/.vitepress/dist/SHA256SUMS'
@@ -487,13 +499,19 @@ describe('GHCR release promotion and BuildKit cache mount helpers', () => {
         'EXPECTED_PAGES_SUMS_SHA256: ${{ needs.pages-verify.outputs.pages_sums_sha256 }}'
       );
       expect(prepareDocsJob).toContain(
-        'if [ "$ACTUAL_PAGES_SUMS_SHA256" != "$EXPECTED_PAGES_SUMS_SHA256" ]; then'
+        'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist --expected-sha256 "${EXPECTED_PAGES_SUMS_SHA256:-}"'
+      );
+      expect(prepareDocsJob).toContain(
+        'EXPECTED_DEMO_SUMS_SHA256: ${{ needs.static-export-build.outputs.demo_sums_sha256 }}'
+      );
+      expect(prepareDocsJob).toContain(
+        'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/demo --expected-sha256 "${EXPECTED_DEMO_SUMS_SHA256:-}"'
       );
       expect(prepareDocsJob).toContain(
         'EXPECTED_STORYBOOK_SUMS_SHA256: ${{ needs.storybook-build.outputs.storybook_sums_sha256 }}'
       );
       expect(prepareDocsJob).toContain(
-        'if [ "$ACTUAL_STORYBOOK_SUMS_SHA256" != "$EXPECTED_STORYBOOK_SUMS_SHA256" ]; then'
+        'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook --expected-sha256 "${EXPECTED_STORYBOOK_SUMS_SHA256:-}"'
       );
     });
   });

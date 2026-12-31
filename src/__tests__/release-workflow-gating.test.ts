@@ -6600,4 +6600,398 @@ process.exit(1);
       expect(nonEmptyMatch?.[1]).toContain('docs-portal/.vitepress/dist/llms-full.txt');
     }
   });
+
+  it('enforces out-of-band SHA256SUMS generation, output export, and download-before-verify ordering for docs-portal-static, demo-static, and storybook-static across Pages jobs', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+
+    // 1. Producer job: docs-build
+    const docsBuildJob = ciJobs['docs-build'];
+    expect(docsBuildJob?.permissions).toEqual({ contents: 'read' });
+    expect(docsBuildJob?.outputs).toEqual({
+      docs_portal_sums_sha256:
+        '${{ steps.docs-portal-checksums.outputs.docs_portal_sums_sha256 }}',
+    });
+    const docsBuildSteps = docsBuildJob?.steps ?? [];
+    const docsBuildRunIdx = docsBuildSteps.findIndex((step) => step.run === 'npm run docs:build');
+    const docsChecksumsIdx = docsBuildSteps.findIndex(
+      (step) => step.id === 'docs-portal-checksums'
+    );
+    const docsUploadIdx = docsBuildSteps.findIndex(
+      (step) => step.with?.name === 'docs-portal-static'
+    );
+    expect(docsBuildRunIdx).toBeGreaterThan(-1);
+    expect(docsChecksumsIdx).toBeGreaterThan(docsBuildRunIdx);
+    expect(docsUploadIdx).toBeGreaterThan(docsChecksumsIdx);
+    const docsChecksumsRun = docsBuildSteps[docsChecksumsIdx]?.run ?? '';
+    expect(docsChecksumsRun).toContain(
+      'bash scripts/release-integrity.sh generate-tree-sums docs-portal/.vitepress/dist'
+    );
+    expect(docsChecksumsRun).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist'
+    );
+    expect(docsChecksumsRun).toContain('docs_portal_sums_sha256=${DOCS_PORTAL_SUMS_SHA256}');
+
+    // 2. Producer job: static-export-build
+    const staticExportJob = ciJobs['static-export-build'];
+    expect(staticExportJob?.permissions).toEqual({ contents: 'read' });
+    expect(staticExportJob?.outputs).toEqual({
+      demo_sums_sha256: '${{ steps.demo-checksums.outputs.demo_sums_sha256 }}',
+    });
+    const staticExportSteps = staticExportJob?.steps ?? [];
+    const staticAuditIdx = staticExportSteps.findIndex(
+      (step) => step.run === 'npm run test:e2e:static'
+    );
+    const demoChecksumsIdx = staticExportSteps.findIndex((step) => step.id === 'demo-checksums');
+    const demoUploadIdx = staticExportSteps.findIndex((step) => step.with?.name === 'demo-static');
+    expect(staticAuditIdx).toBeGreaterThan(-1);
+    expect(demoChecksumsIdx).toBeGreaterThan(staticAuditIdx);
+    expect(demoUploadIdx).toBeGreaterThan(demoChecksumsIdx);
+    const demoChecksumsRun = staticExportSteps[demoChecksumsIdx]?.run ?? '';
+    expect(demoChecksumsRun).toContain('bash scripts/release-integrity.sh generate-tree-sums out');
+    expect(demoChecksumsRun).toContain('bash scripts/release-integrity.sh verify-tree-sums out');
+    expect(demoChecksumsRun).toContain('demo_sums_sha256=${DEMO_SUMS_SHA256}');
+
+    // 3. Consumer job: pages-verify (verify docs-portal-static BEFORE downloading demo/storybook into subdirs)
+    const pagesVerifyJob = ciJobs['pages-verify'];
+    expect(pagesVerifyJob?.permissions).toEqual({ contents: 'read' });
+    const pagesVerifySteps = pagesVerifyJob?.steps ?? [];
+    const pvDownloadDocsIdx = pagesVerifySteps.findIndex(
+      (step) => step.with?.name === 'docs-portal-static'
+    );
+    const pvVerifyDocsIdx = pagesVerifySteps.findIndex(
+      (step) => step.name === 'Verify Static Documentation Portal Checksums'
+    );
+    const pvDownloadDemoIdx = pagesVerifySteps.findIndex(
+      (step) => step.with?.name === 'demo-static'
+    );
+    const pvVerifyDemoIdx = pagesVerifySteps.findIndex(
+      (step) => step.name === 'Verify Static Demo Showcase Checksums'
+    );
+    const pvDownloadStorybookIdx = pagesVerifySteps.findIndex(
+      (step) => step.with?.name === 'storybook-static'
+    );
+    const pvVerifyStorybookIdx = pagesVerifySteps.findIndex(
+      (step) => step.name === 'Verify Storybook Static Showcase Checksums'
+    );
+    const pvFinalizeIdx = pagesVerifySteps.findIndex(
+      (step) =>
+        typeof step.run === 'string' &&
+        step.run.includes('node scripts/build-pages-bundle.mjs --finalize-bundle')
+    );
+
+    expect(pvDownloadDocsIdx).toBeGreaterThan(-1);
+    expect(pvVerifyDocsIdx).toBeGreaterThan(pvDownloadDocsIdx);
+    expect(pvDownloadDemoIdx).toBeGreaterThan(pvVerifyDocsIdx);
+    expect(pvVerifyDemoIdx).toBeGreaterThan(pvDownloadDemoIdx);
+    expect(pvDownloadStorybookIdx).toBeGreaterThan(pvVerifyDemoIdx);
+    expect(pvVerifyStorybookIdx).toBeGreaterThan(pvDownloadStorybookIdx);
+    expect(pvFinalizeIdx).toBeGreaterThan(pvVerifyStorybookIdx);
+
+    expect(pagesVerifySteps[pvVerifyDocsIdx]?.env?.EXPECTED_DOCS_PORTAL_SUMS_SHA256).toBe(
+      '${{ needs.docs-build.outputs.docs_portal_sums_sha256 }}'
+    );
+    expect(pagesVerifySteps[pvVerifyDocsIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist --expected-sha256 "${EXPECTED_DOCS_PORTAL_SUMS_SHA256:-}"'
+    );
+
+    expect(pagesVerifySteps[pvVerifyDemoIdx]?.env?.EXPECTED_DEMO_SUMS_SHA256).toBe(
+      '${{ needs.static-export-build.outputs.demo_sums_sha256 }}'
+    );
+    expect(pagesVerifySteps[pvVerifyDemoIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/demo --expected-sha256 "${EXPECTED_DEMO_SUMS_SHA256:-}"'
+    );
+
+    expect(pagesVerifySteps[pvVerifyStorybookIdx]?.env?.EXPECTED_STORYBOOK_SUMS_SHA256).toBe(
+      '${{ needs.storybook-build.outputs.storybook_sums_sha256 }}'
+    );
+    expect(pagesVerifySteps[pvVerifyStorybookIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook --expected-sha256 "${EXPECTED_STORYBOOK_SUMS_SHA256:-}"'
+    );
+
+    // 4. Consumer job: prepare-docs (reused bundle & fallback demo verification + rebuild checksum regeneration)
+    const prepareDocsJob = ciJobs['prepare-docs'];
+    expect(prepareDocsJob?.permissions).toEqual({ contents: 'read' });
+    const prepareDocsSteps = prepareDocsJob?.steps ?? [];
+    const fallbackGuard =
+      "steps.freshness.outputs.is_latest == 'true' && steps.base-check.outputs.reuse_bundle != 'true'";
+
+    const pdVerifyReusedIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Verify Reused Pages Bundle Checksums'
+    );
+    expect(pdVerifyReusedIdx).toBeGreaterThan(-1);
+    expect(prepareDocsSteps[pdVerifyReusedIdx]?.env?.EXPECTED_PAGES_SUMS_SHA256).toBe(
+      '${{ needs.pages-verify.outputs.pages_sums_sha256 }}'
+    );
+    expect(prepareDocsSteps[pdVerifyReusedIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist --expected-sha256 "${EXPECTED_PAGES_SUMS_SHA256:-}"'
+    );
+
+    const pdDownloadDemoIdx = prepareDocsSteps.findIndex(
+      (step) => step.with?.name === 'demo-static'
+    );
+    const pdVerifyDemoIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Verify Downloaded Static Demo Showcase Checksums'
+    );
+    const pdAlignDemoIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Align demo base path with Pages configuration'
+    );
+    const pdDownloadStorybookIdx = prepareDocsSteps.findIndex(
+      (step) => step.with?.name === 'storybook-static'
+    );
+    const pdVerifyStorybookIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Verify Downloaded Storybook Static Showcase Checksums'
+    );
+    const pdFinalizeFallbackIdx = prepareDocsSteps.findIndex(
+      (step) => step.name === 'Verify Fallback Storybook Checksums & Finalize Pages Bundle'
+    );
+
+    expect(pdDownloadDemoIdx).toBeGreaterThan(-1);
+    expect(pdVerifyDemoIdx).toBeGreaterThan(pdDownloadDemoIdx);
+    expect(pdAlignDemoIdx).toBeGreaterThan(pdVerifyDemoIdx);
+    expect(pdDownloadStorybookIdx).toBeGreaterThan(pdAlignDemoIdx);
+    expect(pdVerifyStorybookIdx).toBeGreaterThan(pdDownloadStorybookIdx);
+    expect(pdFinalizeFallbackIdx).toBeGreaterThan(pdVerifyStorybookIdx);
+
+    expect(prepareDocsSteps[pdVerifyDemoIdx]?.if).toBe(fallbackGuard);
+    expect(prepareDocsSteps[pdVerifyDemoIdx]?.env?.EXPECTED_DEMO_SUMS_SHA256).toBe(
+      '${{ needs.static-export-build.outputs.demo_sums_sha256 }}'
+    );
+    expect(prepareDocsSteps[pdVerifyDemoIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/demo --expected-sha256 "${EXPECTED_DEMO_SUMS_SHA256:-}"'
+    );
+
+    const pdAlignDemoRun = prepareDocsSteps[pdAlignDemoIdx]?.run ?? '';
+    const genOutIdx = pdAlignDemoRun.indexOf(
+      'bash scripts/release-integrity.sh generate-tree-sums out'
+    );
+    const verifyOutIdx = pdAlignDemoRun.indexOf(
+      'bash scripts/release-integrity.sh verify-tree-sums out'
+    );
+    const copyOutIdx = pdAlignDemoRun.indexOf('cp -R out/. docs-portal/.vitepress/dist/demo/');
+    expect(genOutIdx).toBeGreaterThan(-1);
+    expect(verifyOutIdx).toBeGreaterThan(genOutIdx);
+    expect(copyOutIdx).toBeGreaterThan(verifyOutIdx);
+
+    expect(prepareDocsSteps[pdVerifyStorybookIdx]?.if).toBe(fallbackGuard);
+    expect(prepareDocsSteps[pdVerifyStorybookIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/storybook --expected-sha256 "${EXPECTED_STORYBOOK_SUMS_SHA256:-}"'
+    );
+    expect(prepareDocsSteps[pdFinalizeFallbackIdx]?.run).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums docs-portal/.vitepress/dist/demo'
+    );
+  });
+
+  it('executes release-integrity.sh --expected-sha256 and ci.yml Pages verification steps fail-closed on malformed/mismatched digests, symlinks, modified files, and extra unindexed files', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const docsChecksumsRun = ciJobs['docs-build']?.steps?.find(
+      (step) => step.id === 'docs-portal-checksums'
+    )?.run;
+    const demoChecksumsRun = ciJobs['static-export-build']?.steps?.find(
+      (step) => step.id === 'demo-checksums'
+    )?.run;
+    const pvVerifyDocsRun = ciJobs['pages-verify']?.steps?.find(
+      (step) => step.name === 'Verify Static Documentation Portal Checksums'
+    )?.run;
+    const pvVerifyDemoRun = ciJobs['pages-verify']?.steps?.find(
+      (step) => step.name === 'Verify Static Demo Showcase Checksums'
+    )?.run;
+    const pdVerifyDemoRun = ciJobs['prepare-docs']?.steps?.find(
+      (step) => step.name === 'Verify Downloaded Static Demo Showcase Checksums'
+    )?.run;
+
+    expect(docsChecksumsRun).toBeDefined();
+    expect(demoChecksumsRun).toBeDefined();
+    expect(pvVerifyDocsRun).toBeDefined();
+    expect(pvVerifyDemoRun).toBeDefined();
+    expect(pdVerifyDemoRun).toBeDefined();
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pages-artifact-digest-test-'));
+    const integrityScript = path.join(process.cwd(), 'scripts', 'release-integrity.sh');
+    try {
+      const workDir = path.join(tempDir, 'work');
+      const distDir = path.join(workDir, 'docs-portal', '.vitepress', 'dist');
+      const outDir = path.join(workDir, 'out');
+      const githubOutput = path.join(tempDir, 'github_output.txt');
+
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.symlinkSync(path.join(process.cwd(), 'scripts'), path.join(workDir, 'scripts'));
+      fs.writeFileSync(githubOutput, '');
+
+      fs.writeFileSync(path.join(distDir, 'index.html'), '<html><body>Docs Portal</body></html>');
+      fs.writeFileSync(path.join(distDir, 'robots.txt'), 'User-agent: *\nAllow: /\n');
+      fs.writeFileSync(path.join(outDir, 'index.html'), '<html><body>Demo Showcase</body></html>');
+      fs.writeFileSync(path.join(outDir, 'photos.html'), '<html><body>Photos</body></html>');
+
+      // 1. Execute producer checksum steps from ci.yml
+      const docsProdRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docsChecksumsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_OUTPUT: githubOutput },
+      });
+      expect(docsProdRes.status).toBe(0);
+
+      const demoProdRes = spawnSync('bash', ['-eo', 'pipefail', '-c', demoChecksumsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_OUTPUT: githubOutput },
+      });
+      expect(demoProdRes.status).toBe(0);
+
+      const outputs = Object.fromEntries(
+        fs
+          .readFileSync(githubOutput, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => {
+            const idx = line.indexOf('=');
+            return [line.slice(0, idx), line.slice(idx + 1)];
+          })
+      );
+      expect(outputs.docs_portal_sums_sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(outputs.demo_sums_sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      // 2. Valid docs-portal-static passes pages-verify verification step
+      const validDocsRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pvVerifyDocsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOCS_PORTAL_SUMS_SHA256: outputs.docs_portal_sums_sha256,
+        },
+      });
+      expect(validDocsRes.status).toBe(0);
+
+      // 3. Malformed / empty / uppercase / mismatched digests fail closed
+      for (const badDigest of [
+        '',
+        'not-a-sha256',
+        outputs.docs_portal_sums_sha256.toUpperCase(),
+        outputs.docs_portal_sums_sha256.slice(0, 63),
+      ]) {
+        const badRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pvVerifyDocsRun!], {
+          cwd: workDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            EXPECTED_DOCS_PORTAL_SUMS_SHA256: badDigest,
+          },
+        });
+        expect(badRes.status).not.toBe(0);
+        expect(badRes.stdout + badRes.stderr).toContain(
+          'Missing or invalid expected SHA256SUMS digest'
+        );
+      }
+
+      const wrongDigest = '0'.repeat(64);
+      const mismatchRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pvVerifyDocsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOCS_PORTAL_SUMS_SHA256: wrongDigest,
+        },
+      });
+      expect(mismatchRes.status).not.toBe(0);
+      expect(mismatchRes.stdout + mismatchRes.stderr).toContain('SHA256SUMS digest mismatch');
+
+      // 4. Modified file inside docs-portal-static fails closed
+      fs.writeFileSync(path.join(distDir, 'index.html'), '<html><body>Tampered Docs</body></html>');
+      const modifiedDocsRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pvVerifyDocsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOCS_PORTAL_SUMS_SHA256: outputs.docs_portal_sums_sha256,
+        },
+      });
+      expect(modifiedDocsRes.status).not.toBe(0);
+      expect(modifiedDocsRes.stdout + modifiedDocsRes.stderr).toContain(
+        'SHA-256 checksum verification failed'
+      );
+      fs.writeFileSync(path.join(distDir, 'index.html'), '<html><body>Docs Portal</body></html>');
+
+      // 5. Extra unindexed file inside docs-portal-static fails closed
+      const extraFile = path.join(distDir, 'injected.html');
+      fs.writeFileSync(extraFile, '<html>Injected</html>');
+      const extraDocsRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pvVerifyDocsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOCS_PORTAL_SUMS_SHA256: outputs.docs_portal_sums_sha256,
+        },
+      });
+      expect(extraDocsRes.status).not.toBe(0);
+      expect(extraDocsRes.stdout + extraDocsRes.stderr).toContain(
+        'contains unindexed or mismatched files'
+      );
+      fs.unlinkSync(extraFile);
+
+      // 6. Symlink inside docs-portal-static fails closed
+      const symlinkFile = path.join(distDir, 'evil-link.html');
+      fs.symlinkSync('/etc/passwd', symlinkFile);
+      const symlinkDocsRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pvVerifyDocsRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOCS_PORTAL_SUMS_SHA256: outputs.docs_portal_sums_sha256,
+        },
+      });
+      expect(symlinkDocsRes.status).not.toBe(0);
+      expect(symlinkDocsRes.stdout + symlinkDocsRes.stderr).toContain('Symbolic link');
+      fs.unlinkSync(symlinkFile);
+
+      // 7. Copy demo-static into docs-portal/.vitepress/dist/demo and verify via both pages-verify and prepare-docs steps
+      const demoDest = path.join(distDir, 'demo');
+      fs.cpSync(outDir, demoDest, { recursive: true });
+      for (const demoVerifyRun of [pvVerifyDemoRun!, pdVerifyDemoRun!]) {
+        const validDemoRes = spawnSync('bash', ['-eo', 'pipefail', '-c', demoVerifyRun], {
+          cwd: workDir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            EXPECTED_DEMO_SUMS_SHA256: outputs.demo_sums_sha256,
+          },
+        });
+        expect(validDemoRes.status).toBe(0);
+      }
+
+      // 8. Tampering with demo-static fails both pages-verify and prepare-docs
+      fs.writeFileSync(path.join(demoDest, 'photos.html'), '<html><body>Tampered</body></html>');
+      const tamperedDemoRes = spawnSync('bash', ['-eo', 'pipefail', '-c', pdVerifyDemoRun!], {
+        cwd: workDir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DEMO_SUMS_SHA256: outputs.demo_sums_sha256,
+        },
+      });
+      expect(tamperedDemoRes.status).not.toBe(0);
+      expect(tamperedDemoRes.stdout + tamperedDemoRes.stderr).toContain(
+        'SHA-256 checksum verification failed'
+      );
+
+      // 9. CLI flag edge cases on scripts/release-integrity.sh verify-tree-sums
+      const eqFlagRes = spawnSync(
+        'bash',
+        [integrityScript, 'verify-tree-sums', outDir, `--expected-sha256=${outputs.demo_sums_sha256}`],
+        { encoding: 'utf8' }
+      );
+      expect(eqFlagRes.status).toBe(0);
+
+      const missingValRes = spawnSync(
+        'bash',
+        [integrityScript, 'verify-tree-sums', outDir, '--expected-sha256'],
+        { encoding: 'utf8' }
+      );
+      expect(missingValRes.status).not.toBe(0);
+      expect(missingValRes.stdout + missingValRes.stderr).toContain(
+        'Missing value for --expected-sha256'
+      );
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
