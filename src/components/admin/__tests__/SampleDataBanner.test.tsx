@@ -148,7 +148,7 @@ describe('SampleDataBanner', () => {
           } as Response);
         }
 
-        if (url === '/api/admin/seating-tables') {
+        if (new URL(url, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           seatingFetchCalls++;
           return Promise.resolve({
             ok: true,

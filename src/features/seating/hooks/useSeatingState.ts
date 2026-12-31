@@ -27,6 +27,9 @@ import {
 } from '../utils/seatingHelpers';
 import type { AssignSeatOptions } from '../admin.service';
 import { withBasePath } from '@/lib/basePath';
+import { mapWithConcurrency } from '@/utils/concurrency';
+
+const SEATING_PAGINATION_CONCURRENCY = 3;
 
 function useOptionalToast() {
   try {
@@ -294,39 +297,38 @@ async function fetchRemainingPages<T extends { id?: string }>(
 ): Promise<T[]> {
   const PAGE_LIMIT = 100;
 
-  // Re-fetch from skip=0 with deterministic primary-key ordering (`orderBy=id&orderDir=asc`)
-  // so records sharing identical `createdAt` timestamps in PostgreSQL cannot shift across pages.
+  // Keep page 1 from the deterministic initial request (`orderBy=id&orderDir=asc`)
+  // and fetch only page 2+ with bounded concurrency.
   if (totalCount !== null && totalCount > firstBatch.length) {
     const offsets: number[] = [];
-    for (let skip = 0; skip < totalCount; skip += PAGE_LIMIT) {
+    for (let skip = firstBatch.length; skip < totalCount; skip += PAGE_LIMIT) {
       offsets.push(skip);
     }
-    const pageResponses = await Promise.all(
-      offsets.map((skip, idx) =>
-        fetch(
+    const pagePayloads = await mapWithConcurrency(
+      offsets,
+      SEATING_PAGINATION_CONCURRENCY,
+      async (skip, idx) => {
+        const response = await fetch(
           withBasePath(
-            `${endpoint}?page=${idx + 1}&skip=${skip}&limit=${PAGE_LIMIT}&orderBy=id&orderDir=asc`
+            `${endpoint}?page=${idx + 2}&skip=${skip}&limit=${PAGE_LIMIT}&orderBy=id&orderDir=asc`
           )
-        )
-      )
-    );
-    for (const r of pageResponses) {
-      if (!r.ok) {
-        throw new Error('Failed to load seating chart data.');
+        );
+        if (!response.ok) {
+          throw new Error('Failed to load seating chart data.');
+        }
+        return response.json();
       }
-    }
-    const pagePayloads = await Promise.all(pageResponses.map((r) => r.json()));
-    const combined: T[] = [];
+    );
+    const combined: T[] = [...firstBatch];
     for (const payload of pagePayloads) {
       combined.push(...extractArrayPayload<T>(payload));
     }
-    combined.push(...firstBatch);
     return dedupeById(combined);
   }
 
-  const combined: T[] = [];
-  let skip = 0;
-  let page = 1;
+  const combined: T[] = [...firstBatch];
+  let skip = firstBatch.length;
+  let page = 2;
   // Sequential fallback when X-Has-Next-Page is present without X-Total-Count
   while (true) {
     const nextRes = await fetch(
@@ -351,7 +353,6 @@ async function fetchRemainingPages<T extends { id?: string }>(
       break;
     }
   }
-  combined.push(...firstBatch);
   return dedupeById(combined);
 }
 
@@ -363,33 +364,33 @@ async function fetchRemainingCatalogPages<T extends { id?: string }>(
 ): Promise<T[]> {
   const pageLimit = Math.min(1000, Math.max(1, initialLimit));
 
-  // Re-fetch catalog pages ordered deterministically by unique `code` (`orderBy=code&orderDir=asc`)
+  // Keep page 1 from the deterministic initial request (`orderBy=code&orderDir=asc`)
+  // and fetch only page 2+ with bounded concurrency.
   if (totalCount !== null && totalCount > firstBatch.length) {
     const totalPages = Math.ceil(totalCount / pageLimit);
-    const pages = Array.from({ length: totalPages }, (_, idx) => idx + 1);
-    const pageResponses = await Promise.all(
-      pages.map((page) =>
-        fetch(
+    const pages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) => idx + 2);
+    const pagePayloads = await mapWithConcurrency(
+      pages,
+      SEATING_PAGINATION_CONCURRENCY,
+      async (page) => {
+        const response = await fetch(
           withBasePath(`${endpoint}?page=${page}&limit=${pageLimit}&orderBy=code&orderDir=asc`)
-        )
-      )
-    );
-    for (const r of pageResponses) {
-      if (!r.ok) {
-        throw new Error('Failed to load seating chart data.');
+        );
+        if (!response.ok) {
+          throw new Error('Failed to load seating chart data.');
+        }
+        return response.json();
       }
-    }
-    const pagePayloads = await Promise.all(pageResponses.map((r) => r.json()));
-    const combined: T[] = [];
+    );
+    const combined: T[] = [...firstBatch];
     for (const payload of pagePayloads) {
       combined.push(...extractArrayPayload<T>(payload));
     }
-    combined.push(...firstBatch);
     return dedupeById(combined);
   }
 
-  const combined: T[] = [];
-  let page = 1;
+  const combined: T[] = [...firstBatch];
+  let page = 2;
   while (true) {
     const nextRes = await fetch(
       withBasePath(`${endpoint}?page=${page}&limit=${pageLimit}&orderBy=code&orderDir=asc`)
@@ -417,7 +418,6 @@ async function fetchRemainingCatalogPages<T extends { id?: string }>(
     }
     page += 1;
   }
-  combined.push(...firstBatch);
   return dedupeById(combined);
 }
 
@@ -1761,8 +1761,14 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
     dispatch({ type: 'SET_ERROR', payload: null });
     try {
       const [tablesRes, guestsRes] = await Promise.all([
-        fetch(withBasePath('/api/admin/seating-tables')),
-        fetch(withBasePath('/api/admin/invitation-codes/catalog?limit=1000')),
+        fetch(
+          withBasePath('/api/admin/seating-tables?page=1&skip=0&limit=100&orderBy=id&orderDir=asc')
+        ),
+        fetch(
+          withBasePath(
+            '/api/admin/invitation-codes/catalog?page=1&limit=1000&orderBy=code&orderDir=asc'
+          )
+        ),
       ]);
 
       if (!tablesRes.ok || !guestsRes.ok) {
@@ -1778,7 +1784,15 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
       const tablesPageInfo = detectRemainingPageCount(tablesRes, tablesData, allTables.length);
       const guestsPageInfo = detectRemainingPageCount(guestsRes, guestsData, allGuests.length);
 
-      if (tablesPageInfo.needsPagination || guestsPageInfo.needsPagination) {
+      if (tablesPageInfo.needsPagination) {
+        allTables = await fetchRemainingPages<SeatingTableDTO>(
+          '/api/admin/seating-tables',
+          allTables,
+          tablesPageInfo.totalCount
+        );
+      }
+
+      if (guestsPageInfo.needsPagination) {
         const rawCatalogLimitHeader =
           guestsRes.headers && typeof guestsRes.headers.get === 'function'
             ? Number(guestsRes.headers.get('X-Limit'))
@@ -1788,25 +1802,12 @@ export function useSeatingState(options: UseSeatingStateOptions = {}): UseSeatin
             ? rawCatalogLimitHeader
             : extractNumericMeta(guestsData, 'limit') ?? (allGuests.length || 1000);
 
-        const [fullTables, fullGuests] = await Promise.all([
-          tablesPageInfo.needsPagination
-            ? fetchRemainingPages<SeatingTableDTO>(
-              '/api/admin/seating-tables',
-              allTables,
-              tablesPageInfo.totalCount
-            )
-            : Promise.resolve(allTables),
-          guestsPageInfo.needsPagination
-            ? fetchRemainingCatalogPages<InvitationCodeDTO>(
-              '/api/admin/invitation-codes/catalog',
-              allGuests,
-              guestsPageInfo.totalCount,
-              catalogLimit
-            )
-            : Promise.resolve(allGuests),
-        ]);
-        allTables = fullTables;
-        allGuests = fullGuests;
+        allGuests = await fetchRemainingCatalogPages<InvitationCodeDTO>(
+          '/api/admin/invitation-codes/catalog',
+          allGuests,
+          guestsPageInfo.totalCount,
+          catalogLimit
+        );
       }
 
       dispatch({

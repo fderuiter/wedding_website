@@ -1,4 +1,4 @@
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import {
   seatingReducer,
   useSeatingState,
@@ -239,7 +239,10 @@ describe('useSeatingState & seatingReducer', () => {
       fetchMock = jest.fn((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
 
-        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+        if (
+          new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' &&
+          (!init || !init.method || init.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1, mockTable2]),
@@ -288,7 +291,7 @@ describe('useSeatingState & seatingReducer', () => {
     it('unwraps withApiMiddleware { success: true, data: { items } } catalog response envelope', async () => {
       fetchMock.mockImplementation((url: string | URL | Request) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve({ success: true, data: [mockTable1, mockTable2] }),
@@ -329,7 +332,7 @@ describe('useSeatingState & seatingReducer', () => {
       // Table 1 has capacity 2. Let's seat mockGuest1 and mockGuest2 first.
       fetchMock.mockImplementation((url: string | URL | Request) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1]),
@@ -381,7 +384,7 @@ describe('useSeatingState & seatingReducer', () => {
 
       fetchMock.mockImplementation((url: string | URL | Request) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1]),
@@ -422,7 +425,7 @@ describe('useSeatingState & seatingReducer', () => {
     it('allows moving guests between seats at the same full table', async () => {
       fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1]),
@@ -574,7 +577,10 @@ describe('useSeatingState & seatingReducer', () => {
     it('reverts optimistic table deletion and dispatches error toast instead of window.alert when deleteTable fails', async () => {
       fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+        if (
+          new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' &&
+          (!init || !init.method || init.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1, mockTable2]),
@@ -752,7 +758,7 @@ describe('useSeatingState & seatingReducer', () => {
     it('excludes declined RSVPs and address-collection records from unassignedGuests', async () => {
       fetchMock.mockImplementation((url: string | URL | Request) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1]),
@@ -786,7 +792,10 @@ describe('useSeatingState & seatingReducer', () => {
     it('supports assignGuestsToTable, clearTableSeats, and undoLastBatchAction snapshots', async () => {
       fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+        if (
+          new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' &&
+          (!init || !init.method || init.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([mockTable1, mockTable2]),
@@ -963,6 +972,219 @@ describe('useSeatingState & seatingReducer', () => {
       expect(result.current.tables).toHaveLength(60);
       expect(result.current.allGuests).toHaveLength(1050);
       expect(result.current.unassignedGuests).toHaveLength(1050);
+
+      // Verify 60 tables and 1,050 guests load in 3 total HTTP requests with zero duplicate page-1 requests
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const requestedUrls = fetchMock.mock.calls.map(([url]) =>
+        new URL(url.toString(), 'http://localhost:3000')
+      );
+      const tableRequests = requestedUrls.filter(
+        (u) => u.pathname === '/api/admin/seating-tables'
+      );
+      const catalogRequests = requestedUrls.filter(
+        (u) => u.pathname === '/api/admin/invitation-codes/catalog'
+      );
+
+      expect(tableRequests).toHaveLength(1);
+      expect(tableRequests[0].searchParams.get('page')).toBe('1');
+      expect(tableRequests[0].searchParams.get('skip')).toBe('0');
+      expect(tableRequests[0].searchParams.get('limit')).toBe('100');
+      expect(tableRequests[0].searchParams.get('orderBy')).toBe('id');
+      expect(tableRequests[0].searchParams.get('orderDir')).toBe('asc');
+
+      expect(catalogRequests).toHaveLength(2);
+      expect(catalogRequests.map((u) => u.searchParams.get('page'))).toEqual(['1', '2']);
+      for (const reqUrl of catalogRequests) {
+        expect(reqUrl.searchParams.get('limit')).toBe('1000');
+        expect(reqUrl.searchParams.get('orderBy')).toBe('code');
+        expect(reqUrl.searchParams.get('orderDir')).toBe('asc');
+      }
+    });
+
+    it('caps simultaneous in-flight pagination requests at 3 when loading 250 tables and 5,000 guests', async () => {
+      const all5000Guests: InvitationCodeDTO[] = Array.from({ length: 5000 }, (_, idx) => ({
+        id: `g-mega-${idx + 1}`,
+        code: `CODE-M-${String(idx + 1).padStart(5, '0')}`,
+        guestName: `Mega Guest ${idx + 1}`,
+        tableId: null,
+        seatNumber: null,
+        plusOneSeatNumbers: [],
+        plusOneAllocations: 0,
+        partyTags: [],
+        isSample: false,
+        used: true,
+        extraFields: { attending: true },
+      }));
+
+      const all250Tables = Array.from({ length: 250 }, (_, idx) => ({
+        id: `tbl-mega-${String(idx + 1).padStart(3, '0')}`,
+        name: `Mega Table ${idx + 1}`,
+        shape: 'round',
+        capacity: 8,
+        x: 50,
+        y: 50,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      })) as SeatingTableDTO[];
+
+      let inFlightPagination = 0;
+      let maxInFlightPagination = 0;
+      const requestedUrls: URL[] = [];
+
+      fetchMock.mockImplementation(async (url: string | URL | Request) => {
+        const parsed = new URL(url.toString(), 'http://localhost:3000');
+        requestedUrls.push(parsed);
+        const page = Number(parsed.searchParams.get('page') || '1');
+        const isFollowUpPagination = page > 1;
+
+        if (isFollowUpPagination) {
+          inFlightPagination += 1;
+          maxInFlightPagination = Math.max(maxInFlightPagination, inFlightPagination);
+        }
+
+        // Yield across macrotask/microtask boundaries so concurrent pagination calls overlap
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        try {
+          if (parsed.pathname === '/api/admin/seating-tables') {
+            const skip = Number(parsed.searchParams.get('skip') || '0');
+            const limit = Number(parsed.searchParams.get('limit') || '100');
+            const slice = all250Tables.slice(skip, skip + limit);
+            return {
+              ok: true,
+              headers: new Headers({
+                'X-Total-Count': String(all250Tables.length),
+                'X-Has-Next-Page': String(skip + slice.length < all250Tables.length),
+              }),
+              json: () => Promise.resolve(slice),
+            } as Response;
+          }
+
+          if (parsed.pathname === '/api/admin/invitation-codes/catalog') {
+            const limit = Number(parsed.searchParams.get('limit') || '1000');
+            const skip = (page - 1) * limit;
+            const slice = all5000Guests.slice(skip, skip + limit);
+            const totalPages = Math.ceil(all5000Guests.length / limit);
+            return {
+              ok: true,
+              headers: new Headers({
+                'X-Total-Count': String(all5000Guests.length),
+                'X-Page': String(page),
+                'X-Limit': String(limit),
+                'X-Total-Pages': String(totalPages),
+              }),
+              json: () =>
+                Promise.resolve({
+                  items: slice,
+                  total: all5000Guests.length,
+                  page,
+                  limit,
+                  totalPages,
+                }),
+            } as Response;
+          }
+
+          throw new Error(`Unhandled URL: ${url.toString()}`);
+        } finally {
+          if (isFollowUpPagination) {
+            inFlightPagination -= 1;
+          }
+        }
+      });
+
+      const { result } = renderHook(() => useSeatingState());
+
+      await waitFor(() => {
+        expect(result.current.isLoading).toBe(false);
+        expect(result.current.tables).toHaveLength(250);
+        expect(result.current.allGuests).toHaveLength(5000);
+      });
+
+      expect(result.current.errorMsg).toBeNull();
+
+      // 3 table requests (skip=0, 100, 200) + 5 catalog requests (page=1..5) = 8 total requests, zero duplicate page-1
+      const tableRequests = requestedUrls.filter(
+        (u) => u.pathname === '/api/admin/seating-tables'
+      );
+      const catalogRequests = requestedUrls.filter(
+        (u) => u.pathname === '/api/admin/invitation-codes/catalog'
+      );
+      expect(tableRequests.map((u) => u.searchParams.get('skip'))).toEqual(['0', '100', '200']);
+      expect(tableRequests.map((u) => u.searchParams.get('page'))).toEqual(['1', '2', '3']);
+      expect(catalogRequests.map((u) => u.searchParams.get('page'))).toEqual([
+        '1',
+        '2',
+        '3',
+        '4',
+        '5',
+      ]);
+      expect(maxInFlightPagination).toBeLessThanOrEqual(3);
+      expect(maxInFlightPagination).toBe(3);
+    });
+
+    it('preserves sequential page-2+ fallback when X-Total-Count is absent and X-Has-Next-Page is true', async () => {
+      const all120Tables = Array.from({ length: 120 }, (_, idx) => ({
+        id: `tbl-seq-${String(idx + 1).padStart(3, '0')}`,
+        name: `Seq Table ${idx + 1}`,
+        shape: 'round',
+        capacity: 8,
+        x: 50,
+        y: 50,
+        width: 120,
+        height: 120,
+        rotation: 0,
+        isSample: false,
+        invitationCodes: [],
+      })) as SeatingTableDTO[];
+
+      const requestedTablePages: Array<{ page: string | null; skip: string | null }> = [];
+
+      fetchMock.mockImplementation((url: string | URL | Request) => {
+        const parsed = new URL(url.toString(), 'http://localhost:3000');
+
+        if (parsed.pathname === '/api/admin/seating-tables') {
+          requestedTablePages.push({
+            page: parsed.searchParams.get('page'),
+            skip: parsed.searchParams.get('skip'),
+          });
+          const skip = Number(parsed.searchParams.get('skip') || '0');
+          const limit = Number(parsed.searchParams.get('limit') || '100');
+          const slice = all120Tables.slice(skip, skip + limit);
+          return Promise.resolve({
+            ok: true,
+            headers: new Headers({
+              'X-Has-Next-Page': String(skip + slice.length < all120Tables.length),
+            }),
+            json: () => Promise.resolve(slice),
+          } as Response);
+        }
+
+        if (parsed.pathname === '/api/admin/invitation-codes/catalog') {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve({ items: [mockGuest1], total: 1, page: 1, limit: 1000, totalPages: 1 }),
+          } as Response);
+        }
+
+        return Promise.reject(new Error(`Unhandled URL: ${url.toString()}`));
+      });
+
+      const { result } = renderHook(() => useSeatingState());
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(result.current.isLoading).toBe(false);
+      expect(result.current.tables).toHaveLength(120);
+      expect(requestedTablePages).toEqual([
+        { page: '1', skip: '0' },
+        { page: '2', skip: '100' },
+      ]);
     });
 
     it('blocks multi-chair plus-one overflow and rejects assigning guests to zero-capacity landmarks', async () => {
@@ -1088,7 +1310,7 @@ describe('useSeatingState & seatingReducer', () => {
 
       fetchMock.mockImplementation((url: string | URL | Request) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             headers: new Headers({ 'X-Total-Pages': '1' }),
@@ -1162,7 +1384,10 @@ describe('useSeatingState & seatingReducer', () => {
 
       fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+        if (
+          new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' &&
+          (!init || !init.method || init.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([table8, mockTable2]),
@@ -1287,7 +1512,10 @@ describe('useSeatingState & seatingReducer', () => {
 
       global.fetch = jest.fn((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+        if (
+          new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' &&
+          (!init || !init.method || init.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([sampleTable, realTableA, realTableB]),
@@ -1504,7 +1732,10 @@ describe('useSeatingState & seatingReducer', () => {
 
       fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+        if (
+          new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' &&
+          (!init || !init.method || init.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve([table4, kidsTable, fullTable]),
