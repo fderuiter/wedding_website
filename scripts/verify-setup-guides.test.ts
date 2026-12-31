@@ -840,7 +840,7 @@ describe('verify-setup-guides contract check', () => {
       pkgPath,
       fs
         .readFileSync(pkgPath, 'utf8')
-        .replace(',package.json,package-lock.json}', '}'),
+        .replace(',package.json,package-lock.json', ''),
       'utf8'
     );
 
@@ -932,7 +932,7 @@ describe('verify-setup-guides contract check', () => {
     delete parsedPkg['lint-staged']['next.config.ts'];
     delete parsedPkg['lint-staged']['{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}'];
     const standaloneKey =
-      '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json}';
+      '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json,.github/workflows/*.{yml,yaml},.github/actions/**/action.{yml,yaml}}';
     parsedPkg['lint-staged'][
       '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,package.json,package-lock.json}'
     ] = parsedPkg['lint-staged'][standaloneKey];

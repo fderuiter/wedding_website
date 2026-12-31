@@ -262,7 +262,7 @@ describe('.githooks/pre-commit snapshot isolation and partial staging', () => {
       'prisma/migrations/**/*.sql': 'npm run lint:migrations',
       '{prisma/schema.prisma,src/lib/readinessManifest.ts}':
         'npm run check:prisma -- --skip-generate',
-      '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json}':
+      '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json,.github/workflows/*.{yml,yaml},.github/actions/**/action.{yml,yaml}}':
         'npm run check:standalone -- --static-only',
       '{*.md,**/*.md,docs-portal/.vitepress/config.mts}': 'npm run check:links',
       '{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}':
