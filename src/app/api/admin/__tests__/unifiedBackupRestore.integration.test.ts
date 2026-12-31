@@ -128,7 +128,7 @@ describe('Unified 15-Model Backup, Restore & Rollback PostgreSQL Integration', (
         sendgridApiKey: 'SG.live_secret_key',
         sendgridFrom: 'rsvp@example.com',
         smsProvider: 'twilio',
-        twilioAccountSid: 'AC1234567890ABCDEF',
+        twilioAccountSid: `AC${'0123456789ABCDEF'.repeat(2)}`,
         twilioAuthToken: 'twilio-live-secret-token',
         twilioFromNumber: '+15550001111',
         broadcastBatchSize: 25,
@@ -354,7 +354,7 @@ describe('Unified 15-Model Backup, Restore & Rollback PostgreSQL Integration', (
     expect(exportedCfg.sendgridApiKey).toBeUndefined();
     expect(exportedCfg.twilioAuthToken).toBeUndefined();
     expect(exportedCfg.smtpHost).toBe('smtp.example.com');
-    expect(exportedCfg.twilioAccountSid).toBe('AC1234567890ABCDEF');
+    expect(exportedCfg.twilioAccountSid).toBe(`AC${'0123456789ABCDEF'.repeat(2)}`);
     expect(exportedCfg.layoutContainerMaxWidth).toBe('72rem');
     expect(exportedCfg.brandLogoUrl).toBe('/images/logo.svg');
     expect(exportedJson.snapshotVersion[0].data.smtpPass).toBeUndefined();

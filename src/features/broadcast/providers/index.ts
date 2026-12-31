@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import net from 'node:net';
 import tls from 'node:tls';
 import { type ResolvedAddress, validateAndResolveHost } from '@/utils/ssrf';
-import { isAllowedSmtpPort } from '@/utils/validationPrimitives';
+import { isAllowedSmtpPort, isValidTwilioAccountSid } from '@/utils/validationPrimitives';
 import { buildPinnedSmtpNetOptions, buildPinnedSmtpTlsOptions } from './smtpSocket';
 import {
   StationeryCardConfig,
@@ -1655,15 +1655,19 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
   }
 
   private async sendTwilioSms(payload: SmsMessagePayload): Promise<DispatchResult> {
-    const accountSid = this.config.twilioAccountSid;
+    const accountSid = this.config.twilioAccountSid?.trim() ?? '';
     const authToken = this.config.twilioAuthToken;
 
     if (!accountSid || !authToken) {
       return { success: false, error: 'Twilio Account SID or Auth Token missing' };
     }
 
+    if (!isValidTwilioAccountSid(accountSid)) {
+      return { success: false, error: 'Invalid Twilio Account SID format' };
+    }
+
     const timeoutMs = this.resolveSmsTimeoutMs();
-    const url = `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`;
+    const url = `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(accountSid)}/Messages.json`;
     const credentials = Buffer.from(`${accountSid}:${authToken}`).toString('base64');
 
     const bodyParams = new URLSearchParams();
@@ -1775,6 +1779,9 @@ export class MultiChannelMessagingProvider implements MessagingProvider {
       const authToken = this.resolveSecret(input.twilioAuthToken, this.config.twilioAuthToken);
       if (!accountSid || !authToken) {
         return { success: false, error: 'Twilio Account SID and Auth Token required' };
+      }
+      if (!isValidTwilioAccountSid(accountSid)) {
+        return { success: false, error: 'Invalid Twilio Account SID format' };
       }
       return { success: true };
     }

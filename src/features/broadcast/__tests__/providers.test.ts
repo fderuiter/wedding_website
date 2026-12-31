@@ -946,7 +946,7 @@ describe('MultiChannelMessagingProvider', () => {
 
     const twilioProvider = new MultiChannelMessagingProvider({
       smsProvider: 'twilio',
-      twilioAccountSid: 'AC12345',
+      twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
       twilioAuthToken: 'stored-twilio-token',
     });
     expect(await twilioProvider.testConnection({ type: 'sms', twilioAuthToken: '' })).toEqual({
@@ -1708,7 +1708,7 @@ describe('MultiChannelMessagingProvider', () => {
 
         const defaultTwilio = new MultiChannelMessagingProvider({
           smsProvider: 'twilio',
-          twilioAccountSid: 'AC1234567890',
+          twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
           twilioAuthToken: 'twilio_test_token',
           twilioFromNumber: '+15550001111',
         });
@@ -1721,7 +1721,7 @@ describe('MultiChannelMessagingProvider', () => {
         global.fetch = stalledFetch as unknown as typeof fetch;
         const boundedTwilio = new MultiChannelMessagingProvider({
           smsProvider: 'twilio',
-          twilioAccountSid: 'AC1234567890',
+          twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
           twilioAuthToken: 'twilio_test_token',
           twilioFromNumber: '+15550001111',
           smsTimeoutMs: 35,
@@ -1747,7 +1747,7 @@ describe('MultiChannelMessagingProvider', () => {
 
         const defaultTwilio = new MultiChannelMessagingProvider({
           smsProvider: 'twilio',
-          twilioAccountSid: 'AC1234567890abcdef',
+          twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
           twilioAuthToken: 'twilio_secret_token',
           twilioFromNumber: '+15550001111',
         });
@@ -1778,7 +1778,7 @@ describe('MultiChannelMessagingProvider', () => {
 
         const boundedTwilio = new MultiChannelMessagingProvider({
           smsProvider: 'twilio',
-          twilioAccountSid: 'AC1234567890abcdef',
+          twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
           twilioAuthToken: 'twilio_secret_token',
           twilioFromNumber: '+15550001111',
           smsTimeoutMs: 35,
@@ -2414,6 +2414,134 @@ describe('MultiChannelMessagingProvider', () => {
         passthroughSendEmailSpy.mockRestore();
         closeSpy.mockRestore();
         await relayServer.close();
+      }
+    });
+  });
+
+  describe('Twilio Account SID validation', () => {
+    const VALID_SID = `AC${'0123456789abcdef'.repeat(2)}`;
+    const MALFORMED_SIDS = [
+      '../other/path',
+      `AC${'0'.repeat(30)}/..`,
+      `AC${'0'.repeat(30)}/extra`,
+      `AC${'0'.repeat(30)}?debug=1`,
+      `AC${'0'.repeat(30)}#anchor`,
+      `AC${'0'.repeat(31)}g`,
+      'AC12345',
+    ];
+
+    it('rejects malformed Twilio Account SIDs in sendSms without calling fetch', async () => {
+      const fetchMock = jest.fn();
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      for (const invalidSid of MALFORMED_SIDS) {
+        const provider = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: invalidSid,
+          twilioAuthToken: 'twilio_secret_token',
+          twilioFromNumber: '+15550001111',
+        });
+
+        const result = await provider.sendSms({
+          to: '+15559876543',
+          body: 'Test SMS',
+        });
+
+        expect(result).toEqual({
+          success: false,
+          error: 'Invalid Twilio Account SID format',
+        });
+      }
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('trims valid Twilio Account SIDs in sendSms before building request URL and Basic Auth header', async () => {
+      const fetchMock = jest.fn().mockResolvedValue({
+        ok: true,
+        text: async () => '{}',
+      });
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      const provider = new MultiChannelMessagingProvider({
+        smsProvider: 'twilio',
+        twilioAccountSid: `  ${VALID_SID}  `,
+        twilioAuthToken: 'twilio_secret_token',
+        twilioFromNumber: '+15550001111',
+      });
+
+      const result = await provider.sendSms({
+        to: '+15559876543',
+        body: 'Trimmed SID check',
+      });
+
+      expect(result).toEqual({ success: true });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [calledUrl, init] = fetchMock.mock.calls[0];
+      expect(calledUrl).toBe(`https://api.twilio.com/2010-04-01/Accounts/${VALID_SID}/Messages.json`);
+      const expectedAuth = `Basic ${Buffer.from(`${VALID_SID}:twilio_secret_token`).toString('base64')}`;
+      expect(init.headers.Authorization).toBe(expectedAuth);
+    });
+
+    it('rejects malformed Twilio Account SIDs in testConnection for both input and stored config', async () => {
+      const fetchMock = jest.fn();
+      global.fetch = fetchMock as unknown as typeof fetch;
+
+      for (const invalidSid of MALFORMED_SIDS) {
+        const providerWithValidStored = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: VALID_SID,
+          twilioAuthToken: 'twilio_secret_token',
+        });
+        expect(
+          await providerWithValidStored.testConnection({
+            type: 'sms',
+            twilioAccountSid: invalidSid,
+          })
+        ).toEqual({
+          success: false,
+          error: 'Invalid Twilio Account SID format',
+        });
+
+        const providerWithInvalidStored = new MultiChannelMessagingProvider({
+          smsProvider: 'twilio',
+          twilioAccountSid: invalidSid,
+          twilioAuthToken: 'twilio_secret_token',
+        });
+        expect(
+          await providerWithInvalidStored.testConnection({
+            type: 'sms',
+          })
+        ).toEqual({
+          success: false,
+          error: 'Invalid Twilio Account SID format',
+        });
+      }
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('validates twilioAccountSid in TestConnectionSchema while allowing empty, null, and undefined', () => {
+      expect(TestConnectionSchema.safeParse({ type: 'sms' }).success).toBe(true);
+      expect(TestConnectionSchema.safeParse({ type: 'sms', twilioAccountSid: null }).success).toBe(true);
+      expect(TestConnectionSchema.safeParse({ type: 'sms', twilioAccountSid: '' }).success).toBe(true);
+
+      const trimmed = TestConnectionSchema.safeParse({
+        type: 'sms',
+        twilioAccountSid: `  ${VALID_SID}  `,
+      });
+      expect(trimmed.success).toBe(true);
+      if (trimmed.success) {
+        expect(trimmed.data.twilioAccountSid).toBe(VALID_SID);
+      }
+
+      for (const invalidSid of MALFORMED_SIDS) {
+        expect(
+          TestConnectionSchema.safeParse({
+            type: 'sms',
+            twilioAccountSid: invalidSid,
+          }).success
+        ).toBe(false);
       }
     });
   });

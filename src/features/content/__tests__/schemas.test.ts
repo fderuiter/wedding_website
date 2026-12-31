@@ -1259,4 +1259,99 @@ describe('Content Node Schema Validation', () => {
       );
     });
   });
+
+  describe('Twilio Account SID validation in AppConfig schemas', () => {
+    const VALID_SID = `AC${'0123456789abcdef'.repeat(2)}`;
+    const MALFORMED_SIDS = [
+      '../Accounts/other',
+      `AC${'0'.repeat(30)}/extra`,
+      `AC${'0'.repeat(30)}?query=1`,
+      `AC${'0'.repeat(30)}#frag`,
+      `AC${'0'.repeat(31)}g`,
+      'AC12345',
+    ];
+
+    const baseUpdateInput = {
+      partner1Name: 'Maya',
+      partner2Name: 'Liam',
+      weddingDate: '2027-06-20',
+      ceremonyTime: '16:00',
+      timezone: 'America/Chicago',
+      baseUrl: 'https://mayaliam.example.com',
+      venueName: 'Grand Hall',
+      venueAddress: '100 Main St',
+      venueCity: 'Chicago',
+      venueState: 'IL',
+      venueZip: '60601',
+      latitude: 41.88,
+      longitude: -87.63,
+      storyText: 'Story',
+      venueDescription: 'Venue',
+      travelAdvice: 'Travel',
+      heroTitle: 'Maya & Liam',
+      heroSubtitle: 'Welcome',
+      seoTitle: 'Wedding',
+      seoDescription: 'Desc',
+      faviconUrl: '/assets/favicon.png',
+      ogImageUrl: '/images/placeholder.png',
+      seoKeywords: 'wedding',
+      colorPrimary: '#B91C1C',
+      colorSecondary: '#B45309',
+      showCountdown: true,
+      showAddToCalendar: true,
+      rsvpOpen: true,
+    };
+
+    it('accepts valid, trimmed, empty, null, and undefined twilioAccountSid in UpdateAppConfigSchema', () => {
+      for (const [input, expected] of [
+        ['', ''],
+        [null, null],
+        [undefined, ''],
+      ] as const) {
+        const parsed = UpdateAppConfigSchema.safeParse({
+          ...baseUpdateInput,
+          twilioAccountSid: input,
+        });
+        expect(parsed.success).toBe(true);
+        if (parsed.success) {
+          expect(parsed.data.twilioAccountSid).toBe(expected);
+        }
+      }
+
+      const validParsed = UpdateAppConfigSchema.safeParse({
+        ...baseUpdateInput,
+        twilioAccountSid: `  ${VALID_SID}  `,
+      });
+      expect(validParsed.success).toBe(true);
+      if (validParsed.success) {
+        expect(validParsed.data.twilioAccountSid).toBe(VALID_SID);
+      }
+    });
+
+    it('rejects malformed twilioAccountSid values in UpdateAppConfigSchema', () => {
+      for (const invalidSid of MALFORMED_SIDS) {
+        const parsed = UpdateAppConfigSchema.safeParse({
+          ...baseUpdateInput,
+          twilioAccountSid: invalidSid,
+        });
+        expect(parsed.success).toBe(false);
+      }
+    });
+
+    it('keeps read-time AppConfigSchema permissive for legacy database rows with malformed twilioAccountSid', () => {
+      const legacyParsed = AppConfigSchema.safeParse({
+        ...baseUpdateInput,
+        id: 'global',
+        weddingDate: new Date('2027-06-20T21:00:00.000Z'),
+        features: [],
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        twilioAccountSid: 'AC_LEGACY_SHORT',
+      });
+      expect(legacyParsed.success).toBe(true);
+      if (legacyParsed.success) {
+        expect(legacyParsed.data.twilioAccountSid).toBe('AC_LEGACY_SHORT');
+      }
+    });
+  });
 });

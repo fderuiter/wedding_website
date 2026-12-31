@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { isAllowedSmtpPort } from '@/utils/validationPrimitives';
+import {
+  isAllowedSmtpPort,
+  optionalTwilioAccountSidSchema,
+} from '@/utils/validationPrimitives';
 
 const BroadcastTargetFiltersSchema = z.object({
   partyTags: z.array(z.string()).optional(),
@@ -95,7 +98,7 @@ export const TestConnectionSchema = z.object({
   resendFrom: z.string().nullable().optional(),
   sendgridApiKey: z.string().nullable().optional(),
   sendgridFrom: z.string().nullable().optional(),
-  twilioAccountSid: z.string().nullable().optional(),
+  twilioAccountSid: optionalTwilioAccountSidSchema,
   twilioAuthToken: z.string().nullable().optional(),
   twilioFromNumber: z.string().nullable().optional(),
   testRecipient: z.string().nullable().optional(),

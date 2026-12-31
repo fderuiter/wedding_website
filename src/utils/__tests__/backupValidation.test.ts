@@ -961,5 +961,33 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         }),
       ).toThrow();
     });
+
+    test('validates twilioAccountSid in BackupAppConfigSchema while allowing empty, null, and undefined', () => {
+      const VALID_SID = `AC${'0123456789abcdef'.repeat(2)}`;
+      for (const value of ['', null, undefined]) {
+        const backup: any = getValidBackup();
+        backup.appConfig[0].twilioAccountSid = value;
+        const parsed = DatabaseBackupSchema.parse(backup);
+        expect(parsed.appConfig?.[0]?.twilioAccountSid).toBe(value);
+      }
+
+      const trimmedBackup: any = getValidBackup();
+      trimmedBackup.appConfig[0].twilioAccountSid = `  ${VALID_SID}  `;
+      const trimmedParsed = DatabaseBackupSchema.parse(trimmedBackup);
+      expect(trimmedParsed.appConfig?.[0]?.twilioAccountSid).toBe(VALID_SID);
+
+      for (const invalidSid of [
+        '../Accounts/other',
+        `AC${'0'.repeat(30)}/extra`,
+        `AC${'0'.repeat(30)}?x=1`,
+        `AC${'0'.repeat(30)}#frag`,
+        `AC${'0'.repeat(31)}g`,
+        'AC12345',
+      ]) {
+        const badBackup: any = getValidBackup();
+        badBackup.appConfig[0].twilioAccountSid = invalidSid;
+        expect(() => DatabaseBackupSchema.parse(badBackup)).toThrow();
+      }
+    });
   });
 });
