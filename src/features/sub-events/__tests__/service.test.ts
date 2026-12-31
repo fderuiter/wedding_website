@@ -1393,6 +1393,202 @@ describe('SubEventService', () => {
         action: 'revoke',
       });
     });
+
+    it('chunks 30,000-pair grant createMany calls into two 15,000-row slices inside one transaction and sums counts', async () => {
+      const targetCodes = Array.from({ length: 2000 }, (_, i) => ({ id: `inv-${i + 1}` }));
+      const subEventIds = Array.from({ length: 15 }, (_, i) => `se-${i + 1}`);
+      mockPrisma.invitationCode.findMany.mockResolvedValue(targetCodes);
+      mockPrisma.subEventAccess.createMany
+        .mockResolvedValueOnce({ count: 15000 })
+        .mockResolvedValueOnce({ count: 12345 });
+
+      const result = await service.batchUpdateSubEventAccess({
+        invitationCodeIds: targetCodes.map((c) => c.id),
+        subEventIds,
+        action: 'grant',
+      });
+
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[0][0].data).toHaveLength(15000);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[0][0].skipDuplicates).toBe(true);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[1][0].data).toHaveLength(15000);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[1][0].skipDuplicates).toBe(true);
+      expect(result).toEqual({
+        success: true,
+        count: 27345,
+        updatedCount: 27345,
+        targetCodeCount: 2000,
+        subEventIds,
+        action: 'grant',
+      });
+    });
+
+    it('chunks 30,000-pair set createMany calls into two 15,000-row slices inside one transaction and sums counts', async () => {
+      const targetCodes = Array.from({ length: 2000 }, (_, i) => ({ id: `inv-${i + 1}` }));
+      const subEventIds = Array.from({ length: 15 }, (_, i) => `se-${i + 1}`);
+      mockPrisma.invitationCode.findMany.mockResolvedValue(targetCodes);
+      mockPrisma.subEventAccess.deleteMany.mockResolvedValue({ count: 400 });
+      mockPrisma.subEventAccess.createMany
+        .mockResolvedValueOnce({ count: 14500 })
+        .mockResolvedValueOnce({ count: 13500 });
+
+      const result = await service.batchUpdateSubEventAccess({
+        invitationCodeIds: targetCodes.map((c) => c.id),
+        subEventIds,
+        action: 'set',
+      });
+
+      expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventAccess.deleteMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventAccess.deleteMany).toHaveBeenCalledWith({
+        where: {
+          invitationCodeId: { in: targetCodes.map((c) => c.id) },
+          subEventId: { notIn: subEventIds },
+        },
+      });
+      expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[0][0].data).toHaveLength(15000);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[0][0].skipDuplicates).toBe(true);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[1][0].data).toHaveLength(15000);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[1][0].skipDuplicates).toBe(true);
+      expect(result).toEqual({
+        success: true,
+        count: 28000,
+        updatedCount: 28000,
+        targetCodeCount: 2000,
+        subEventIds,
+        action: 'set',
+      });
+    });
+
+    it('deduplicates subEventIds before building insert pairs without altering the returned subEventIds', async () => {
+      const targetCodes = Array.from({ length: 1000 }, (_, i) => ({ id: `inv-${i + 1}` }));
+      const uniqueIds = Array.from({ length: 15 }, (_, i) => `se-${i + 1}`);
+      const duplicatedSubEventIds = [...uniqueIds, ...uniqueIds];
+      mockPrisma.invitationCode.findMany.mockResolvedValue(targetCodes);
+      mockPrisma.subEventAccess.createMany.mockResolvedValue({ count: 15000 });
+
+      const result = await service.batchUpdateSubEventAccess({
+        invitationCodeIds: targetCodes.map((c) => c.id),
+        subEventIds: duplicatedSubEventIds,
+        action: 'grant',
+      });
+
+      expect(mockPrisma.subEventAccess.createMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.subEventAccess.createMany.mock.calls[0][0].data).toHaveLength(15000);
+      expect(result.subEventIds).toEqual(duplicatedSubEventIds);
+      expect(result.count).toBe(15000);
+    });
+
+    it('uses SQL COUNT(DISTINCT) via $queryRaw for revoke dryRun without invoking subEventRsvp.findMany or $transaction', async () => {
+      const rawClient = {
+        ...mockPrisma,
+        $queryRaw: jest.fn().mockResolvedValue([{ submittedRsvpCount: 42 }]),
+      };
+      const rawService = new SubEventService(rawClient);
+      rawClient.invitationCode.findMany.mockResolvedValue([
+        { id: 'inv-1' },
+        { id: 'inv-2' },
+        { id: 'inv-3' },
+      ]);
+
+      const result = await rawService.batchUpdateSubEventAccess({
+        invitationCodeIds: ['inv-1', 'inv-2', 'inv-3'],
+        subEventIds: ['se-rehearsal', 'se-brunch'],
+        action: 'revoke',
+        dryRun: true,
+      });
+
+      expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
+      expect(rawSqlArg.sql).toContain(
+        'COUNT(DISTINCT sr."invitationCodeId")::integer AS "submittedRsvpCount"'
+      );
+      expect(rawSqlArg.sql).toContain('sr."invitationCodeId" = ANY(');
+      expect(rawSqlArg.sql).toContain('sr."status" IN (\'attending\', \'declined\')');
+      expect(rawSqlArg.sql).toContain('sr."subEventId" = ANY(');
+      expect(rawSqlArg.sql).not.toContain('NOT (sr."subEventId" = ANY(');
+      expect(rawSqlArg.values).toEqual([
+        ['inv-1', 'inv-2', 'inv-3'],
+        ['se-rehearsal', 'se-brunch'],
+      ]);
+      expect(rawClient.subEventRsvp.findMany).not.toHaveBeenCalled();
+      expect(rawClient.$transaction).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: true,
+        dryRun: true,
+        count: 0,
+        updatedCount: 0,
+        targetCodeCount: 3,
+        submittedRsvpCount: 42,
+        subEventIds: ['se-rehearsal', 'se-brunch'],
+        action: 'revoke',
+      });
+    });
+
+    it('uses SQL COUNT(DISTINCT) via $queryRaw for set dryRun with private sub-event filter without invoking subEventRsvp.findMany or $transaction', async () => {
+      const rawClient = {
+        ...mockPrisma,
+        $queryRaw: jest.fn().mockResolvedValue([{ submittedRsvpCount: 7 }]),
+      };
+      const rawService = new SubEventService(rawClient);
+      rawClient.invitationCode.findMany.mockResolvedValue([
+        { id: 'inv-1' },
+        { id: 'inv-2' },
+      ]);
+
+      const result = await rawService.batchUpdateSubEventAccess({
+        invitationCodeIds: ['inv-1', 'inv-2'],
+        subEventIds: ['se-brunch'],
+        action: 'set',
+        dryRun: true,
+      });
+
+      expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
+      expect(rawSqlArg.sql).toContain(
+        'COUNT(DISTINCT sr."invitationCodeId")::integer AS "submittedRsvpCount"'
+      );
+      expect(rawSqlArg.sql).toContain('sr."invitationCodeId" = ANY(');
+      expect(rawSqlArg.sql).toContain('sr."status" IN (\'attending\', \'declined\')');
+      expect(rawSqlArg.sql).toContain('se."isPrivate" = true');
+      expect(rawSqlArg.sql).toContain('NOT (sr."subEventId" = ANY(');
+      expect(rawSqlArg.values).toEqual([['inv-1', 'inv-2'], ['se-brunch']]);
+      expect(rawClient.subEventRsvp.findMany).not.toHaveBeenCalled();
+      expect(rawClient.$transaction).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: true,
+        dryRun: true,
+        count: 0,
+        updatedCount: 0,
+        targetCodeCount: 2,
+        submittedRsvpCount: 7,
+        subEventIds: ['se-brunch'],
+        action: 'set',
+      });
+    });
+
+    it('defaults submittedRsvpCount to 0 when $queryRaw returns 0 rows in dryRun mode', async () => {
+      const rawClient = {
+        ...mockPrisma,
+        $queryRaw: jest.fn().mockResolvedValue([]),
+      };
+      const rawService = new SubEventService(rawClient);
+      rawClient.invitationCode.findMany.mockResolvedValue([{ id: 'inv-1' }]);
+
+      const result = await rawService.batchUpdateSubEventAccess({
+        invitationCodeIds: ['inv-1'],
+        subEventIds: ['se-rehearsal'],
+        action: 'revoke',
+        dryRun: true,
+      });
+
+      expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(rawClient.subEventRsvp.findMany).not.toHaveBeenCalled();
+      expect(rawClient.$transaction).not.toHaveBeenCalled();
+      expect(result.submittedRsvpCount).toBe(0);
+    });
   });
 
   describe('getAccessMatrix', () => {
