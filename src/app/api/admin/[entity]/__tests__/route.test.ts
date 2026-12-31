@@ -7,6 +7,7 @@ import { ContentNodeAdminService } from '@/features/content';
 import { signAdminToken } from '@/core/auth/auth.server';
 
 jest.mock('@/features/admin', () => ({
+  ...jest.requireActual('@/features/admin'),
   getEntityService: jest.fn(),
 }));
 
@@ -280,7 +281,7 @@ describe('GET /api/admin/[entity] - Server-Side Pagination', () => {
   });
 
   describe('Custom sort parameters', () => {
-    it('passes custom orderBy and orderDir to service', async () => {
+    it('passes custom orderBy and orderDir to service for valid entity fields', async () => {
       mockService.count.mockResolvedValue(10);
       mockService.findMany.mockResolvedValue([]);
 
@@ -293,6 +294,76 @@ describe('GET /api/admin/[entity] - Server-Side Pagination', () => {
         skip: 0,
         orderBy: { guestName: 'asc' },
       });
+    });
+
+    it.each([
+      { entity: 'seating-tables', orderBy: 'id' },
+      { entity: 'invitation-codes', orderBy: 'code' },
+      { entity: 'external-registries', orderBy: 'displayOrder' },
+      { entity: 'registry-items', orderBy: 'displayOrder' },
+    ])('returns HTTP 200 for existing caller sort $entity?orderBy=$orderBy', async ({ entity, orderBy }) => {
+      mockService.count.mockResolvedValue(2);
+      mockService.findMany.mockResolvedValue([{ id: 'rec-1' }]);
+
+      const req = createRequest(`http://localhost/api/admin/${entity}?orderBy=${orderBy}&orderDir=asc`);
+      const res = await GET(req, { params: Promise.resolve({ entity }) });
+
+      expect(res.status).toBe(200);
+      expect(mockService.findMany).toHaveBeenCalledWith({
+        take: 50,
+        skip: 0,
+        orderBy: { [orderBy]: 'asc' },
+      });
+      expect(mockService.count).toHaveBeenCalled();
+    });
+
+    it('uses serviceData.allowedOrderByFields when provided on the registration', async () => {
+      mockService.count.mockResolvedValue(1);
+      mockService.findMany.mockResolvedValue([{ id: 'rec-1' }]);
+      (getEntityService as jest.Mock).mockResolvedValue({
+        service: mockService,
+        allowedOrderByFields: new Set(['id']),
+      });
+
+      const okReq = createRequest('http://localhost/api/admin/invitation-codes?orderBy=id');
+      const okRes = await GET(okReq, { params: Promise.resolve({ entity: 'invitation-codes' }) });
+      expect(okRes.status).toBe(200);
+
+      mockService.findMany.mockClear();
+      mockService.count.mockClear();
+
+      const badReq = createRequest('http://localhost/api/admin/invitation-codes?orderBy=guestName');
+      const badRes = await GET(badReq, { params: Promise.resolve({ entity: 'invitation-codes' }) });
+      expect(badRes.status).toBe(400);
+      expect(mockService.findMany).not.toHaveBeenCalled();
+      expect(mockService.count).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { label: 'unknown column', entity: 'invitation-codes', query: 'orderBy=nonExistentColumn' },
+      { label: 'cross-entity column', entity: 'invitation-codes', query: 'orderBy=displayOrder' },
+      { label: 'cross-entity column on content-nodes', entity: 'content-nodes', query: 'orderBy=guestName' },
+      { label: 'relation name (members)', entity: 'invitation-codes', query: 'orderBy=members' },
+      { label: 'relation name (table)', entity: 'invitation-codes', query: 'orderBy=table' },
+      { label: 'relation name (contributors)', entity: 'registry-items', query: 'orderBy=contributors' },
+      { label: 'internal security field (sessionVersion)', entity: 'invitation-codes', query: 'orderBy=sessionVersion' },
+      { label: 'Json field (extraFields)', entity: 'invitation-codes', query: 'orderBy=extraFields' },
+      { label: 'array field (partyTags)', entity: 'invitation-codes', query: 'orderBy=partyTags' },
+      { label: 'empty orderBy', entity: 'invitation-codes', query: 'orderBy=' },
+      { label: 'whitespace orderBy', entity: 'invitation-codes', query: 'orderBy=%20%20%20' },
+      { label: 'prototype key (constructor)', entity: 'invitation-codes', query: 'orderBy=constructor' },
+      { label: 'prototype key (__proto__)', entity: 'invitation-codes', query: 'orderBy=__proto__' },
+      { label: 'prototype key (toString)', entity: 'invitation-codes', query: 'orderBy=toString' },
+    ])('rejects $label with HTTP 400 without calling findMany or count', async ({ entity, query }) => {
+      const req = createRequest(`http://localhost/api/admin/${entity}?${query}`);
+      const res = await GET(req, { params: Promise.resolve({ entity }) });
+
+      expect(res.status).toBe(400);
+      const json = await res.json();
+      expect(json.success).toBe(false);
+      expect(json.error).toBe('Invalid orderBy parameter');
+      expect(mockService.findMany).not.toHaveBeenCalled();
+      expect(mockService.count).not.toHaveBeenCalled();
     });
   });
 
