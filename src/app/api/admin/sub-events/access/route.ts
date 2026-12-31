@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { subEventService } from '@/features/sub-events';
 import { ApiError } from '@/utils/ApiError';
@@ -19,7 +20,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   const parsed = GetAccessMatrixQuerySchema.parse(rawParams);
   const matrix = await subEventService.getAccessMatrix(parsed);
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: matrix,
   });
@@ -35,7 +36,7 @@ export const PUT = withApiMiddleware(async (request: NextRequest) => {
   const { invitationCodeId, allowedSubEventIds } = parseResult.data;
   const result = await subEventService.updateInvitationSubEventAccess(invitationCodeId, allowedSubEventIds);
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: result,
   });

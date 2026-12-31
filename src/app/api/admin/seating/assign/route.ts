@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { SeatingTableAdminService } from '@/features/seating';
 import { AssignSeatSchema } from '@/features/seating';
@@ -21,7 +22,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
         action,
         ...(sourceTableId ? { sourceTableId } : {}),
       });
-      return NextResponse.json(result);
+      return apiData(result);
     }
 
     if ('assignments' in parsed.data) {
@@ -29,7 +30,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       const result = await seatingService.restoreSeatAssignments(assignments, {
         action,
       });
-      return NextResponse.json(result);
+      return apiData(result);
     }
 
     const {
@@ -54,7 +55,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
         swapWithSeatNumber,
       })
       : await seatingService.assignSeat(invitationCodeId, tableId, seatNumber);
-    return NextResponse.json(result);
+    return apiData(result);
   } catch (error: any) {
     if (error.message?.includes('Validation Error:')) {
       throw new ApiError(400, error.message);

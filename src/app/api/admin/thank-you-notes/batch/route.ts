@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -21,7 +22,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     'Admin'
   );
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     updatedCount: updatedRecords.length,
     records: updatedRecords,

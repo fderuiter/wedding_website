@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { AdminGeocodeQuerySchema, formatZodError } from '@/utils/validation';
@@ -24,7 +25,7 @@ export const GET = withApiMiddleware(
     }
 
     const candidates = await geocodeSearch(parsed.data.q, parsed.data.limit);
-    return NextResponse.json(candidates);
+    return apiData(candidates);
   },
   {
     limit: 30,

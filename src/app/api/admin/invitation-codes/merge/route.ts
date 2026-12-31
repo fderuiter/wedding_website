@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -46,13 +47,13 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
         payload.secondaryIds,
         mergeOptions
       );
-      return NextResponse.json(preview, { status: 200 });
+      return apiJson(preview, { status: 200 });
     }
 
     const result = mergeOptions
       ? await service.mergeDuplicates(payload.primaryId, payload.secondaryIds, 'Admin', mergeOptions)
       : await service.mergeDuplicates(payload.primaryId, payload.secondaryIds, 'Admin');
-    return NextResponse.json(result, { status: 200 });
+    return apiJson(result, { status: 200 });
   } catch (error: unknown) {
     if (error instanceof ApiError) throw error;
     if (error instanceof Error && error.message.includes('Validation Error:')) {

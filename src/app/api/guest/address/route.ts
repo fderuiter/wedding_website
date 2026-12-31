@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
@@ -281,7 +282,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
       ? extraRecord.rsvpDraft
       : null;
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: {
       guestName: record.guestName,
@@ -704,7 +705,7 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     req
   );
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: {
       guestName: updated.guestName,

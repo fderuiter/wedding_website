@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { hasAddressCollectionTag } from '@/features/registry';
 import { prisma } from '@/lib/prisma';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { GuestLookupSchema } from '@/utils/validation';
 
@@ -113,7 +114,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   const maskedGuestName = maskHouseholdInitials(invite.guestName);
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     guestName: maskedGuestName,
     data: {

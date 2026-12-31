@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { GuestPhotoBatchEnvelopeSchema } from '@/utils/validation';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { getAppConfig } from '@/lib/config';
@@ -178,7 +179,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   if (failedItems.length > 0) {
-    return NextResponse.json(
+    return apiJson(
       {
         success: true,
         partial: true,
@@ -192,7 +193,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     );
   }
 
-  return NextResponse.json(
+  return apiJson(
     {
       success: true,
       partial: false,

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -40,7 +41,7 @@ export const POST = withApiMiddleware(
         })
       );
 
-      return NextResponse.json({
+      return apiData({
         action: 'confirm',
         changed: result.changed,
         contributor: {
@@ -83,7 +84,7 @@ export const POST = withApiMiddleware(
         contributorId
       );
 
-      return NextResponse.json({
+      return apiData({
         action: 'remind',
         changed: true,
         contributor: {
@@ -97,7 +98,7 @@ export const POST = withApiMiddleware(
 
     const result = await registryService.voidContribution(contributorId, 'Admin');
 
-    return NextResponse.json({
+    return apiData({
       action: 'void',
       changed: result.changed,
       contributor: {

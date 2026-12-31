@@ -3,9 +3,10 @@ import { DatabaseBackupSchema, reviveDates } from '@/utils/backupValidation';
 export { reviveDates };
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { prisma, withPostgresQueryTimeout } from '@/lib/prisma';
 import { env } from '@/env';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { MAX_REMOTE_EXPORT_BYTES } from '@/utils/boundedStream';
@@ -717,5 +718,5 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     await pruneSnapshotsBulk(entitiesExceedingLimit);
   }
 
-  return NextResponse.json({ success: true });
+  return apiJson({ success: true });
 });

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { resolveRequestOrigin } from '@/utils/hostValidation';
@@ -32,7 +33,7 @@ async function handleCron(req: NextRequest) {
 
   try {
     const results = await BroadcastService.processScheduledBroadcasts(requestOrigin);
-    return NextResponse.json({
+    return apiJson({
       success: true,
       processedCount: results.length,
       processedBroadcasts: results,

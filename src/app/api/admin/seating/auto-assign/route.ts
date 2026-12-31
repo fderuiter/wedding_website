@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { SeatingTableAdminService, AutoAssignSchema, type AutoAssignOptions } from '@/features/seating';
@@ -32,5 +33,5 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   const result = hasOptions
     ? await seatingService.autoAssignSeats(author, options)
     : await seatingService.autoAssignSeats(author);
-  return NextResponse.json(result);
+  return apiData(result);
 });

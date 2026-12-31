@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -16,7 +17,7 @@ export const POST = withApiMiddleware(
     }
 
     const result = await thankYouService.sendThankYouEmail(id, parseResult.data, 'Admin');
-    return NextResponse.json({
+    return apiJson({
       success: true,
       ...result,
     });

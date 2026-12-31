@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -29,7 +30,7 @@ export const POST = withApiMiddleware(
       'Admin'
     );
 
-    return NextResponse.json({
+    return apiData({
       item: sanitizeRegistryItem(updatedItem),
     });
   }

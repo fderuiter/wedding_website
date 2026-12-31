@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import {
@@ -62,7 +63,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     deliveryMode: 'after',
   }).catch(() => ({ status: 'failed' as const }));
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: updatedRsvps,
     emailReceipt,

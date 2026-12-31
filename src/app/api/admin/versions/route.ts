@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
@@ -14,6 +14,7 @@ import {
   shouldIncludeSnapshotData,
   toSnapshotSummaryData,
 } from '@/utils/versionSnapshots';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
 function sanitizeSnapshotData(data: any, entityType?: string): any {
@@ -282,7 +283,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   const totalPages = limit > 0 ? Math.ceil(total / limit) : 0;
 
-  return NextResponse.json({
+  return apiData({
     items,
     pagination: {
       total,

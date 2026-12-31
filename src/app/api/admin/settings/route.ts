@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import {
   getAppConfig,
   invalidateAppConfigCache,
@@ -9,6 +9,7 @@ import {
 import { prisma } from '@/lib/prisma';
 import { createAuditSnapshot } from '@/lib/audit';
 import { revalidatePath } from 'next/cache';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { getAdminTenantContext, type AdminTenantContext } from '@/lib/requestContext';
@@ -191,11 +192,11 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   if (list === 'true') {
     if (!multisite) {
       const globalConfig = await getAppConfig('global');
-      return NextResponse.json([toAdminAppConfig(globalConfig)]);
+      return apiData([toAdminAppConfig(globalConfig)]);
     }
     if (!adminContext.isGlobalAdmin) {
       const ownConfig = await getAppConfig(adminContext.siteId);
-      return NextResponse.json([
+      return apiData([
         toAdminAppConfig({
           ...ownConfig,
           themeTokens: stripPresetDefaultTokens(
@@ -208,7 +209,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     const allConfigs = await prisma.appConfig.findMany({
       orderBy: { createdAt: 'desc' },
     });
-    return NextResponse.json(
+    return apiData(
       allConfigs.map((c) => {
         const parsed = AppConfigSchema.parse(c);
         return toAdminAppConfig({
@@ -242,7 +243,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const config = await getAppConfig(target);
-  return NextResponse.json(
+  return apiData(
     toAdminAppConfig({
       ...config,
       themeTokens: stripPresetDefaultTokens(
@@ -449,7 +450,7 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
 
   revalidatePath('/', 'layout');
 
-  return NextResponse.json(toAdminAppConfig(parsedUpdatedConfig));
+  return apiData(toAdminAppConfig(parsedUpdatedConfig));
 });
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
@@ -532,5 +533,5 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   revalidatePath('/', 'layout');
 
-  return NextResponse.json(toAdminAppConfig(parsedCreatedConfig));
+  return apiData(toAdminAppConfig(parsedCreatedConfig));
 });

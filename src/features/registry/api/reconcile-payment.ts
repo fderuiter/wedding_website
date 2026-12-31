@@ -1,4 +1,4 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { registryService } from '../service';
 import { ReconcilePaymentIntentSchema } from '../schemas';
 import {
@@ -11,6 +11,7 @@ import {
   verifyPaymentIntentOwnership,
 } from './stripeSettlementHelpers';
 import type { ReconciledContributionReceipt } from '../types';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { isAdminRequest } from '@/core/auth/auth.server';
@@ -83,7 +84,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     const declineMessage =
       paymentIntent.last_payment_error?.message ||
       'Your payment was not completed or was canceled. No contribution was recorded — please try again or choose another payment method.';
-    return NextResponse.json({
+    return apiData({
       reconciled: false,
       status: paymentIntent.status,
       itemId: resolvedItemId,
@@ -168,7 +169,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     message: mapped.message,
   };
 
-  return NextResponse.json({
+  return apiData({
     reconciled: true,
     status: 'succeeded',
     itemId: resolvedItemId,

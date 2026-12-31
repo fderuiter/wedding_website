@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -21,7 +22,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const data = await subEventService.getAdminInvitationRsvps(parsed.data.invitationCodeId);
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data,
   });
@@ -38,14 +39,14 @@ export const PUT = withApiMiddleware(async (request: NextRequest) => {
 
   if ('invitationCodeIds' in parsed.data) {
     const result = await subEventService.adminBatchUpdateAttendance(parsed.data, 'Admin');
-    return NextResponse.json({
+    return apiJson({
       success: true,
       data: result,
     });
   }
 
   const result = await subEventService.adminUpdateInvitationRsvps(parsed.data, 'Admin');
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: result,
   });

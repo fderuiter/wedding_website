@@ -1,5 +1,5 @@
 import { AdminLoginSchema } from '@/utils/validation';
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { verifyPassword } from '@/utils/password';
 import {
   setAdminAuthCookie,
@@ -8,6 +8,7 @@ import {
 import { getSigningTenantSessionVersion } from '@/core/auth/sessionVersion.node';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import { env } from '@/env';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -58,7 +59,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   const exp = iat + 60 * 60 * 8 * 1000;
   const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
 
-  const response = NextResponse.json({ success: true, requiresSetup });
+  const response = apiJson({ success: true, requiresSetup });
   setAdminAuthCookie(response, token, undefined, req);
   return response;
 });

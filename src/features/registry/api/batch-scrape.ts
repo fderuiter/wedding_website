@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -125,7 +126,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     const successful = results.filter((r) => r.success).length;
     const failed = results.length - successful;
 
-    return NextResponse.json({
+    return apiJson({
       success: true,
       results,
       total: results.length,

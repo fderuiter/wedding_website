@@ -1,5 +1,6 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { registryService } from '../service';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { maskRegistryItem, sanitizeRegistryItems } from '../lib/masking';
@@ -158,7 +159,7 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
       sortBy: parsedSortBy,
       excludeGroupGiftingRestricted,
     });
-    return NextResponse.json(lookupResult);
+    return apiData(lookupResult);
   }
 
   const [result, catalogMetadata] = await Promise.all([
@@ -191,12 +192,12 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
   });
 
   if (catalogMetadata && formatted && !Array.isArray(formatted)) {
-    return NextResponse.json({
+    return apiData({
       ...formatted,
       facets: catalogMetadata.facets,
     });
   }
 
-  return NextResponse.json(formatted);
+  return apiData(formatted);
 });
 

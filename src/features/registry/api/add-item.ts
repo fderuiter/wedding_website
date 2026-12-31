@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { registryService } from '../service';
 import { RegistryItemBaseSchema } from '../schemas';
 import { mapCreateRegistryItemInput } from './mapCreateRegistryItemInput';
@@ -41,6 +42,6 @@ export const POST = createValidatedRoute({
       mapCreateRegistryItemInput(body)
     );
 
-    return NextResponse.json({ message: 'Item added successfully', item: newItem }, { status: 201 });
+    return apiData({ message: 'Item added successfully', item: newItem }, { status: 201 });
   }
 });

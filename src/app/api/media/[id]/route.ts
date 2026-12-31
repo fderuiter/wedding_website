@@ -1,6 +1,7 @@
 import { NextResponse, NextRequest } from 'next/server';
 import { z } from 'zod';
 import { mediaRepository } from '@/features/media';
+import { apiData, apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { MediaUpdateSchema } from '@/features/media';
 import { isAdminRequest } from '@/core/auth/auth.server';
@@ -27,7 +28,7 @@ export const PUT = withApiMiddleware(async (request: NextRequest, { params }: { 
   }
 
   const updatedMedia = await mediaRepository.updateMedia(id, parsed.data);
-  return NextResponse.json(updatedMedia);
+  return apiData(updatedMedia);
 });
 
 export const DELETE = withApiMiddleware(async (request: NextRequest, { params }: { params: Promise<{ id: string }> }) => {
@@ -60,5 +61,5 @@ export const DELETE = withApiMiddleware(async (request: NextRequest, { params }:
     }
     throw err;
   }
-  return NextResponse.json({ success: true });
+  return apiJson({ success: true });
 });

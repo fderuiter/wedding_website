@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData, apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware, type ApiMiddlewareOptions } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -42,7 +43,15 @@ export function createAdminBroadcastRoute<TData, TResult>({
 
     try {
       const result = await handler(parseResult.data, requestOrigin, siteId);
-      return NextResponse.json(result);
+      if (
+        result &&
+        typeof result === 'object' &&
+        'success' in result &&
+        typeof (result as { success?: unknown }).success === 'boolean'
+      ) {
+        return apiJson(result as { success: boolean });
+      }
+      return apiData(result);
     } catch (error: unknown) {
       if (error instanceof ApiError) {
         throw error;

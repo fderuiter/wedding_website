@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -21,7 +22,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   if (pageSizeParam) options.pageSize = parseInt(pageSizeParam, 10);
 
   const result = await thankYouService.getThankYouNotes(options);
-  return NextResponse.json({
+  return apiJson({
     success: true,
     items: result.items,
     metrics: result.metrics,
@@ -38,7 +39,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const created = await thankYouService.createOfflineGift(parseResult.data, 'Admin');
-  return NextResponse.json(
+  return apiJson(
     {
       success: true,
       item: created,

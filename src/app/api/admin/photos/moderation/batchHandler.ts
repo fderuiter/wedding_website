@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server';
+import type { NextResponse } from 'next/server';
 import { revalidatePath } from 'next/cache';
+import { apiJson } from '@/utils/apiResponse';
 import {
   contentService,
   BatchPhotoModerationSchema,
@@ -67,7 +68,7 @@ export async function handleSinglePhotoModeration(
     revalidateGalleryPhotoPaths();
   }
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     message: `Photo ${action}d successfully`,
     data: result,
@@ -110,7 +111,7 @@ export async function handleBatchPhotoModeration(body: unknown): Promise<NextRes
 
   revalidateGalleryPhotoPaths();
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     message: `Batch photo moderation completed: ${result.succeededCount} succeeded, ${result.failedCount} failed`,
     total: result.total,

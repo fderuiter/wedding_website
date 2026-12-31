@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { rateLimit } from '@/utils/rateLimit';
@@ -54,7 +55,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   // 2. Honeypot Validation
   const honeypotVal = body.website || body.honeypot || body.hp_field || body.confirm_email;
   if (typeof honeypotVal === 'string' && honeypotVal.trim().length > 0) {
-    return NextResponse.json(
+    return apiJson(
       { success: true, message: 'Address submitted successfully.' },
       { status: 200 }
     );
@@ -271,7 +272,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     await memberDelegate.createMany({ data: memberRows });
   }
 
-  return NextResponse.json(
+  return apiJson(
     {
       success: true,
       message: 'Address submitted successfully.',

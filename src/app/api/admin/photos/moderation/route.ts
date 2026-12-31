@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { contentService, QueuePhotoModerationSchema } from '@/features/content';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -47,7 +48,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
         : 1;
   const curPage = total > 0 && totalPages > 0 ? Math.min(rawPage, totalPages) : 1;
 
-  return NextResponse.json(
+  return apiJson(
     {
       success: true,
       pendingCount: total,

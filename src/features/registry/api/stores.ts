@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled } from '@/lib/modules';
 import { ApiError } from '@/utils/ApiError';
 import { createValidatedRoute } from '@/utils/createValidatedRoute';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ExternalRegistryCreateInputSchema } from '../schemas';
 import { registryService } from '../service';
@@ -38,7 +39,7 @@ export const GET = withApiMiddleware(async (req?: NextRequest) => {
     includeHidden,
     includeSample,
   });
-  return NextResponse.json({ stores });
+  return apiData({ stores });
 });
 
 export const POST = createValidatedRoute({
@@ -55,7 +56,7 @@ export const POST = createValidatedRoute({
     }
 
     const store = await registryService.createExternalRegistry(body, 'Admin');
-    return NextResponse.json(
+    return apiData(
       { message: 'Store registry linked successfully', store },
       { status: 201 },
     );

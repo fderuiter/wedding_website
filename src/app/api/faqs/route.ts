@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { isAdminRequest } from '@/core/auth/auth.server';
@@ -18,7 +19,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   }
 
   const faqs = await logisticsService.getVisibleGuestHelpFaqs();
-  const response = NextResponse.json(faqs);
+  const response = apiData(faqs);
   response.headers.set('Cache-Control', 'private, max-age=300');
   response.headers.set('Vary', 'Cookie');
   return response;

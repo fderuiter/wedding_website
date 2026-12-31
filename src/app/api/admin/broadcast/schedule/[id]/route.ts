@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { BroadcastService } from '@/features/broadcast';
@@ -12,7 +13,7 @@ export const DELETE = withApiMiddleware(async (_req: NextRequest, context: { par
 
   try {
     const cancelled = await BroadcastService.cancelScheduledBroadcast(id);
-    return NextResponse.json(cancelled);
+    return apiData(cancelled);
   } catch (error: any) {
     throw new ApiError(400, error.message || 'Failed to cancel scheduled broadcast.');
   }

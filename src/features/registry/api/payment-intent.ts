@@ -1,4 +1,4 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { registryService } from '../service';
 import { PaymentIntentRequestSchema } from '../schemas';
 import {
@@ -13,6 +13,7 @@ import {
   isRegistryFundItem,
   isWholeUnitContributionAmount,
 } from '../lib/groupGiftingProjection';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -259,7 +260,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
           receipt_email: trimmedEmail || null,
           metadata,
         });
-        return NextResponse.json({
+        return apiJson({
           success: true,
           clientSecret: updated.client_secret,
           paymentIntentId: updated.id,
@@ -283,7 +284,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
     metadata,
   });
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     clientSecret: newPaymentIntent.client_secret,
     paymentIntentId: newPaymentIntent.id,

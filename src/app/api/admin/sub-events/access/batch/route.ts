@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { subEventService } from '@/features/sub-events';
 import { ApiError } from '@/utils/ApiError';
@@ -17,7 +18,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
   const result = await subEventService.batchUpdateSubEventAccess(parseResult.data);
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: result,
   });

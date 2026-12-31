@@ -1,10 +1,11 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { MAX_PASSWORD_LENGTH } from '@/utils/password';
 import { ValidateInvitationCodeSchema } from '@/utils/validation';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import {
   PRIVATE_SESSION_HEADERS,
@@ -91,7 +92,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
   const lookup = await findActiveInvitationCode(parsed.data.code, includeBootstrap);
   if (lookup.kind === 'shared_passcode') {
-    return NextResponse.json(
+    return apiData(
       {
         valid: false,
         reason: 'shared_passcode',
@@ -112,7 +113,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       ? invite.email.trim()
       : null;
 
-  const response = NextResponse.json(
+  const response = apiData(
     {
       valid: true,
       guestName: invite.guestName,

@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { AdminUploadSchema } from '@/utils/validation';
 import { getStorageProvider } from '@/utils/storage';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { sanitizeImage } from '@/utils/imageProcessor';
@@ -20,5 +21,5 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   const result = await getStorageProvider().upload(sanitizedFile);
 
-  return NextResponse.json({ url: result.url });
+  return apiData({ url: result.url });
 });

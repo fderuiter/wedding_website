@@ -7,6 +7,7 @@ import react from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import noRestrictedUtilityImports from './eslint-rules/no-restricted-utility-imports.mjs';
 import noUncalibratedContrastUtilities from './eslint-rules/no-uncalibrated-contrast-utilities.mjs';
+import noUntaggedApiJson from './eslint-rules/no-untagged-api-json.mjs';
 import { FlatCompat } from '@eslint/eslintrc';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -239,12 +240,14 @@ const eslintConfig = [
         rules: {
           'no-restricted-utility-imports': noRestrictedUtilityImports,
           'no-uncalibrated-contrast-utilities': noUncalibratedContrastUtilities,
+          'no-untagged-api-json': noUntaggedApiJson,
         },
       },
     },
     rules: {
       'local-rules/no-restricted-utility-imports': 'error',
       'local-rules/no-uncalibrated-contrast-utilities': 'error',
+      'local-rules/no-untagged-api-json': 'error',
       '@stylistic/quotes': ['error', 'single', { avoidEscape: true }],
       '@stylistic/indent': ['error', 2],
       '@stylistic/semi': ['error', 'always'],
@@ -317,6 +320,7 @@ const eslintConfig = [
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
       'local-rules/no-uncalibrated-contrast-utilities': 'off',
+      'local-rules/no-untagged-api-json': 'off',
     },
   },
   {

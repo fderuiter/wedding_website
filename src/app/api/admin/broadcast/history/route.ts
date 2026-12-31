@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { BroadcastService } from '@/features/broadcast';
@@ -33,7 +34,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       lastItemId: history[history.length - 1]?.id,
     });
 
-    return NextResponse.json(history, { headers: responseHeaders });
+    return apiData(history, { headers: responseHeaders });
   } catch (error: unknown) {
     if (error instanceof ApiError) {
       throw error;
