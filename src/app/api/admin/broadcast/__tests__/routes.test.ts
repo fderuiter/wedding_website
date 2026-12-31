@@ -596,6 +596,40 @@ describe('Broadcast API Routes', () => {
     expect(res.status).toBe(400);
   });
 
+  it('POST /api/admin/broadcast/retry returns 400 when recipientIds exceeds 2500 items', async () => {
+    (BroadcastService.retryFailedRecipients as jest.Mock).mockClear();
+    const oversizedIds = Array.from({ length: 2501 }, (_, i) => `rec-${i}`);
+    const req = new NextRequest('http://localhost/api/admin/broadcast/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        broadcastId: 'b1',
+        recipientIds: oversizedIds,
+      }),
+    });
+
+    const res = await retryRoute(req);
+    expect(res.status).toBe(400);
+    expect(BroadcastService.retryFailedRecipients).not.toHaveBeenCalled();
+  });
+
+  it('POST /api/admin/broadcast/retry accepts up to 2500 recipientIds', async () => {
+    (BroadcastService.retryFailedRecipients as jest.Mock).mockClear();
+    const maxIds = Array.from({ length: 2500 }, (_, i) => `rec-${i}`);
+    const req = new NextRequest('http://localhost/api/admin/broadcast/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        broadcastId: 'b1',
+        recipientIds: maxIds,
+      }),
+    });
+
+    const res = await retryRoute(req);
+    expect(res.status).toBe(200);
+    expect(BroadcastService.retryFailedRecipients).toHaveBeenCalledTimes(1);
+  });
+
   it('POST /api/admin/broadcast/retry returns 500 when service throws', async () => {
     (BroadcastService.retryFailedRecipients as jest.Mock).mockRejectedValueOnce(new Error('Retry error'));
     const req = new NextRequest('http://localhost/api/admin/broadcast/retry', {

@@ -5427,6 +5427,7 @@
                     "minLength": 1
                   },
                   "recipientIds": {
+                    "maxItems": 2500,
                     "type": "array",
                     "items": {
                       "type": "string"
