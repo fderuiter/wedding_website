@@ -426,11 +426,23 @@ test.describe('Focus Handoff & Semantic Accessibility Primitives', { tag: ['@a11
       expect(focusedInsideHeader).toBe(true);
 
       // 4. GuestPortalClient Switch Household on /guest -> polite status + focus on default lookup input (#guest-full-name-input)
+      // Step 3's Switch Household (DELETE /api/guest/session) incremented InvitationCode.sessionVersion from 1 to 2,
+      // revoking the initial sv: 1 cookie; mint a fresh sv: 2 token to re-enter the household portal.
+      const reauthenticatedInviteSessionToken = generateGuestInviteSessionCookieValue(
+        inviteCode,
+        'Clara & Thomas Bennet',
+        { sv: 2 }
+      );
       await context.addCookies([
         {
           name: 'guest_invite_session',
-          value: inviteSessionToken,
+          value: reauthenticatedInviteSessionToken,
           url: 'http://localhost:3000',
+        },
+        {
+          name: 'guest_invite_session',
+          value: reauthenticatedInviteSessionToken,
+          url: 'http://127.0.0.1:3000',
         },
       ]);
       await page.goto('/guest', { waitUntil: 'domcontentloaded' });

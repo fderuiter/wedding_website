@@ -3133,7 +3133,9 @@ describe('PhotoGalleryClient', () => {
         expect(screen.queryByTestId('photos-load-more-sentinel')).not.toBeInTheDocument();
         const sentinelObserver = observers.find((obs) => obs.options?.rootMargin === '200px');
         expect(sentinelObserver).toBeDefined();
-        expect(sentinelObserver?.disconnect).toHaveBeenCalled();
+        await waitFor(() => {
+          expect(sentinelObserver?.disconnect).toHaveBeenCalled();
+        });
 
         // Accessibility check on populated append error state
         const results = await axe(container);
