@@ -3,6 +3,7 @@ import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { prisma } from '@/lib/prisma';
 import { generateCsvContent } from '@/utils/csv';
 import {
+  ADDRESS_COLLECTION_TAG,
   computeTableMealCounts,
   generateAveryCardsPdf,
   generateSeatingChartPdf,
@@ -25,6 +26,18 @@ import {
 } from '@/features/registry';
 import { getAppConfig } from '@/lib/config';
 import { formatVenueWeddingDate } from '@/utils/venueDateTime';
+
+const TABLES_ONLY_FORMATS = new Set([
+  'place-cards',
+  'escort-cards',
+  'meals',
+  'meal-counts',
+]);
+
+const ELIGIBLE_GUEST_SQL_WHERE = {
+  isSample: false,
+  NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+};
 
 const ROSTER_HEADERS = [
   'Table Name',
@@ -111,17 +124,21 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     : null;
 
   const relationalGuestInclude = SeatingTableAdminService.getGuestRelationalInclude(prisma);
+  const needsUnassignedGuests = !(format && TABLES_ONLY_FORMATS.has(format));
 
   const [rawTables, rawUnassignedGuests] = await Promise.all([
     prisma.seatingTable.findMany({
+      where: { isSample: false },
       include: {
         invitationCodes: {
+          where: ELIGIBLE_GUEST_SQL_WHERE,
           orderBy: { seatNumber: 'asc' },
           ...(relationalGuestInclude ? { include: relationalGuestInclude } : {}),
         },
         ...(relationalGuestInclude
           ? {
             householdMembers: {
+              where: { invitationCode: ELIGIBLE_GUEST_SQL_WHERE },
               orderBy: { seatNumber: 'asc' as const },
               select: { invitationCodeId: true },
             },
@@ -130,18 +147,24 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       },
       orderBy: { name: 'asc' },
     }),
-    prisma.invitationCode.findMany({
-      where: relationalGuestInclude
-        ? {
-          OR: [
-            { tableId: null },
-            { members: { some: { tableId: null } } },
-          ],
-        }
-        : { tableId: null },
-      orderBy: { guestName: 'asc' },
-      ...(relationalGuestInclude ? { include: relationalGuestInclude } : {}),
-    }),
+    needsUnassignedGuests
+      ? prisma.invitationCode.findMany({
+        where: relationalGuestInclude
+          ? {
+            ...ELIGIBLE_GUEST_SQL_WHERE,
+            OR: [
+              { tableId: null },
+              { members: { some: { tableId: null } } },
+            ],
+          }
+          : {
+            ...ELIGIBLE_GUEST_SQL_WHERE,
+            tableId: null,
+          },
+        orderBy: { guestName: 'asc' },
+        ...(relationalGuestInclude ? { include: relationalGuestInclude } : {}),
+      })
+      : Promise.resolve([]),
   ]);
 
   const nonSampleTables = rawTables.filter((table) => !table.isSample);

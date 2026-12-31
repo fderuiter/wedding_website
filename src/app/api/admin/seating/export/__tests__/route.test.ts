@@ -135,6 +135,7 @@ jest.mock('@/lib/config', () => ({
 import { GET } from '../route';
 import { prisma } from '@/lib/prisma';
 import { isAdminRequest } from '@/core/auth/auth.server';
+import { ADDRESS_COLLECTION_TAG } from '@/features/seating';
 
 const mockPrisma = prisma as unknown as {
   seatingTable: {
@@ -258,8 +259,13 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
     expect(csvText).not.toContain('CODE3');
 
     expect(mockPrisma.seatingTable.findMany).toHaveBeenCalledWith({
+      where: { isSample: false },
       include: {
         invitationCodes: {
+          where: {
+            isSample: false,
+            NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+          },
           orderBy: { seatNumber: 'asc' },
         },
       },
@@ -267,7 +273,11 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
     });
 
     expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith({
-      where: { tableId: null },
+      where: {
+        isSample: false,
+        NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+        tableId: null,
+      },
       orderBy: { guestName: 'asc' },
     });
   });
@@ -1075,27 +1085,36 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
           householdMembers: [{ invitationCodeId: 'g-riv' }],
         },
       ] as any);
-      mockPrisma.invitationCode.findMany.mockResolvedValueOnce([]);
-
       const reuseRes = await GET(
         new NextRequest('http://localhost:3000/api/admin/seating/export?format=meals')
       );
       expect(reuseRes.status).toBe(200);
 
       const seatingQueryArgs = mockPrisma.seatingTable.findMany.mock.calls[0][0];
+      expect(seatingQueryArgs.where).toEqual({ isSample: false });
+      expect(seatingQueryArgs.include.invitationCodes.where).toEqual({
+        isSample: false,
+        NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+      });
       expect(seatingQueryArgs.include.householdMembers).toEqual({
+        where: {
+          invitationCode: {
+            isSample: false,
+            NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+          },
+        },
         orderBy: { seatNumber: 'asc' },
         select: { invitationCodeId: true },
       });
       expect(seatingQueryArgs.include.householdMembers).not.toHaveProperty('include');
-      // Only the initial unassigned guests query should have run (no fallback hydration query)
-      expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(1);
+      // Tables-only format skips unassigned guests query and no fallback hydration query is needed
+      expect(mockPrisma.invitationCode.findMany).not.toHaveBeenCalled();
 
       const reuseCsv = await reuseRes.text();
       expect(reuseCsv).toContain('Table 4,round,8,1,');
       expect(reuseCsv).toContain('Kids Table,round,6,1,');
 
-      // Case 2: Missing split household ID -> exactly one batch hydration query
+      // Case 2: Missing split household ID -> exactly one batch hydration query (no unassigned guests query)
       jest.clearAllMocks();
       mockIsAdminRequest.mockResolvedValue(true);
       mockPrisma.seatingTable.findMany.mockResolvedValueOnce([
@@ -1109,17 +1128,15 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
           householdMembers: [{ invitationCodeId: 'g-missing' }],
         },
       ] as any);
-      mockPrisma.invitationCode.findMany
-        .mockResolvedValueOnce([]) // unassigned guests query
-        .mockResolvedValueOnce([missingSplitInvitation]); // lazy batch hydration query
+      mockPrisma.invitationCode.findMany.mockResolvedValueOnce([missingSplitInvitation]); // lazy batch hydration query
 
       const hydrateRes = await GET(
         new NextRequest('http://localhost:3000/api/admin/seating/export?format=meals')
       );
       expect(hydrateRes.status).toBe(200);
-      expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(2);
+      expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(1);
       expect(mockPrisma.invitationCode.findMany).toHaveBeenNthCalledWith(
-        2,
+        1,
         expect.objectContaining({
           where: { id: { in: ['g-missing'] } },
           include: expect.objectContaining({
@@ -1134,4 +1151,110 @@ describe('Seating Export API Route (GET /api/admin/seating/export)', () => {
       delete (mockPrisma as unknown as { householdMember?: unknown }).householdMember;
     }
   });
+
+  it.each(['place-cards', 'escort-cards', 'meals', 'meal-counts'] as const)(
+    'skips prisma.invitationCode.findMany for tables-only format=%s while applying SQL eligibility filters',
+    async (format) => {
+      mockIsAdminRequest.mockResolvedValue(true);
+      mockPrisma.seatingTable.findMany.mockResolvedValue([]);
+
+      const res = await GET(
+        new NextRequest(`http://localhost:3000/api/admin/seating/export?format=${format}`)
+      );
+
+      expect(res.status).toBe(200);
+      expect(mockPrisma.seatingTable.findMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.seatingTable.findMany).toHaveBeenCalledWith({
+        where: { isSample: false },
+        include: {
+          invitationCodes: {
+            where: {
+              isSample: false,
+              NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+            },
+            orderBy: { seatNumber: 'asc' },
+          },
+        },
+        orderBy: { name: 'asc' },
+      });
+      expect(mockPrisma.invitationCode.findMany).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['csv', 'pdf'] as const)(
+    'runs seatingTable and invitationCode queries concurrently with SQL eligibility filters for format=%s',
+    async (format) => {
+      mockIsAdminRequest.mockResolvedValue(true);
+      (mockPrisma as unknown as { householdMember?: { findMany: jest.Mock } }).householdMember = {
+        findMany: jest.fn(),
+      };
+
+      try {
+        let resolveTables!: (value: any) => void;
+        let resolveGuests!: (value: any) => void;
+
+        const tablesPromise = new Promise((resolve) => {
+          resolveTables = resolve;
+        });
+        const guestsPromise = new Promise((resolve) => {
+          resolveGuests = resolve;
+        });
+
+        mockPrisma.seatingTable.findMany.mockReturnValue(tablesPromise as any);
+        mockPrisma.invitationCode.findMany.mockReturnValue(guestsPromise as any);
+
+        const responsePromise = GET(
+          new NextRequest(`http://localhost:3000/api/admin/seating/export?format=${format}`)
+        );
+
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(mockPrisma.seatingTable.findMany).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledTimes(1);
+
+        expect(mockPrisma.seatingTable.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { isSample: false },
+            include: expect.objectContaining({
+              invitationCodes: expect.objectContaining({
+                where: {
+                  isSample: false,
+                  NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+                },
+              }),
+              householdMembers: expect.objectContaining({
+                where: {
+                  invitationCode: {
+                    isSample: false,
+                    NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+                  },
+                },
+              }),
+            }),
+          })
+        );
+        expect(mockPrisma.invitationCode.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: {
+              isSample: false,
+              NOT: { partyTags: { has: ADDRESS_COLLECTION_TAG } },
+              OR: [
+                { tableId: null },
+                { members: { some: { tableId: null } } },
+              ],
+            },
+            orderBy: { guestName: 'asc' },
+          })
+        );
+
+        resolveTables([]);
+        resolveGuests([]);
+
+        const res = await responsePromise;
+        expect(res.status).toBe(200);
+      } finally {
+        delete (mockPrisma as unknown as { householdMember?: unknown }).householdMember;
+      }
+    }
+  );
 });
