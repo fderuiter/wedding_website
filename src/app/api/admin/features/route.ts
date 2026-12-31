@@ -1,16 +1,34 @@
 import { UpdateFeaturesSchema, formatZodError } from '@/utils/validation';
 import { NextResponse, NextRequest } from 'next/server';
 import { contentService } from '@/features/content';
+import { isMultisiteEnabled } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 
-export const GET = withApiMiddleware(async () => {
-  const features = await contentService.getFeatures();
+function resolveFeatureSiteId(request: NextRequest): string | undefined {
+  if (!isMultisiteEnabled()) {
+    return undefined;
+  }
+  const adminContext = getAdminTenantContext(request);
+  if (!adminContext?.siteId) {
+    throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+  }
+  return adminContext.siteId;
+}
+
+export const GET = withApiMiddleware(async (request: NextRequest) => {
+  const siteId = resolveFeatureSiteId(request);
+  const features =
+    siteId !== undefined
+      ? await contentService.getFeatures(siteId)
+      : await contentService.getFeatures();
   return NextResponse.json(features);
 });
 
 export const PUT = withApiMiddleware(async (request: NextRequest) => {
+  const siteId = resolveFeatureSiteId(request);
   const body = await parseJsonRequestBody<Record<string, unknown>>(request);
   const parseResult = UpdateFeaturesSchema.safeParse(body);
   if (!parseResult.success) {
@@ -21,6 +39,10 @@ export const PUT = withApiMiddleware(async (request: NextRequest) => {
     throw new ApiError(400, 'Features required');
   }
 
-  await contentService.updateFeatures(parseResult.data.features);
+  if (siteId !== undefined) {
+    await contentService.updateFeatures(parseResult.data.features, siteId);
+  } else {
+    await contentService.updateFeatures(parseResult.data.features);
+  }
   return NextResponse.json({ success: true });
 });

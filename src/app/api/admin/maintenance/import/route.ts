@@ -30,7 +30,8 @@ import { computeGuestSearchNameKeys } from '@/utils/guestSignInRecovery';
 import { generateSecureUUID } from '@/utils/uuid';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
-import { clearAppConfigCache } from '@/lib/config';
+import { clearAppConfigCache, isMultisiteEnabled } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
 
 function serializeDatesForJson(value: unknown): Prisma.InputJsonValue {
   if (value instanceof Date) {
@@ -52,6 +53,16 @@ function serializeDatesForJson(value: unknown): Prisma.InputJsonValue {
 }
 
 export const POST = withApiMiddleware(async (request: NextRequest) => {
+  if (isMultisiteEnabled()) {
+    const adminContext = getAdminTenantContext(request);
+    if (!adminContext?.isGlobalAdmin) {
+      throw new ApiError(
+        403,
+        'Forbidden: Full database import is restricted to global admins in multi-site mode.',
+      );
+    }
+  }
+
   const rawData = await parseJsonRequestBody(request, { maxBytes: MAX_REMOTE_EXPORT_BYTES });
   ImportBackupSchema.parse(rawData);
   const revivedData = reviveDates(rawData);

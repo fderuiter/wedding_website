@@ -161,7 +161,7 @@ function hasSettingsDraftChanges(
 export default function AdminSettingsPage() {
   const router = useRouter();
   const { addToast, confirm } = useToast();
-  const [selectedProfileId, setSelectedProfileId] = useState<string>('global');
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [activePreviewRoute, setActivePreviewRoute] = useState<string>('/');
   const [mobilePane, setMobilePane] = useState<'editor' | 'preview'>('editor');
   const [fallbackPreviewIso] = useState<string>(() => new Date().toISOString());
@@ -177,7 +177,22 @@ export default function AdminSettingsPage() {
     createProfile,
     creating,
     fetchAll,
-  } = useAdminSettings(selectedProfileId);
+  } = useAdminSettings(selectedProfileId ?? undefined);
+
+  const activeProfileId = useMemo<string | undefined>(() => {
+    if (selectedProfileId) return selectedProfileId;
+    if (typeof initialConfig?.id === 'string' && initialConfig.id.trim().length > 0) {
+      return initialConfig.id;
+    }
+    if (
+      Array.isArray(profiles) &&
+      typeof profiles[0]?.id === 'string' &&
+      profiles[0].id.trim().length > 0
+    ) {
+      return profiles[0].id;
+    }
+    return undefined;
+  }, [selectedProfileId, initialConfig?.id, profiles]);
 
   const { testConnection, testingConnection } = useAdminBroadcast();
 
@@ -756,7 +771,7 @@ export default function AdminSettingsPage() {
 
   const handleProfileSwitch = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const nextProfileId = e.target.value;
-    if (nextProfileId === selectedProfileId) return;
+    if (nextProfileId === activeProfileId) return;
     if (!(await confirmDiscardChanges())) return;
     setVenueCoordsPending(false);
     setConfigOverride(null);
@@ -977,7 +992,7 @@ export default function AdminSettingsPage() {
           onMobilePaneChange={setMobilePane}
           draftType="config"
           draftData={previewDraftData}
-          entityId={selectedProfileId}
+          entityId={activeProfileId}
           onRestore={handlePreviewRestore}
         >
           <div className="mx-auto max-w-4xl p-6">
@@ -1005,13 +1020,13 @@ export default function AdminSettingsPage() {
                     </Label>
                     <Select
                       id="brandingProfileSelect"
-                      value={selectedProfileId}
+                      value={activeProfileId ?? ''}
                       onChange={(e) => void handleProfileSwitch(e)}
                       className="w-auto"
                     >
                       {Array.isArray(profiles) ? (
                         (profiles as SettingsBrandingProfile[]).map((p) => {
-                          const isCurrent = p.id === selectedProfileId;
+                          const isCurrent = p.id === activeProfileId;
                           const p1 =
                             (isCurrent
                               ? localConfig?.partner1Name || localConfig?.brideName
@@ -1035,7 +1050,11 @@ export default function AdminSettingsPage() {
                           );
                         })
                       ) : (
-                        <option value="global">Production (Default)</option>
+                        <option value={activeProfileId ?? 'global'}>
+                          {activeProfileId && activeProfileId !== 'global'
+                            ? `${localConfig.partner1Name || localConfig.brideName || 'Partner 1'} & ${localConfig.partner2Name || localConfig.groomName || 'Partner 2'}${localConfig.subdomain ? ` (subdomain: ${localConfig.subdomain})` : ''}`
+                            : 'Production (Default)'}
+                        </option>
                       )}
                     </Select>
                   </FormGroup>
@@ -1064,7 +1083,7 @@ export default function AdminSettingsPage() {
                 baseUrl={localConfig.baseUrl || ''}
                 contactEmail={localConfig.contactEmail || ''}
                 photoAlbumUrl={localConfig.photoAlbumUrl || ''}
-                showSubdomainField={isMultisite && selectedProfileId !== 'global'}
+                showSubdomainField={isMultisite && Boolean(activeProfileId) && activeProfileId !== 'global'}
                 subdomain={localConfig.subdomain || ''}
                 onChange={handleChange}
                 onTimezoneChange={handleTimezoneChange}

@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
-import { toPublicAppConfig } from '@/lib/config';
+import { isMultisiteEnabled, toPublicAppConfig } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
+import { ApiError } from '@/utils/ApiError';
 import { PublicAppConfigSchema } from '@/features/content';
 import {
   extractSnapshotSummaryLabel,
@@ -80,9 +82,10 @@ interface SnapshotSummarySqlRow {
 }
 
 async function queryVersionSummaries(
-  where: { entityType?: string; entityId?: string },
+  where: { entityType?: string; entityId?: string; OR?: Array<Record<string, unknown>> },
   take: number,
-  skip: number
+  skip: number,
+  tenantAppConfigSiteId?: string
 ): Promise<Array<Record<string, any>>> {
   const rawQuery = (prisma as { $queryRaw?: typeof prisma.$queryRaw }).$queryRaw;
   if (typeof rawQuery === 'function') {
@@ -92,6 +95,11 @@ async function queryVersionSummaries(
     }
     if (where.entityId) {
       conditions.push(Prisma.sql`"entityId" = ${where.entityId}`);
+    }
+    if (tenantAppConfigSiteId) {
+      conditions.push(
+        Prisma.sql`("entityType" <> 'AppConfig' OR "entityId" = ${tenantAppConfigSiteId})`
+      );
     }
     const whereSql =
       conditions.length > 0
@@ -213,9 +221,35 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const normalizedEntityId = entityId?.trim() || null;
   const includeData = shouldIncludeSnapshotData(rawIncludeData, normalizedEntityId);
 
+  const multisite = isMultisiteEnabled();
+  const adminContext = getAdminTenantContext(request);
+  if (multisite && !adminContext) {
+    throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+  }
+  const isTenantAdmin = Boolean(multisite && adminContext && !adminContext.isGlobalAdmin);
+
   const where: any = {};
   if (normalizedEntityType) where.entityType = normalizedEntityType;
   if (normalizedEntityId) where.entityId = normalizedEntityId;
+
+  let tenantAppConfigSiteId: string | undefined;
+  if (isTenantAdmin && adminContext) {
+    if (normalizedEntityType === 'AppConfig') {
+      if (normalizedEntityId && normalizedEntityId !== adminContext.siteId) {
+        throw new ApiError(
+          403,
+          'Forbidden: Cannot view AppConfig version history for another tenant'
+        );
+      }
+      where.entityId = adminContext.siteId;
+    } else if (!normalizedEntityType) {
+      tenantAppConfigSiteId = adminContext.siteId;
+      where.OR = [
+        { entityType: { not: 'AppConfig' } },
+        { entityType: 'AppConfig', entityId: adminContext.siteId },
+      ];
+    }
+  }
 
   let total = 0;
   let items: Array<Record<string, any>> = [];
@@ -240,7 +274,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   } else {
     const [count, summaryVersions] = await Promise.all([
       prisma.snapshotVersion.count({ where }),
-      queryVersionSummaries(where, take, skip),
+      queryVersionSummaries(where, take, skip, tenantAppConfigSiteId),
     ]);
     total = count;
     items = summaryVersions;

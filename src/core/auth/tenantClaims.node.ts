@@ -9,8 +9,11 @@ import {
 import {
   isMultisiteAuthEnabled,
   type TenantTokenClaims,
+  type VerifiedAdminSession,
   verifyEdgeTenantClaims,
 } from './tenantClaims';
+
+export type { VerifiedAdminSession };
 
 async function resolveNodeRequestSubdomain(req?: NextRequest): Promise<string | null> {
   if (req) {
@@ -66,27 +69,51 @@ export async function resolveTenantClaimsForSigning(
 
 /**
  * Verifies both `siteId` and normalized `subdomain` claims against the active `AppConfig`
- * tenant in Node API and SSR contexts when `MULTISITE_ENABLED` is active.
+ * tenant in Node API and SSR contexts when `MULTISITE_ENABLED` is active, returning the
+ * verified session context or `null` on mismatch.
  */
-export async function verifyNodeTenantClaims(
+export async function resolveVerifiedNodeTenantSession(
   payload: TenantTokenClaims,
   req?: NextRequest
-): Promise<boolean> {
+): Promise<VerifiedAdminSession | null> {
   if (!isMultisiteAuthEnabled()) {
-    return true;
+    return {
+      siteId: 'global',
+      subdomain: null,
+      isGlobalAdmin: true,
+    };
   }
 
   const requestSubdomain = await resolveNodeRequestSubdomain(req);
   if (!verifyEdgeTenantClaims(payload, requestSubdomain)) {
-    return false;
+    return null;
   }
 
   const config = await getAppConfig(requestSubdomain ?? 'global');
   const expectedSiteId = config.id || 'global';
   const expectedSubdomain = requestSubdomain ?? normalizeTenantSubdomain(config.subdomain);
 
-  return (
-    payload.siteId === expectedSiteId &&
-    normalizeTenantSubdomain(payload.subdomain) === expectedSubdomain
-  );
+  if (
+    payload.siteId !== expectedSiteId ||
+    normalizeTenantSubdomain(payload.subdomain) !== expectedSubdomain
+  ) {
+    return null;
+  }
+
+  return {
+    siteId: expectedSiteId,
+    subdomain: expectedSubdomain,
+    isGlobalAdmin: expectedSiteId === 'global' && expectedSubdomain === null,
+  };
+}
+
+/**
+ * Verifies both `siteId` and normalized `subdomain` claims against the active `AppConfig`
+ * tenant in Node API and SSR contexts when `MULTISITE_ENABLED` is active.
+ */
+export async function verifyNodeTenantClaims(
+  payload: TenantTokenClaims,
+  req?: NextRequest
+): Promise<boolean> {
+  return (await resolveVerifiedNodeTenantSession(payload, req)) !== null;
 }

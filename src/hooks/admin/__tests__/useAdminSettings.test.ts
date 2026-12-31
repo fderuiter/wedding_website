@@ -101,4 +101,35 @@ describe('useAdminSettings', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['admin-settings', 'global'] });
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ['admin-profiles-list'] });
   });
+
+  it('targets loaded tenant config.id on saveSettings instead of hardcoding ?id=global', async () => {
+    mockApiClient.get.mockResolvedValue({
+      id: 'site-alice',
+      subdomain: 'alice',
+      travelAdvice: 'Fly into ORD',
+    });
+    mockApiClient.put.mockResolvedValue({
+      id: 'site-alice',
+      subdomain: 'alice',
+      travelAdvice: 'Updated travel advice',
+    });
+
+    const { result } = renderHook(
+      () => useAdminSettings(undefined, { enabled: true, includeProfiles: false }),
+      { wrapper: createWrapper(queryClient) }
+    );
+
+    await waitFor(() => {
+      expect(result.current.config?.id).toBe('site-alice');
+    });
+
+    await act(async () => {
+      await result.current.saveSettings({ travelAdvice: 'Updated travel advice' });
+    });
+
+    expect(mockApiClient.put).toHaveBeenCalledWith(
+      '/api/admin/settings?id=site-alice',
+      expect.objectContaining({ travelAdvice: 'Updated travel advice' }),
+    );
+  });
 });

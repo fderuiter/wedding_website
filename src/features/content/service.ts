@@ -38,12 +38,16 @@ type BatchModerationItemResult<TData = any> =
 export class ContentService {
   constructor(private readonly repo: IContentRepository) {}
 
-  async getFeatures() {
-    return await this.repo.getFeatures();
+  async getFeatures(configIdOrSubdomain?: string) {
+    return configIdOrSubdomain !== undefined
+      ? await this.repo.getFeatures(configIdOrSubdomain)
+      : await this.repo.getFeatures();
   }
 
-  async updateFeatures(features: any[]) {
-    return await this.repo.updateFeatures(features);
+  async updateFeatures(features: any[], configIdOrSubdomain?: string) {
+    return configIdOrSubdomain !== undefined
+      ? await this.repo.updateFeatures(features, 'Admin', configIdOrSubdomain)
+      : await this.repo.updateFeatures(features);
   }
 
   async getPublicPhotos(options?: GetPublicPhotosOptions) {

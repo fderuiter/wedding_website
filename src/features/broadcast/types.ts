@@ -37,6 +37,7 @@ export interface SendBroadcastInput {
   customRecipientIds?: string[];
   scheduledFor?: string;
   requestOrigin?: string;
+  siteId?: string;
 }
 
 export interface PreviewBroadcastInput {
@@ -46,6 +47,7 @@ export interface PreviewBroadcastInput {
   sampleGuestId?: string;
   targetFilters?: BroadcastTargetFilters;
   requestOrigin?: string;
+  siteId?: string;
 }
 
 export interface SendTestBroadcastInput {
@@ -54,6 +56,7 @@ export interface SendTestBroadcastInput {
   body: string;
   destination?: string;
   requestOrigin?: string;
+  siteId?: string;
 }
 
 export interface TestConnectionInput {

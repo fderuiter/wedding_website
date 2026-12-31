@@ -7,6 +7,9 @@ import {
 } from '@/core/auth/guestSearch.server';
 import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
+import { isMultisiteAuthEnabled } from '@/core/auth/tenantClaims';
+import { ApiError } from '@/utils/ApiError';
 import { isStaticExportBuild } from '@/lib/staticExport';
 import {
   ADDRESS_COLLECTION_TAG,
@@ -1473,11 +1476,32 @@ export class BroadcastService {
     };
   }
 
+  private static resolveBroadcastSiteId(
+    explicitSiteId?: string,
+    options?: { allowGlobalFallbackInMultisite?: boolean }
+  ): string {
+    const normalizedExplicit = explicitSiteId?.trim();
+    if (normalizedExplicit) {
+      return normalizedExplicit;
+    }
+
+    const adminContext = getAdminTenantContext();
+    if (adminContext?.siteId) {
+      return adminContext.siteId;
+    }
+
+    if (isMultisiteAuthEnabled() && !options?.allowGlobalFallbackInMultisite) {
+      throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+    }
+
+    return 'global';
+  }
+
   /**
    * Generates a preview rendered with context from a sample guest or defaults.
    */
   static async renderPreview(input: PreviewBroadcastInput) {
-    const config = await getAppConfig('global');
+    const config = await getAppConfig(this.resolveBroadcastSiteId(input.siteId));
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(
       (config as any)?.baseUrl,
       input.requestOrigin
@@ -1583,7 +1607,7 @@ export class BroadcastService {
    * Renders sample context without reading guest records or creating database entries.
    */
   static async sendTestBroadcast(input: SendTestBroadcastInput) {
-    const config = await getAppConfig('global');
+    const config = await getAppConfig(this.resolveBroadcastSiteId(input.siteId));
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(
       (config as any)?.baseUrl,
       input.requestOrigin
@@ -1646,7 +1670,7 @@ export class BroadcastService {
    * Dispatches a broadcast message to target recipients in configurable batches, or schedules it for future dispatch.
    */
   static async sendBroadcast(input: SendBroadcastInput) {
-    const config = await getAppConfig('global');
+    const config = await getAppConfig(this.resolveBroadcastSiteId(input.siteId));
     const scheduledDate = input.scheduledFor ? new Date(input.scheduledFor) : null;
     const isFutureScheduled =
       scheduledDate && !isNaN(scheduledDate.getTime()) && scheduledDate > new Date();
@@ -1889,11 +1913,14 @@ export class BroadcastService {
    */
   static async processScheduledBroadcasts(
     requestOrigin?: string,
-    options?: { concurrency?: number }
+    options?: { concurrency?: number; siteId?: string }
   ) {
     const now = new Date();
+    const siteId = this.resolveBroadcastSiteId(options?.siteId, {
+      allowGlobalFallbackInMultisite: true,
+    });
     const [config, dueBroadcasts] = await Promise.all([
-      getAppConfig('global'),
+      getAppConfig(siteId),
       prisma.broadcastMessage.findMany({
         where: {
           status: 'SCHEDULED',
@@ -2178,7 +2205,8 @@ export class BroadcastService {
   static async retryFailedRecipients(
     broadcastId: string,
     recipientIds?: string[],
-    requestOrigin?: string
+    requestOrigin?: string,
+    siteId?: string
   ) {
     const hasExplicitRecipients = Boolean(recipientIds && recipientIds.length > 0);
     const recipientWhere: Prisma.BroadcastRecipientWhereInput = hasExplicitRecipients
@@ -2186,7 +2214,7 @@ export class BroadcastService {
       : { status: { in: ['FAILED', 'PENDING'] } };
 
     const [config, broadcast] = await Promise.all([
-      getAppConfig('global'),
+      getAppConfig(this.resolveBroadcastSiteId(siteId)),
       prisma.broadcastMessage.findUnique({
         where: { id: broadcastId },
         include: {
