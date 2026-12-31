@@ -1146,9 +1146,37 @@ async function resolveCanonicalAppConfigCacheKey(idOrSubdomain?: string): Promis
   return { canonicalKey, resolvedSubdomain };
 }
 
+function seedAuthoritativeRequestAppConfig(
+  idOrSubdomain: string | undefined,
+  config: AppConfigDTO,
+): void {
+  if (isStaticExportBuild()) {
+    return;
+  }
+  const cacheKey = idOrSubdomain ?? '__default__';
+  void getOrLoadRequestAppConfig<AppConfigDTO | null>(`__authoritative__:${cacheKey}`, () =>
+    Promise.resolve(config),
+  );
+  if (!isMultisiteEnabled()) {
+    if (cacheKey !== 'global') {
+      void getOrLoadRequestAppConfig<AppConfigDTO | null>('__authoritative__:global', () =>
+        Promise.resolve(config),
+      );
+    }
+    if (cacheKey !== '__default__') {
+      void getOrLoadRequestAppConfig<AppConfigDTO | null>('__authoritative__:__default__', () =>
+        Promise.resolve(config),
+      );
+    }
+  }
+}
+
 async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfigDTO> {
   if (!isAppConfigCacheEnabled()) {
-    const { config } = await resolveAppConfigInternal(idOrSubdomain);
+    const { config, dbLoadFailed } = await resolveAppConfigInternal(idOrSubdomain);
+    if (!dbLoadFailed) {
+      seedAuthoritativeRequestAppConfig(idOrSubdomain, config);
+    }
     return config;
   }
 
@@ -1157,6 +1185,7 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
 
   const cached = getCachedAppConfig(canonicalKey);
   if (cached) {
+    seedAuthoritativeRequestAppConfig(idOrSubdomain, cached);
     return cached;
   }
 
@@ -1167,10 +1196,13 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
 
   const loadEpoch = getAppConfigCacheEpoch();
   const pending = (async () => {
-    const { config, cacheable } = await resolveAppConfigInternal(
+    const { config, cacheable, dbLoadFailed } = await resolveAppConfigInternal(
       idOrSubdomain,
       resolvedSubdomain,
     );
+    if (!dbLoadFailed) {
+      seedAuthoritativeRequestAppConfig(idOrSubdomain, config);
+    }
     if (cacheable && loadEpoch === getAppConfigCacheEpoch()) {
       const publicBase = computePublicAppConfigUncached(config);
       const unauthenticatedBase = buildUnauthenticatedProjection(publicBase);
@@ -1199,13 +1231,9 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
  * request-scoped `getOrLoadRequestAppConfig` cache so earlier fallback `getAppConfig` calls
  * in the same request cannot leak default values into auth checks.
  */
-export async function getAuthoritativeAppConfig(
+async function loadAuthoritativeAppConfigUncached(
   idOrSubdomain?: string,
 ): Promise<AppConfigDTO | null> {
-  if (isStaticExportBuild()) {
-    return null;
-  }
-
   if (!isAppConfigCacheEnabled()) {
     const { config, dbLoadFailed } = await resolveAppConfigInternal(idOrSubdomain);
     return dbLoadFailed ? null : config;
@@ -1237,6 +1265,35 @@ export async function getAuthoritativeAppConfig(
     });
   }
   return config;
+}
+
+export async function getAuthoritativeAppConfig(
+  idOrSubdomain?: string,
+): Promise<AppConfigDTO | null> {
+  if (isStaticExportBuild()) {
+    return null;
+  }
+
+  const cacheKey = idOrSubdomain ?? '__default__';
+  const authoritativeKey = `__authoritative__:${cacheKey}`;
+  const requestScoped = getOrLoadRequestAppConfig<AppConfigDTO | null>(authoritativeKey, async () => {
+    const loaded = await loadAuthoritativeAppConfigUncached(idOrSubdomain);
+    if (loaded) {
+      // Seed the standard per-request AppConfig cache so subsequent getAppConfig() calls
+      // in the same request reuse this authoritative DB load without a second query.
+      void getOrLoadRequestAppConfig(cacheKey, () => Promise.resolve(loaded));
+      if (!isMultisiteEnabled() && cacheKey !== '__default__') {
+        void getOrLoadRequestAppConfig('__default__', () => Promise.resolve(loaded));
+      }
+    }
+    return loaded;
+  });
+
+  if (requestScoped) {
+    return requestScoped;
+  }
+
+  return loadAuthoritativeAppConfigUncached(idOrSubdomain);
 }
 
 const getReactCachedAppConfig = cache(loadAppConfigWithCache);

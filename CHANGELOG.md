@@ -16,7 +16,7 @@ Release entries distinguish between:
 
 ## [Unreleased]
 
-> **Adopter Action Required**: Yes (Git-clone deployments using `docker-compose.ghcr.yml` must replace `WEDDING_IMAGE_TAG` with required `WEDDING_IMAGE_REF`, e.g., `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` or `WEDDING_IMAGE_REF=:v2.1.0`; GitHub Release `docker-compose.ghcr.yml` assets are now pinned to the immutable OCI index digest automatically; apply Prisma migration `20261231000000_add_session_version_counters` for server-side session token revocation and rotation)
+> **Adopter Action Required**: Yes (Git-clone deployments using `docker-compose.ghcr.yml` must replace `WEDDING_IMAGE_TAG` with required `WEDDING_IMAGE_REF`, e.g., `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` or `WEDDING_IMAGE_REF=:v2.1.0`; GitHub Release `docker-compose.ghcr.yml` assets are now pinned to the immutable OCI index digest automatically; apply Prisma migration `20261214000300_add_session_version_counters` for server-side session token revocation and rotation)
 
 ### 🚀 Application Changes
 
@@ -25,7 +25,7 @@ Release entries distinguish between:
 
 ### 🗄️ Schema Changes
 
-- Added additive N-1 compatible Prisma migration `20261231000000_add_session_version_counters` adding `AppConfig.adminSessionVersion`, `AppConfig.guestSessionVersion`, and `InvitationCode.sessionVersion` integer columns (default `1`).
+- Added additive N-1 compatible Prisma migration `20261214000300_add_session_version_counters` adding `AppConfig.adminSessionVersion`, `AppConfig.guestSessionVersion`, and `InvitationCode.sessionVersion` integer columns (default `1`).
 
 ### 🐳 Deployment & Infrastructure Changes
 

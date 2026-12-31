@@ -43,15 +43,33 @@ describe('E2E Auth Helpers (e2e/helpers/auth.ts)', () => {
     process.env.GUEST_PASSCODE = 'wedding2026';
     process.env.GUEST_SESSION_SECRET = 'playwright-e2e-session-secret-32-chars-min';
 
-    const token = generateGuestCookieValue();
-    const accepted = await isGuestRequest({
-      cookies: {
-        get: (name: string) => (name === GUEST_COOKIE ? { value: token } : undefined),
-      },
-      headers: new Headers(),
-    } as never);
+    const prismaWithConfig = prisma as unknown as {
+      appConfig?: { findUnique?: jest.Mock; findFirst?: jest.Mock };
+    };
+    const originalAppConfig = prismaWithConfig.appConfig;
+    const mockAppConfigRow = {
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
+    };
+    prismaWithConfig.appConfig = {
+      findUnique: jest.fn().mockResolvedValue(mockAppConfigRow),
+      findFirst: jest.fn().mockResolvedValue(mockAppConfigRow),
+    };
 
-    expect(accepted).toBe(true);
+    try {
+      const token = generateGuestCookieValue();
+      const accepted = await isGuestRequest({
+        cookies: {
+          get: (name: string) => (name === GUEST_COOKIE ? { value: token } : undefined),
+        },
+        headers: new Headers(),
+      } as never);
+
+      expect(accepted).toBe(true);
+    } finally {
+      prismaWithConfig.appConfig = originalAppConfig;
+    }
   });
 
   it('signs guest_invite_session tokens with GUEST_SESSION_SECRET accepted by getGuestInviteSession when active in DB', async () => {
@@ -112,26 +130,44 @@ describe('E2E Auth Helpers (e2e/helpers/auth.ts)', () => {
     process.env.ADMIN_PASSWORD =
       'scrypt:d2VkZGluZy1lMmUtc2FsdA==:q++ok9TyDBa8bSKUlVR+j/tjiVTGj95CWT5HK8KkpIHzWRnv2t2hAhDz2PkdPUDsMO+ulGpXGCFQAqDKwK7Lxw==';
 
-    const token = generateAdminCookieValue();
-    const accepted = await isAdminRequest({
-      cookies: {
-        get: (name: string) => (name === ADMIN_COOKIE ? { value: token } : undefined),
-      },
-      headers: new Headers(),
-    } as never);
+    const prismaWithConfig = prisma as unknown as {
+      appConfig?: { findUnique?: jest.Mock; findFirst?: jest.Mock };
+    };
+    const originalAppConfig = prismaWithConfig.appConfig;
+    const mockAppConfigRow = {
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
+    };
+    prismaWithConfig.appConfig = {
+      findUnique: jest.fn().mockResolvedValue(mockAppConfigRow),
+      findFirst: jest.fn().mockResolvedValue(mockAppConfigRow),
+    };
 
-    expect(accepted).toBe(true);
+    try {
+      const token = generateAdminCookieValue();
+      const accepted = await isAdminRequest({
+        cookies: {
+          get: (name: string) => (name === ADMIN_COOKIE ? { value: token } : undefined),
+        },
+        headers: new Headers(),
+      } as never);
 
-    const encodedPayload = base64urlEncode(JSON.stringify({ isAdmin: true, iat: Date.now() }));
-    const rawSignedToken = `${encodedPayload}.${await hmacSha256(process.env.ADMIN_PASSWORD, encodedPayload)}`;
-    const rawAccepted = await isAdminRequest({
-      cookies: {
-        get: (name: string) => (name === ADMIN_COOKIE ? { value: rawSignedToken } : undefined),
-      },
-      headers: new Headers(),
-    } as never);
+      expect(accepted).toBe(true);
 
-    expect(rawAccepted).toBe(false);
+      const encodedPayload = base64urlEncode(JSON.stringify({ isAdmin: true, iat: Date.now(), sv: 1 }));
+      const rawSignedToken = `${encodedPayload}.${await hmacSha256(process.env.ADMIN_PASSWORD, encodedPayload)}`;
+      const rawAccepted = await isAdminRequest({
+        cookies: {
+          get: (name: string) => (name === ADMIN_COOKIE ? { value: rawSignedToken } : undefined),
+        },
+        headers: new Headers(),
+      } as never);
+
+      expect(rawAccepted).toBe(false);
+    } finally {
+      prismaWithConfig.appConfig = originalAppConfig;
+    }
   });
 
   it('seeds guest and admin cookies onto both 127.0.0.1 and localhost origins', async () => {

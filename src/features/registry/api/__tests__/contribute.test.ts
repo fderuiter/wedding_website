@@ -7,7 +7,7 @@ import { NextRequest, after } from 'next/server';
 import { isAdminRequest } from '@/core/auth/auth.server';
 import { signGuestToken } from '@/core/auth/guest.server';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
-import { getAppConfig } from '@/lib/config';
+import { getAppConfig, getAuthoritativeAppConfig } from '@/lib/config';
 import { MultiChannelMessagingProvider } from '@/features/broadcast';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
@@ -26,6 +26,7 @@ jest.mock('@/core/auth/auth.server', () => ({
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
+  getAuthoritativeAppConfig: jest.fn(),
 }));
 
 jest.mock('@/core/auth/guestInviteSession', () => ({
@@ -80,6 +81,11 @@ describe('POST /api/registry/contribute', () => {
     resetRateLimitsForTesting();
     (getAppConfig as jest.Mock).mockResolvedValue({
       modules: ['registry', 'groupGifting'],
+    });
+    (getAuthoritativeAppConfig as jest.Mock).mockResolvedValue({
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
     });
     (isAdminRequest as jest.Mock).mockResolvedValue(false);
     (getGuestInviteSession as jest.Mock).mockResolvedValue({
