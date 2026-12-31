@@ -1482,6 +1482,7 @@ describe('Setup API Route (/api/admin/setup)', () => {
         },
         data: {
           adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
+          adminSessionVersion: { increment: 1 },
           setupCompleted: false,
         },
       });
@@ -1507,6 +1508,7 @@ describe('Setup API Route (/api/admin/setup)', () => {
         data: {
           id: 'global',
           adminPasswordHash: expect.stringMatching(/^scrypt:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/),
+          adminSessionVersion: 2,
           setupCompleted: false,
         },
       });

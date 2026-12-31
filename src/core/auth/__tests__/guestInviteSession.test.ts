@@ -599,11 +599,13 @@ describe('guestInviteSession', () => {
       expect(verified?.code).toBe('NOID2026');
     });
 
-    it('reuses a matching verified guest_invite_session cookie instead of signing a new token', async () => {
+    it('rotates a matching verified guest_invite_session cookie by signing a fresh token with newer iat and active sv', async () => {
+      const priorIat = Date.now() - 5000;
       const existingToken = await signGuestInviteSessionToken({
         code: 'reuse2026',
         guestName: 'Alex & Sam',
-        iat: Date.now() - 5000,
+        sv: 2,
+        iat: priorIat,
         exp: Date.now() + 60_000,
       });
 
@@ -615,11 +617,15 @@ describe('guestInviteSession', () => {
       });
 
       const result = await issueGuestInviteSession(
-        { id: 'inv-reuse', code: 'REUSE2026', guestName: 'Alex & Sam' },
+        { id: 'inv-reuse', code: 'REUSE2026', guestName: 'Alex & Sam', sessionVersion: 2 },
         req
       );
 
-      expect(result.token).toBe(existingToken);
+      expect(result.token).not.toBe(existingToken);
+      const verified = await verifyGuestInviteSessionToken(result.token);
+      expect(verified?.code).toBe('REUSE2026');
+      expect(verified?.sv).toBe(2);
+      expect(verified?.iat).toBeGreaterThan(priorIat);
       expect(mockUpdateMany).toHaveBeenCalledTimes(1);
     });
 

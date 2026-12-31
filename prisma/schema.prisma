@@ -35,6 +35,8 @@ model AppConfig {
   photoAlbumUrl    String   @default("")
   autoApproveGuestPhotos   Boolean @default(false)
   guestPhotoQrTokenVersion Int     @default(1)
+  adminSessionVersion      Int     @default(1)
+  guestSessionVersion      Int     @default(1)
   faviconUrl       String   @default("/assets/favicon.png")
   ogImageUrl       String   @default("/images/sunset-embrace.jpg")
   brandMonogram    String?
@@ -288,6 +290,7 @@ model InvitationCode {
   seatNumber         Int?
   plusOneSeatNumbers Int[]         @default([])
   isSample           Boolean       @default(false)
+  sessionVersion     Int           @default(1)
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 

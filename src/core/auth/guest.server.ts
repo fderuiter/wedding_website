@@ -6,6 +6,7 @@ import {
   verifyEdgeTenantClaims,
 } from './tenantClaims';
 import {
+  clearSessionCookie,
   findVerifiedRequestCookie,
   getSessionCookieOptions,
   resolveSessionCookieName,
@@ -21,17 +22,33 @@ export function setGuestAuthCookie(
   req?: NextRequest | Request,
   maxAge: number = 7 * 24 * 60 * 60
 ): NextResponse {
+  if (maxAge === 0) {
+    return clearSessionCookie(response, GUEST_COOKIE, req);
+  }
   const cookieName = resolveSessionCookieName(GUEST_COOKIE, req);
   response.cookies.set(cookieName, token, getSessionCookieOptions(maxAge, req));
   return response;
 }
+
+export function clearGuestAuthCookie(
+  response: NextResponse,
+  req?: NextRequest | Request
+): NextResponse {
+  return clearSessionCookie(response, GUEST_COOKIE, req);
+}
+
 interface GuestTokenPayload {
   guest: boolean;
+  sv?: number;
   jti?: string;
   siteId?: string;
   subdomain?: string | null;
   iat?: number;
   exp?: number;
+}
+
+function resolveSigningSessionVersion(sv: unknown): number {
+  return typeof sv === 'number' && Number.isInteger(sv) && sv >= 1 ? sv : 1;
 }
 
 function createPerLoginTokenId(): string {
@@ -48,6 +65,7 @@ export async function signGuestToken(payload: GuestTokenPayload): Promise<string
   }
   const normalizedPayload: GuestTokenPayload = {
     ...payload,
+    sv: resolveSigningSessionVersion(payload.sv),
     jti: payload.jti ?? createPerLoginTokenId(),
     ...('subdomain' in payload && payload.subdomain !== undefined
       ? { subdomain: normalizeTenantSubdomain(payload.subdomain) }
@@ -132,6 +150,25 @@ export async function verifyCachedGuestCookieCandidate(
   return verifyGuestToken(cookieValue);
 }
 
+/**
+ * Reads and verifies the HMAC signature and expiration of the `guest_auth` cookie
+ * without performing database lookups (stateless check).
+ */
+export async function getRawSignedGuestSession(
+  req?: NextRequest
+): Promise<GuestTokenPayload | null> {
+  const verified = await findVerifiedRequestCookie(
+    GUEST_COOKIE,
+    req,
+    async (token) => {
+      const payload = await verifyCachedGuestCookieCandidate(token, req);
+      return payload && payload.guest === true ? payload : null;
+    },
+    { suppressErrors: true }
+  );
+  return verified?.payload ?? null;
+}
+
 export async function isGuestRequest(
   req?: NextRequest,
   options?: { edgeOnly?: boolean }
@@ -146,8 +183,26 @@ export async function isGuestRequest(
       }
 
       if (process.env.NEXT_RUNTIME !== 'edge' && !options?.edgeOnly) {
-        const { verifyNodeTenantClaims } = await import('./tenantClaims.node');
-        return (await verifyNodeTenantClaims(payload, req)) ? payload : null;
+        const [{ resolveVerifiedNodeTenantSession }, { isValidSessionVersion, resolveActiveTenantSessionVersion }] =
+          await Promise.all([
+            import('./tenantClaims.node'),
+            import('./sessionVersion.node'),
+          ]);
+        const verifiedTenant = await resolveVerifiedNodeTenantSession(payload, req);
+        if (!verifiedTenant) {
+          return null;
+        }
+        if (!isValidSessionVersion(payload.sv)) {
+          return null;
+        }
+        const activeVersion = await resolveActiveTenantSessionVersion(
+          'guest',
+          verifiedTenant.siteId
+        );
+        if (activeVersion === null || payload.sv !== activeVersion) {
+          return null;
+        }
+        return payload;
       }
 
       const requestSubdomain = await resolveEdgeRequestSubdomain(req);

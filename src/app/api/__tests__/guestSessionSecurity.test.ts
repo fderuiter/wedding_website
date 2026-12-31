@@ -24,6 +24,18 @@ import { subEventService } from '@/features/sub-events';
 
 jest.mock('@/lib/prisma', () => ({
   prisma: {
+    appConfig: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 'global',
+        adminSessionVersion: 1,
+        guestSessionVersion: 1,
+      }),
+      findFirst: jest.fn().mockResolvedValue({
+        id: 'global',
+        adminSessionVersion: 1,
+        guestSessionVersion: 1,
+      }),
+    },
     invitationCode: {
       findFirst: jest.fn(),
       findUnique: jest.fn(),

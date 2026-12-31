@@ -18,6 +18,7 @@ jest.mock('@/lib/prisma', () => ({
 
 jest.mock('@/lib/config', () => ({
   getAppConfig: jest.fn(),
+  getAuthoritativeAppConfig: jest.fn(),
 }));
 
 jest.mock('@/lib/guestPortalBootstrap', () => ({
@@ -28,7 +29,7 @@ jest.mock('@/lib/guestPortalBootstrap', () => ({
 import { NextRequest } from 'next/server';
 import { POST as nameLookupRoute } from '../route';
 import { prisma } from '@/lib/prisma';
-import { getAppConfig } from '@/lib/config';
+import { getAppConfig, getAuthoritativeAppConfig } from '@/lib/config';
 import { buildGuestWorkspaceBootstrap } from '@/lib/guestPortalBootstrap';
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import { signGuestToken, GUEST_COOKIE } from '@/core/auth/guest.server';
@@ -52,6 +53,11 @@ describe('POST /api/guest/name-lookup', () => {
     resetRateLimitsForTesting();
     mockGetAppConfig.mockResolvedValue({
       rsvpAccessMode: 'PASSCODE_AND_NAME',
+    });
+    (getAuthoritativeAppConfig as jest.Mock).mockResolvedValue({
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
     });
     mockBroadcastUpdateMany.mockResolvedValue({ count: 0 });
     mockAuthLockoutFindUnique.mockResolvedValue(null);

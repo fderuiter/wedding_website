@@ -438,7 +438,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
       expect((await uploadHandler(inviteUploadReq)).status).toBe(201);
     });
 
-    it('fails closed on prisma.appConfig database errors for QR exchange, getActivePhotoUploadSession, API guards, and /photos SSR checks while preserving admin and passcode guest sessions', async () => {
+    it('fails closed on prisma.appConfig database errors for QR exchange, getActivePhotoUploadSession, API guards, /photos SSR checks, and AppConfig-versioned admin/passcode sessions', async () => {
       const dbError = new Error('PostgreSQL connection refused');
       mockFindFirstAppConfig.mockRejectedValue(dbError);
 
@@ -501,7 +501,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
         'NEXT_REDIRECT:/guest/login?callbackUrl=%2Fphotos&clearPhotoSession=1'
       );
 
-      // 5. Admin and passcode guest sessions remain unaffected during DB outage
+      // 5. AppConfig-versioned admin and passcode guest sessions also fail closed during an AppConfig DB outage
       const adminToken = await signAdminToken({ isAdmin: true, iat: Date.now() });
       const adminUploadReq = new NextRequest('http://localhost:3000/api/guest/photos/upload', {
         method: 'POST',
@@ -510,7 +510,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
           cookie: `${ADMIN_COOKIE}=${adminToken}; ${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
         },
       });
-      expect((await uploadHandler(adminUploadReq)).status).toBe(201);
+      expect((await uploadHandler(adminUploadReq)).status).toBe(401);
 
       const guestToken = await signGuestToken({ guest: true, iat: Date.now() });
       const guestUploadReq = new NextRequest('http://localhost:3000/api/guest/photos/upload', {
@@ -520,7 +520,7 @@ describe('Middleware QR Token Exchange, Scope Isolation, and Token Rotation', ()
           cookie: `${GUEST_COOKIE}=${guestToken}; ${GUEST_PHOTO_COOKIE}=${v1PhotoSession}`,
         },
       });
-      expect((await uploadHandler(guestUploadReq)).status).toBe(201);
+      expect((await uploadHandler(guestUploadReq)).status).toBe(401);
     });
   });
 });

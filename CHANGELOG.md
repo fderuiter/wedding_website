@@ -16,7 +16,16 @@ Release entries distinguish between:
 
 ## [Unreleased]
 
-> **Adopter Action Required**: Yes (Git-clone deployments using `docker-compose.ghcr.yml` must replace `WEDDING_IMAGE_TAG` with required `WEDDING_IMAGE_REF`, e.g., `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` or `WEDDING_IMAGE_REF=:v2.1.0`; GitHub Release `docker-compose.ghcr.yml` assets are now pinned to the immutable OCI index digest automatically)
+> **Adopter Action Required**: Yes (Git-clone deployments using `docker-compose.ghcr.yml` must replace `WEDDING_IMAGE_TAG` with required `WEDDING_IMAGE_REF`, e.g., `WEDDING_IMAGE_REF=@sha256:<64-hex-digest>` or `WEDDING_IMAGE_REF=:v2.1.0`; GitHub Release `docker-compose.ghcr.yml` assets are now pinned to the immutable OCI index digest automatically; apply Prisma migration `20261214000300_add_session_version_counters` for server-side session token revocation and rotation)
+
+### 🚀 Application Changes
+
+- Implemented server-side session token revocation and login rotation across admin (`admin_auth`), guest passcode (`guest_auth`), and household invitation (`guest_invite_session`) sessions using monotonic session version (`sv`) claims validated in Node runtime while keeping `src/proxy.ts` strictly Edge-safe.
+- Updated `POST /api/admin/login`, `POST /api/guest/login`, and `issueGuestInviteSession` to always mint fresh tokens on re-authentication, `POST /api/admin/logout` and admin password bootstrap/change (`POST /api/admin/setup`) to increment `AppConfig.adminSessionVersion` and invalidate config cache, and `DELETE /api/guest/session` / `DELETE /api/registry/session` to increment `InvitationCode.sessionVersion` (with optional `?scope=all|passcode` or `?revokePasscode=1` on `DELETE /api/guest/session` to revoke `guest_auth` passcode sessions).
+
+### 🗄️ Schema Changes
+
+- Added additive N-1 compatible Prisma migration `20261214000300_add_session_version_counters` adding `AppConfig.adminSessionVersion`, `AppConfig.guestSessionVersion`, and `InvitationCode.sessionVersion` integer columns (default `1`).
 
 ### 🐳 Deployment & Infrastructure Changes
 

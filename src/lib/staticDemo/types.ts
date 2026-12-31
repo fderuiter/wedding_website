@@ -131,6 +131,8 @@ export interface DemoAppConfigRecord {
   showAddToCalendar: boolean;
   autoApproveGuestPhotos: boolean;
   guestPhotoQrTokenVersion: number;
+  adminSessionVersion?: number;
+  guestSessionVersion?: number;
   setupCompleted: boolean;
   rsvpOpen: boolean;
   rsvpDeadlineDate: string;

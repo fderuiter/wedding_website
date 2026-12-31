@@ -584,7 +584,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
       await expect(isAdminRequest(singleSiteReq)).resolves.toBe(true);
     });
 
-    it('reuses valid same-tenant cookies on re-login, mints fresh tenant-stamped cookies across tenants, and clears cross-tenant cookies on GET /api/guest/session', async () => {
+    it('rotates valid same-tenant cookies on re-login, mints fresh tenant-stamped cookies across tenants, and clears cross-tenant cookies on GET /api/guest/session', async () => {
       const aliceAdminToken = await signAdminToken({
         isAdmin: true,
         siteId: 'site-alice',
@@ -609,7 +609,7 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
         exp: Date.now() + 60_000,
       });
 
-      // Same-tenant re-login on alice.wedding.example preserves existing cookies
+      // Same-tenant re-login on alice.wedding.example rotates cookies while preserving tenant claims
       const sameTenantAdminRes = await postAdminLogin(
         new NextRequest('http://alice.wedding.example/api/admin/login', {
           method: 'POST',
@@ -621,9 +621,12 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           body: JSON.stringify({ password: 'secret' }),
         })
       );
-      expect(extractSetCookieToken(sameTenantAdminRes.headers.get('set-cookie'), ADMIN_COOKIE)).toBe(
-        aliceAdminToken
+      const rotatedAdminToken = extractSetCookieToken(
+        sameTenantAdminRes.headers.get('set-cookie'),
+        ADMIN_COOKIE
       );
+      expect(rotatedAdminToken).toBeTruthy();
+      expect(rotatedAdminToken).not.toBe(aliceAdminToken);
 
       const sameTenantGuestRes = await postGuestLogin(
         new NextRequest('http://alice.wedding.example/api/guest/login', {
@@ -636,9 +639,12 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           body: JSON.stringify({ passcode: 'shared-guest-passcode-123' }),
         })
       );
-      expect(extractSetCookieToken(sameTenantGuestRes.headers.get('set-cookie'), GUEST_COOKIE)).toBe(
-        aliceGuestToken
+      const rotatedGuestToken = extractSetCookieToken(
+        sameTenantGuestRes.headers.get('set-cookie'),
+        GUEST_COOKIE
       );
+      expect(rotatedGuestToken).toBeTruthy();
+      expect(rotatedGuestToken).not.toBe(aliceGuestToken);
 
       (prisma.invitationCode.findUnique as jest.Mock).mockResolvedValue({
         id: 'inv-shared',
@@ -664,9 +670,12 @@ describe('Multisite Cookie Claims, Forged Header Defenses & Metadata Host Trust'
           body: JSON.stringify({ code: 'SHARED01' }),
         })
       );
-      expect(
-        extractSetCookieToken(sameTenantValidateRes.headers.get('set-cookie'), GUEST_INVITE_COOKIE)
-      ).toBe(aliceInviteToken);
+      const rotatedInviteToken = extractSetCookieToken(
+        sameTenantValidateRes.headers.get('set-cookie'),
+        GUEST_INVITE_COOKIE
+      );
+      expect(rotatedInviteToken).toBeTruthy();
+      expect(rotatedInviteToken).not.toBe(aliceInviteToken);
 
       // GET /api/guest/session accepts Alice cookies on Alice tenant and rejects/clears on Bob tenant
       const aliceSessionRes = await getGuestSession(

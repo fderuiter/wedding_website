@@ -35,6 +35,7 @@ import {
   setAdminAuthCookie,
   signAdminToken,
 } from '@/core/auth/auth.server';
+import { getSigningTenantSessionVersion } from '@/core/auth/sessionVersion.node';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import { MAX_PASSWORD_LENGTH, hashPassword, verifyPassword } from '@/utils/password';
 import { timingSafeEqualJS } from '@/utils/crypto';
@@ -400,9 +401,10 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
           ? body.setupCompleted
           : isSetupCompleted(config);
       const tenantClaims = await resolveTenantClaimsForSigning(req, config);
+      const sv = await getSigningTenantSessionVersion('admin', config);
       const iat = Date.now();
       const exp = iat + 60 * 60 * 8 * 1000;
-      const token = await signAdminToken({ isAdmin: true, ...tenantClaims, iat, exp });
+      const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
       const response = NextResponse.json({
         success: true,
         initialized: true,
@@ -421,27 +423,38 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     }
 
     // Auth-only check for step 1 (atomically persists bootstrapped adminPasswordHash if created via ADMIN_SETUP_TOKEN)
+    let nextAdminSessionVersion: number | undefined;
     if (bootstrappedPasswordHash) {
       if (freshConfigRow) {
         const updated = await prisma.appConfig.updateMany({
           where: buildBootstrapAppConfigWhere(targetId, freshConfigRow),
           data: {
             adminPasswordHash: bootstrappedPasswordHash,
+            adminSessionVersion: { increment: 1 },
             setupCompleted: false,
           },
         });
         if (updated.count === 0) {
           throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
         }
+        const prevVersion =
+          typeof freshConfigRow.adminSessionVersion === 'number' &&
+          Number.isInteger(freshConfigRow.adminSessionVersion) &&
+          freshConfigRow.adminSessionVersion >= 1
+            ? freshConfigRow.adminSessionVersion
+            : 1;
+        nextAdminSessionVersion = prevVersion + 1;
       } else {
         try {
           await prisma.appConfig.create({
             data: {
               id: targetId,
               adminPasswordHash: bootstrappedPasswordHash,
+              adminSessionVersion: 2,
               setupCompleted: false,
             },
           });
+          nextAdminSessionVersion = 2;
         } catch (err) {
           if (isPrismaUniqueConstraintError(err)) {
             throw new ApiError(403, 'Setup token is no longer accepted after initial setup.');
@@ -455,9 +468,11 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       });
     }
     const tenantClaims = await resolveTenantClaimsForSigning(req, config);
+    const sv =
+      nextAdminSessionVersion ?? (await getSigningTenantSessionVersion('admin', config));
     const iat = Date.now();
     const exp = iat + 60 * 60 * 8 * 1000;
-    const token = await signAdminToken({ isAdmin: true, ...tenantClaims, iat, exp });
+    const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
     const completed = isSetupCompleted(config);
     const response = NextResponse.json({
       success: true,
@@ -749,6 +764,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
         data: {
           ...(updatePayload as Prisma.AppConfigUpdateManyMutationInput),
           adminPasswordHash: bootstrappedPasswordHash,
+          adminSessionVersion: { increment: 1 },
         },
       });
       if (updated.count === 0) {
@@ -768,6 +784,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
             id: targetId,
             ...fullDbPayload,
             adminPasswordHash: bootstrappedPasswordHash,
+            adminSessionVersion: 2,
           },
         });
       } catch (err) {
@@ -827,9 +844,10 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const tenantClaims = await resolveTenantClaimsForSigning(req, parsedUpdatedConfig);
+  const sv = await getSigningTenantSessionVersion('admin', parsedUpdatedConfig);
   const iat = Date.now();
   const exp = iat + 60 * 60 * 8 * 1000;
-  const token = await signAdminToken({ isAdmin: true, ...tenantClaims, iat, exp });
+  const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
 
   const response = NextResponse.json({
     success: true,

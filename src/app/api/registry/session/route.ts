@@ -6,6 +6,7 @@ import {
   GUEST_INVITE_COOKIE,
 } from '@/core/auth/guestInviteSession';
 import { isGuestRequest } from '@/core/auth/guest.server';
+import { incrementInvitationSessionVersion } from '@/core/auth/sessionVersion.node';
 import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
@@ -45,7 +46,13 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 });
 
 export const DELETE = withApiMiddleware(async (request: NextRequest) => {
-  const hasPasscodeSession = await isGuestRequest(request);
+  const [activeInvite, hasPasscodeSession] = await Promise.all([
+    getGuestInviteSession(request),
+    isGuestRequest(request),
+  ]);
+  if (activeInvite?.code) {
+    await incrementInvitationSessionVersion(activeInvite.code);
+  }
   const response = NextResponse.json({
     isVerified: false,
     invitationCode: null,

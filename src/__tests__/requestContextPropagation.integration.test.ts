@@ -307,7 +307,7 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
     resetCounters();
   });
 
-  it('keeps signed client cookie payload strictly limited to code, guestName, iat, and exp', async () => {
+  it('keeps signed client cookie payload strictly limited to code, guestName, iat, exp, and sv', async () => {
     const token = await signGuestInviteSessionToken({
       code: 'MINIMAL26',
       guestName: 'Morgan Household',
@@ -321,7 +321,7 @@ describe('Per-request context propagation, guest session hydration, and AppConfi
 
     const [encodedPayload] = token.split('.');
     const decoded = JSON.parse(base64urlDecode(encodedPayload)) as Record<string, unknown>;
-    expect(Object.keys(decoded).sort()).toEqual(['code', 'exp', 'guestName', 'iat']);
+    expect(Object.keys(decoded).sort()).toEqual(['code', 'exp', 'guestName', 'iat', 'sv']);
   });
 
   it('GET /api/schedule verifies cookie once and runs 1 InvitationCode select and 1 AppConfig select/parse', async () => {

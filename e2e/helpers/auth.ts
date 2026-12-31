@@ -67,7 +67,7 @@ function resolveCookieOrigins(extraOrigins?: string[]): string[] {
   return Array.from(new Set([...DEFAULT_E2E_ORIGINS, ...extraOrigins]));
 }
 
-export function generateGuestCookieValue(): string {
+export function generateGuestCookieValue(options?: { sv?: number }): string {
   const secret = process.env.GUEST_SESSION_SECRET || DEFAULT_E2E_GUEST_SESSION_SECRET;
   const passcode = process.env.GUEST_PASSCODE || DEFAULT_E2E_GUEST_PASSCODE;
   if (secret === passcode) {
@@ -80,12 +80,17 @@ export function generateGuestCookieValue(): string {
       guest: true,
       iat: now,
       exp: now + SESSION_TTL_MS,
+      sv: options?.sv ?? 1,
     },
     secret
   );
 }
 
-export function generateGuestInviteSessionCookieValue(code: string, guestName: string): string {
+export function generateGuestInviteSessionCookieValue(
+  code: string,
+  guestName: string,
+  options?: { sv?: number }
+): string {
   const secret = process.env.GUEST_SESSION_SECRET || DEFAULT_E2E_GUEST_SESSION_SECRET;
   const passcode = process.env.GUEST_PASSCODE || DEFAULT_E2E_GUEST_PASSCODE;
   if (secret === passcode) {
@@ -99,12 +104,13 @@ export function generateGuestInviteSessionCookieValue(code: string, guestName: s
       guestName,
       iat: now,
       exp: now + SESSION_TTL_MS,
+      sv: options?.sv ?? 1,
     },
     secret
   );
 }
 
-export function generateAdminCookieValue(): string {
+export function generateAdminCookieValue(options?: { sv?: number }): string {
   const rawAdminPassword = process.env.ADMIN_PASSWORD || DEFAULT_E2E_ADMIN_PASSWORD;
   if (!rawAdminPassword) {
     throw new Error('Admin auth secret is not configured');
@@ -117,6 +123,7 @@ export function generateAdminCookieValue(): string {
       isAdmin: true,
       iat: now,
       exp: now + SESSION_TTL_MS,
+      sv: options?.sv ?? 1,
     },
     secret
   );

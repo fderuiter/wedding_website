@@ -1,6 +1,8 @@
 const DEMO_REDACTED_APP_CONFIG_KEYS = new Set<string>([
   'autoApproveGuestPhotos',
   'guestPhotoQrTokenVersion',
+  'adminSessionVersion',
+  'guestSessionVersion',
   'rsvpOpen',
   'rsvpGracePeriodHours',
   'emailProvider',

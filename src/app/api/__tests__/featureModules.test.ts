@@ -3,16 +3,24 @@ import { GET as mediaGET } from '@/app/api/media/route';
 import { DELETE as mediaItemDELETE } from '@/app/api/media/[id]/route';
 import { registryGetItemsGET as registryGET, registryContributePOST as contributePOST } from '@/features/registry';
 import { ADMIN_COOKIE, signAdminToken } from '@/core/auth/auth.server';
-import { getAppConfig } from '@/lib/config';
+import { getAppConfig, getAuthoritativeAppConfig } from '@/lib/config';
 import { NextRequest } from 'next/server';
 
 jest.mock('@/lib/config');
 
 describe('API Route Behavior for Disabled Feature Modules', () => {
   const mockGetAppConfig = getAppConfig as jest.MockedFunction<typeof getAppConfig>;
+  const mockGetAuthoritativeAppConfig = getAuthoritativeAppConfig as jest.MockedFunction<
+    typeof getAuthoritativeAppConfig
+  >;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetAuthoritativeAppConfig.mockResolvedValue({
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
+    } as any);
   });
 
   describe('Weather API (/api/weather)', () => {
