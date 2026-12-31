@@ -1,9 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import InteractiveTimeline, {
-  type ScheduleRsvpStatusInfo,
-} from '@/components/schedule/InteractiveTimeline';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type SubmitEvent,
+} from 'react';
+import dynamic from 'next/dynamic';
+import type { ScheduleRsvpStatusInfo } from '@/components/schedule/InteractiveTimeline';
 import { Button } from '@/components/ui/Button';
 import { useDirtyConfirmClose } from '@/components/ui/Dialog';
 import { FormGroup, FormMessage, Input, Label, focusFirstInvalidControl } from '@/components/ui/forms';
@@ -15,7 +22,7 @@ import {
   getSafeHostPhoneLink,
 } from '@/components/guest/GuestHelpModal';
 import { GuestHouseholdUnlockPanel } from '@/components/guest/GuestHouseholdUnlockPanel';
-import { HouseholdRsvpWorkspace } from '@/components/guest/HouseholdRsvpWorkspace';
+import type { HouseholdRsvpWorkspaceProps } from '@/components/guest/HouseholdRsvpWorkspace';
 import { LiveStatusRegion } from '@/components/ui/LiveStatusRegion';
 import { useTheme } from '@/components/ThemeProvider';
 import { useFocusHandoff } from '@/hooks/useFocusHandoff';
@@ -23,6 +30,99 @@ import { useGuestAddressPortal, type AddressFormData } from '@/hooks/useGuestAdd
 import type { HomepageScheduleSessionSnapshot } from '@/types/guestBootstrap';
 import { formatFriendlyTimezone } from '@/utils/dateTime';
 import { useIsAnyGuestDraftDirty } from '@/utils/guestDraftSync';
+
+function HouseholdRsvpWorkspaceLoading() {
+  return (
+    <div
+      className="py-12 min-h-[260px] flex flex-col items-center justify-center gap-3"
+      role="status"
+      aria-live="polite"
+      data-testid="guest-rsvp-workspace-loading"
+    >
+      <Icon
+        name="Loader2"
+        className="animate-spin h-7 w-7 text-[var(--color-primary-text)] dark:text-red-300"
+        aria-hidden="true"
+      />
+      <p className="text-sm font-medium text-gray-600 dark:text-zinc-300">
+        Loading your household RSVPs...
+      </p>
+    </div>
+  );
+}
+
+function PublicScheduleLoading() {
+  return (
+    <div
+      className="py-12 min-h-[220px] flex flex-col items-center justify-center gap-3"
+      role="status"
+      aria-live="polite"
+      data-testid="guest-public-schedule-loading"
+    >
+      <Icon
+        name="Loader2"
+        className="animate-spin h-7 w-7 text-[var(--color-primary-text)] dark:text-red-300"
+        aria-hidden="true"
+      />
+      <p className="text-sm font-medium text-gray-600 dark:text-zinc-300">
+        Loading wedding schedule...
+      </p>
+    </div>
+  );
+}
+
+const HouseholdRsvpWorkspace = dynamic<HouseholdRsvpWorkspaceProps>(
+  () =>
+    import('@/components/guest/HouseholdRsvpWorkspace').then(
+      (mod) => mod.HouseholdRsvpWorkspace
+    ),
+  {
+    ssr: false,
+    loading: () => <HouseholdRsvpWorkspaceLoading />,
+  }
+);
+
+const InteractiveTimeline = dynamic(
+  () => import('@/components/schedule/InteractiveTimeline'),
+  {
+    ssr: false,
+    loading: () => <PublicScheduleLoading />,
+  }
+);
+
+let hasPrefetchedHouseholdRsvpWorkspace = false;
+let householdRsvpWorkspacePrefetchPromise: Promise<unknown> | null = null;
+
+function preloadHouseholdRsvpWorkspace(): Promise<unknown> | null {
+  if (hasPrefetchedHouseholdRsvpWorkspace && householdRsvpWorkspacePrefetchPromise) {
+    return householdRsvpWorkspacePrefetchPromise;
+  }
+  hasPrefetchedHouseholdRsvpWorkspace = true;
+  householdRsvpWorkspacePrefetchPromise = import(
+    '@/components/guest/HouseholdRsvpWorkspace'
+  ).catch(() => {
+    hasPrefetchedHouseholdRsvpWorkspace = false;
+    householdRsvpWorkspacePrefetchPromise = null;
+  });
+  return householdRsvpWorkspacePrefetchPromise;
+}
+
+let hasPrefetchedInteractiveTimeline = false;
+let interactiveTimelinePrefetchPromise: Promise<unknown> | null = null;
+
+function preloadInteractiveTimeline(): Promise<unknown> | null {
+  if (hasPrefetchedInteractiveTimeline && interactiveTimelinePrefetchPromise) {
+    return interactiveTimelinePrefetchPromise;
+  }
+  hasPrefetchedInteractiveTimeline = true;
+  interactiveTimelinePrefetchPromise = import(
+    '@/components/schedule/InteractiveTimeline'
+  ).catch(() => {
+    hasPrefetchedInteractiveTimeline = false;
+    interactiveTimelinePrefetchPromise = null;
+  });
+  return interactiveTimelinePrefetchPromise;
+}
 
 interface GuestPortalClientProps {
   preloadedSession?: HomepageScheduleSessionSnapshot | null;
@@ -76,6 +176,50 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   const fullNameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const urlCode = new URLSearchParams(window.location.search).get('code');
+    if (urlCode && urlCode.trim()) {
+      void preloadHouseholdRsvpWorkspace();
+    }
+  }, []);
+
+  const handleUnlockInputFocusCapture = useCallback((event: FocusEvent<HTMLDivElement>) => {
+    if (event.target instanceof HTMLInputElement) {
+      void preloadHouseholdRsvpWorkspace();
+    }
+  }, []);
+
+  const handleCodeChange = useCallback(
+    (nextCode: string) => {
+      void preloadHouseholdRsvpWorkspace();
+      setCode(nextCode);
+    },
+    [setCode]
+  );
+
+  const handleValidateCodeWithPreload = useCallback(
+    (e?: SubmitEvent<HTMLFormElement>, explicitCode?: string) => {
+      void preloadHouseholdRsvpWorkspace();
+      return handleValidateCode(e, explicitCode);
+    },
+    [handleValidateCode]
+  );
+
+  const handleLookupByNameWithPreload = useCallback(
+    (rawFullName: string, rawVerifier?: string) => {
+      void preloadHouseholdRsvpWorkspace();
+      return handleLookupByName(rawFullName, rawVerifier);
+    },
+    [handleLookupByName]
+  );
+
+  const handleSwitchHouseholdPreloadIntent = useCallback(() => {
+    if (state.hasPasscodeSession) {
+      void preloadInteractiveTimeline();
+    }
+  }, [state.hasPasscodeSession]);
+
+  useEffect(() => {
     if (addressSaveFailureSeq === 0 || !state.error) return;
     const focused = focusFirstInvalidControl(addressFormRef.current);
     if (!focused) {
@@ -84,6 +228,9 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   }, [addressSaveFailureSeq, requestFocusHandoff, state.error]);
 
   const onSwitchHouseholdClick = useCallback(async () => {
+    if (state.hasPasscodeSession) {
+      void preloadInteractiveTimeline();
+    }
     await handleSwitchHousehold();
     if (!toastContext) {
       setFallbackSwitchStatus(
@@ -93,7 +240,7 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
     requestFocusHandoff(
       () => fullNameInputRef.current ?? codeInputRef.current ?? '#guest-full-name-input'
     );
-  }, [handleSwitchHousehold, requestFocusHandoff, toastContext]);
+  }, [handleSwitchHousehold, requestFocusHandoff, state.hasPasscodeSession, toastContext]);
 
   const handleRequestSwitchHousehold = useDirtyConfirmClose(
     isAnyDraftDirty,
@@ -169,43 +316,48 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
   if (!isAuthenticated) {
     const isPasscodeVisitor = sessionType === 'passcode' || state.hasPasscodeSession;
     const codeEntryCard = (
-      <GuestHouseholdUnlockPanel
-        variant="card"
-        heading="Guest RSVP & Address Portal"
-        headingLevel="h1"
-        recoveryHeadingLevel="h2"
-        description={({ canUseNameLookup, isPasscodeVisitor: hasPasscode }) =>
-          hasPasscode && canUseNameLookup
-            ? 'You are signed in with the shared website passcode. Look up your household by name or enter your personal invitation code to unlock RSVPs, meal selections, and mailing address updates.'
-            : hasPasscode
-              ? 'You are signed in with the shared website passcode. Enter your personal household invitation code to unlock RSVPs, meal selections, private events, and mailing address updates.'
-              : canUseNameLookup
-                ? 'Look up your household by name or enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
-                : 'Enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
-        }
-        submitLabel="Access Guest Portal"
-        code={code}
-        onCodeChange={setCode}
-        error={error}
-        status={status}
-        codeGuidance={codeGuidance}
-        sessionType={sessionType}
-        hasPasscodeSession={state.hasPasscodeSession}
-        isValidating={isValidating}
-        onValidateCode={handleValidateCode}
-        onLookupByName={handleLookupByName}
-        onClearAuthError={clearAuthError}
-        onRetry={handleRetry}
-        codeInputRef={codeInputRef}
-        fullNameInputRef={fullNameInputRef}
-        topContent={
-          !toastContext ? (
-            <LiveStatusRegion data-testid="guest-portal-switch-status">
-              {fallbackSwitchStatus}
-            </LiveStatusRegion>
-          ) : undefined
-        }
-      />
+      <div
+        className="w-full flex justify-center"
+        onFocusCapture={handleUnlockInputFocusCapture}
+      >
+        <GuestHouseholdUnlockPanel
+          variant="card"
+          heading="Guest RSVP & Address Portal"
+          headingLevel="h1"
+          recoveryHeadingLevel="h2"
+          description={({ canUseNameLookup, isPasscodeVisitor: hasPasscode }) =>
+            hasPasscode && canUseNameLookup
+              ? 'You are signed in with the shared website passcode. Look up your household by name or enter your personal invitation code to unlock RSVPs, meal selections, and mailing address updates.'
+              : hasPasscode
+                ? 'You are signed in with the shared website passcode. Enter your personal household invitation code to unlock RSVPs, meal selections, private events, and mailing address updates.'
+                : canUseNameLookup
+                  ? 'Look up your household by name or enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
+                  : 'Enter your personal invitation code to RSVP to your wedding events and share or update your postal mailing address.'
+          }
+          submitLabel="Access Guest Portal"
+          code={code}
+          onCodeChange={handleCodeChange}
+          error={error}
+          status={status}
+          codeGuidance={codeGuidance}
+          sessionType={sessionType}
+          hasPasscodeSession={state.hasPasscodeSession}
+          isValidating={isValidating}
+          onValidateCode={handleValidateCodeWithPreload}
+          onLookupByName={handleLookupByNameWithPreload}
+          onClearAuthError={clearAuthError}
+          onRetry={handleRetry}
+          codeInputRef={codeInputRef}
+          fullNameInputRef={fullNameInputRef}
+          topContent={
+            !toastContext ? (
+              <LiveStatusRegion data-testid="guest-portal-switch-status">
+                {fallbackSwitchStatus}
+              </LiveStatusRegion>
+            ) : undefined
+          }
+        />
+      </div>
     );
 
     if (isPasscodeVisitor) {
@@ -313,6 +465,9 @@ function GuestAddressPageInner({ preloadedSession }: GuestPortalClientProps) {
               variant="outline"
               size="sm"
               onClick={handleRequestSwitchHousehold}
+              onPointerEnter={handleSwitchHouseholdPreloadIntent}
+              onMouseEnter={handleSwitchHouseholdPreloadIntent}
+              onFocus={handleSwitchHouseholdPreloadIntent}
               data-testid="guest-switch-household-button"
             >
               Switch Household

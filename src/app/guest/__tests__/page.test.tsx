@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { ReactNode } from 'react';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
@@ -1871,6 +1874,260 @@ describe('GuestAddressPage (/guest)', () => {
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Save Mailing Address/i })).toBeDisabled();
       expect(document.activeElement).toBe(heading);
+    });
+  });
+});
+
+describe('GuestPortalClient dynamic split, accessible placeholders, and intent preload', () => {
+  beforeEach(() => {
+    global.fetch = globalFetch;
+    globalFetch.mockReset();
+    mockAddToast.mockReset();
+    window.history.pushState({}, '', '/guest');
+  });
+
+  it('registers HouseholdRsvpWorkspace and InteractiveTimeline behind next/dynamic with ssr: false and type-only ScheduleRsvpStatusInfo import', () => {
+    const portalSource = fs.readFileSync(
+      path.join(process.cwd(), 'src/app/guest/GuestPortalClient.tsx'),
+      'utf8'
+    );
+
+    expect(portalSource).toContain("import dynamic from 'next/dynamic'");
+    expect(portalSource).toContain(
+      "import type { ScheduleRsvpStatusInfo } from '@/components/schedule/InteractiveTimeline'"
+    );
+    expect(portalSource).toContain("import('@/components/guest/HouseholdRsvpWorkspace')");
+    expect(portalSource).toContain("import('@/components/schedule/InteractiveTimeline')");
+    expect(portalSource).toMatch(/ssr:\s*false/);
+
+    const staticRuntimeImportSpecifiers = Array.from(
+      portalSource.matchAll(/^\s*import\s+(?!type\b)[\s\S]*?\sfrom\s+['"]([^'"]+)['"]/gm),
+      (match) => match[1]
+    );
+
+    for (const specifier of staticRuntimeImportSpecifiers) {
+      expect(specifier).not.toContain('HouseholdRsvpWorkspace');
+      expect(specifier).not.toContain('useScheduleRsvpManager');
+      expect(specifier).not.toContain('InteractiveTimeline');
+    }
+
+    expect(portalSource).toContain('function preloadHouseholdRsvpWorkspace()');
+    expect(portalSource).toContain('function preloadInteractiveTimeline()');
+    expect(portalSource).toMatch(
+      /\.catch\(\(\)\s*=>\s*\{[\s\S]*?hasPrefetchedHouseholdRsvpWorkspace\s*=\s*false;[\s\S]*?householdRsvpWorkspacePrefetchPromise\s*=\s*null;[\s\S]*?\}\)/
+    );
+    expect(portalSource).toMatch(
+      /\.catch\(\(\)\s*=>\s*\{[\s\S]*?hasPrefetchedInteractiveTimeline\s*=\s*false;[\s\S]*?interactiveTimelinePrefetchPromise\s*=\s*null;[\s\S]*?\}\)/
+    );
+  });
+
+  it('configures ssr: false and accessible layout-shift-safe loading placeholders for both dynamic views', async () => {
+    const capturedRegistrations: Array<{
+      loaderSource: string;
+      options?: { ssr?: boolean; loading?: () => ReactNode };
+    }> = [];
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('next/dynamic', () => ({
+        __esModule: true,
+        default: (
+          loader: () => Promise<unknown>,
+          options?: { ssr?: boolean; loading?: () => ReactNode }
+        ) => {
+          capturedRegistrations.push({
+            loaderSource: loader.toString(),
+            options,
+          });
+          return function MockDynamicComponent() {
+            return null;
+          };
+        },
+      }));
+
+      await import('../GuestPortalClient');
+    });
+
+    const rsvpRegistration = capturedRegistrations.find((entry) =>
+      entry.loaderSource.includes('HouseholdRsvpWorkspace')
+    );
+    const timelineRegistration = capturedRegistrations.find((entry) =>
+      entry.loaderSource.includes('InteractiveTimeline')
+    );
+
+    expect(rsvpRegistration?.options?.ssr).toBe(false);
+    expect(typeof rsvpRegistration?.options?.loading).toBe('function');
+    expect(timelineRegistration?.options?.ssr).toBe(false);
+    expect(typeof timelineRegistration?.options?.loading).toBe('function');
+
+    const { unmount: unmountRsvpLoading } = render(
+      <>{rsvpRegistration?.options?.loading?.()}</>
+    );
+    const rsvpPlaceholder = screen.getByTestId('guest-rsvp-workspace-loading');
+    expect(rsvpPlaceholder).toHaveAttribute('role', 'status');
+    expect(rsvpPlaceholder).toHaveAttribute('aria-live', 'polite');
+    expect(rsvpPlaceholder.className).toMatch(/min-h-\[/);
+    expect(rsvpPlaceholder).toHaveTextContent(/Loading your household RSVPs/i);
+    unmountRsvpLoading();
+
+    const { unmount: unmountScheduleLoading } = render(
+      <>{timelineRegistration?.options?.loading?.()}</>
+    );
+    const schedulePlaceholder = screen.getByTestId('guest-public-schedule-loading');
+    expect(schedulePlaceholder).toHaveAttribute('role', 'status');
+    expect(schedulePlaceholder).toHaveAttribute('aria-live', 'polite');
+    expect(schedulePlaceholder.className).toMatch(/min-h-\[/);
+    expect(schedulePlaceholder).toHaveTextContent(/Loading wedding schedule/i);
+    unmountScheduleLoading();
+  });
+
+  it('idempotently caches preloadHouseholdRsvpWorkspace and retries after a transient chunk load failure', async () => {
+    let importAttempts = 0;
+
+    globalFetch.mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ success: false, error: 'Unauthorized' }),
+    });
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('next/dynamic', () => ({
+        __esModule: true,
+        default: () =>
+          function MockDynamicView() {
+            return null;
+          },
+      }));
+
+      jest.doMock('@/components/guest/HouseholdRsvpWorkspace', () => {
+        importAttempts += 1;
+        if (importAttempts === 1) {
+          throw new Error('Transient RSVP chunk load error');
+        }
+        return {
+          __esModule: true,
+          HouseholdRsvpWorkspace: () => null,
+        };
+      });
+
+      const { default: IsolatedGuestPortalClient } = await import('../GuestPortalClient');
+      render(<IsolatedGuestPortalClient />);
+
+      const codeInput = await screen.findByLabelText('Invitation Code');
+
+      // 1st unlock intent (focus) triggers attempt #1 which fails and resets guard flag
+      fireEvent.focus(codeInput);
+      await waitFor(() => {
+        expect(importAttempts).toBe(1);
+      });
+
+      // 2nd unlock intent (typing) retries because the failed attempt reset the guard flag
+      fireEvent.change(codeInput, { target: { value: 'RETRY26' } });
+      await waitFor(() => {
+        expect(importAttempts).toBe(2);
+      });
+
+      // Subsequent unlock intent (typing again / submit) reuses cached promise without a 3rd attempt
+      fireEvent.change(codeInput, { target: { value: 'RETRY26A' } });
+      fireEvent.click(screen.getByRole('button', { name: /Access Guest Portal/i }));
+      await waitFor(() => {
+        expect(globalFetch).toHaveBeenCalled();
+      });
+      expect(importAttempts).toBe(2);
+    });
+  });
+
+  it('prefetches HouseholdRsvpWorkspace on mount when ?code= pre-authentication starts', async () => {
+    let importAttempts = 0;
+    window.history.pushState({}, '', '/guest?code=PREFETCH26');
+
+    globalFetch.mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, error: 'Invalid code' }),
+    });
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('next/dynamic', () => ({
+        __esModule: true,
+        default: () =>
+          function MockDynamicView() {
+            return null;
+          },
+      }));
+
+      jest.doMock('@/components/guest/HouseholdRsvpWorkspace', () => {
+        importAttempts += 1;
+        return {
+          __esModule: true,
+          HouseholdRsvpWorkspace: () => null,
+        };
+      });
+
+      const { default: IsolatedGuestPortalClient } = await import('../GuestPortalClient');
+      render(<IsolatedGuestPortalClient />);
+
+      await waitFor(() => {
+        expect(importAttempts).toBe(1);
+      });
+    });
+  });
+
+  it('idempotently caches preloadInteractiveTimeline and retries after a transient chunk load failure for passcode sessions', async () => {
+    let timelineImportAttempts = 0;
+
+    await jest.isolateModulesAsync(async () => {
+      jest.doMock('next/dynamic', () => ({
+        __esModule: true,
+        default: () =>
+          function MockDynamicView() {
+            return null;
+          },
+      }));
+
+      jest.doMock('@/components/schedule/InteractiveTimeline', () => {
+        timelineImportAttempts += 1;
+        if (timelineImportAttempts === 1) {
+          throw new Error('Transient timeline chunk load error');
+        }
+        return {
+          __esModule: true,
+          default: () => null,
+        };
+      });
+
+      const { default: IsolatedGuestPortalClient } = await import('../GuestPortalClient');
+      render(
+        <IsolatedGuestPortalClient
+          preloadedSession={{
+            isGuest: true,
+            invitationCode: 'PASSCODE26',
+            guestName: 'Alex Morgan',
+            householdName: 'Morgan Household',
+            members: [],
+            rsvpDraft: null,
+            schedule: null,
+            hasPasscodeSession: true,
+          }}
+        />
+      );
+
+      const switchBtn = await screen.findByTestId('guest-switch-household-button');
+
+      // 1st intent (pointerEnter) triggers attempt #1 which fails and resets guard flag
+      fireEvent.pointerEnter(switchBtn);
+      await waitFor(() => {
+        expect(timelineImportAttempts).toBe(1);
+      });
+
+      // 2nd intent (mouseEnter) retries because the failed attempt reset the guard flag
+      fireEvent.mouseEnter(switchBtn);
+      await waitFor(() => {
+        expect(timelineImportAttempts).toBe(2);
+      });
+
+      // 3rd intent (focus) reuses cached promise without a 3rd import attempt
+      fireEvent.focus(switchBtn);
+      expect(timelineImportAttempts).toBe(2);
     });
   });
 });
