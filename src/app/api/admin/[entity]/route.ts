@@ -1,6 +1,6 @@
 import { AdminEntityReorderSchema } from '@/utils/validation';
 import { NextRequest } from 'next/server';
-import { getEntityService } from '@/features/admin';
+import { ADMIN_ENTITY_ORDER_BY_FIELDS, getEntityService } from '@/features/admin';
 import { INVITATION_MAX_CATALOG_LIMIT } from '@/utils/invitationPagination';
 import {
   buildAdminPaginationHeaders,
@@ -32,7 +32,20 @@ export const GET = withApiMiddleware(async (request: NextRequest, context: { par
   const rawType = searchParams.get('type')?.trim();
   const typeFilter = entity === 'content-nodes' && rawType ? rawType : undefined;
 
-  const orderField = searchParams.get('orderBy') || 'createdAt';
+  const rawOrderBy = searchParams.get('orderBy');
+  let orderField = 'createdAt';
+  if (rawOrderBy !== null) {
+    const allowedOrderByFields =
+      serviceData.allowedOrderByFields ??
+      (ADMIN_ENTITY_ORDER_BY_FIELDS &&
+      Object.prototype.hasOwnProperty.call(ADMIN_ENTITY_ORDER_BY_FIELDS, entity)
+        ? ADMIN_ENTITY_ORDER_BY_FIELDS[entity]
+        : undefined);
+    if (rawOrderBy.trim() === '' || !allowedOrderByFields?.has(rawOrderBy)) {
+      throw new ApiError(400, 'Invalid orderBy parameter');
+    }
+    orderField = rawOrderBy;
+  }
   const orderDir = (searchParams.get('orderDir') || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
 
   const queryArgs: any = {

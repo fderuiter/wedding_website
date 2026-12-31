@@ -12,6 +12,7 @@ import { WeddingPartyAdminService } from '@/features/wedding-party';
 import { isAdminRequest } from '@/core/auth/auth.server';
 
 jest.mock('@/features/admin', () => ({
+  ...jest.requireActual('@/features/admin'),
   getEntityService: jest.fn(),
 }));
 
@@ -116,12 +117,34 @@ describe('Dynamic Administration Entity API Routes', () => {
         mockService.findMany.mockResolvedValue([]);
         const req = new NextRequest('http://localhost/api/admin/attractions?orderBy=name&orderDir=asc');
         
-        await GET(req, { params: Promise.resolve({ entity: 'attractions' }) });
+        const res = await GET(req, { params: Promise.resolve({ entity: 'attractions' }) });
+        expect(res.status).toBe(200);
         expect(mockService.findMany).toHaveBeenCalledWith({
           take: 50,
           skip: 0,
           orderBy: { name: 'asc' },
         });
+      });
+
+      test.each([
+        { label: 'unknown column', entity: 'attractions', query: 'orderBy=unknownField' },
+        { label: 'cross-entity column', entity: 'attractions', query: 'orderBy=guestName' },
+        { label: 'relation name', entity: 'attractions', query: 'orderBy=image' },
+        { label: 'empty value', entity: 'attractions', query: 'orderBy=' },
+        { label: 'whitespace value', entity: 'attractions', query: 'orderBy=%20%20' },
+        { label: 'prototype key constructor', entity: 'attractions', query: 'orderBy=constructor' },
+        { label: 'prototype key __proto__', entity: 'attractions', query: 'orderBy=__proto__' },
+        { label: 'prototype key toString', entity: 'attractions', query: 'orderBy=toString' },
+      ])('returns 400 for invalid orderBy ($label) without calling findMany or count', async ({ entity, query }) => {
+        const req = new NextRequest(`http://localhost/api/admin/${entity}?${query}`);
+        const res = await GET(req, { params: Promise.resolve({ entity }) });
+
+        expect(res.status).toBe(400);
+        const body = await res.json();
+        expect(body.success).toBe(false);
+        expect(body.error).toBe('Invalid orderBy parameter');
+        expect(mockService.findMany).not.toHaveBeenCalled();
+        expect(mockService.count).not.toHaveBeenCalled();
       });
 
       test('filters content-nodes by type in both findMany and count and sets filtered X-Total-Count', async () => {
