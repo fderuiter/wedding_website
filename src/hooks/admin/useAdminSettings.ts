@@ -91,8 +91,13 @@ export function useAdminSettings(
   const { mutateAsync: saveSettings, isPending: saving } = useMutation(
     {
       mutationFn: async (newConfig: any) => {
-        const targetId = newConfig.id || profileId;
-        const putEndpoint = `/api/admin/settings?id=${targetId}`;
+        const targetId =
+          newConfig?.id ||
+          config?.id ||
+          (profileId !== 'global' ? profileId : undefined);
+        const putEndpoint = targetId
+          ? `/api/admin/settings?id=${encodeURIComponent(targetId)}`
+          : '/api/admin/settings';
         const normalizedInstant = newConfig.weddingDate
           ? normalizeVenueWeddingDate(
             newConfig.weddingDate,
