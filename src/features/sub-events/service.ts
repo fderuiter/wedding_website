@@ -58,6 +58,30 @@ import {
 } from './schemas';
 import type { InvitationWithReceiptData } from './notifications';
 
+const MAX_SUB_EVENT_ACCESS_CREATE_MANY_CHUNK = 15000;
+
+async function createSubEventAccessInChunks(
+  tx: {
+    subEventAccess: {
+      createMany: (args: {
+        data: Array<{ subEventId: string; invitationCodeId: string }>;
+        skipDuplicates: boolean;
+      }) => Promise<{ count: number }>;
+    };
+  },
+  pairs: Array<{ subEventId: string; invitationCodeId: string }>
+): Promise<number> {
+  let count = 0;
+  for (let offset = 0; offset < pairs.length; offset += MAX_SUB_EVENT_ACCESS_CREATE_MANY_CHUNK) {
+    const res = await tx.subEventAccess.createMany({
+      data: pairs.slice(offset, offset + MAX_SUB_EVENT_ACCESS_CREATE_MANY_CHUNK),
+      skipDuplicates: true,
+    });
+    count += res.count;
+  }
+  return count;
+}
+
 export interface ScheduleEventWithRsvp {
   id: string;
   title: string;
@@ -2997,50 +3021,79 @@ export class SubEventService {
     const { subEventIds, action } = dto;
 
     if (dto.dryRun) {
-      const submittedRsvps = await this.client.subEventRsvp.findMany({
-        where:
+      let submittedRsvpCount = 0;
+      if (typeof this.client.$queryRaw === 'function') {
+        const subEventRsvpTable = Prisma.raw(qualifyPostgresTable('SubEventRsvp'));
+        const query =
           action === 'set'
-            ? {
-              invitationCodeId: { in: targetIds },
-              subEventId: { notIn: subEventIds },
-              subEvent: { isPrivate: true },
-              status: { in: ['attending', 'declined'] },
-            }
-            : {
-              invitationCodeId: { in: targetIds },
-              subEventId: { in: subEventIds },
-              status: { in: ['attending', 'declined'] },
-            },
-        select: { invitationCodeId: true },
-        distinct: ['invitationCodeId'],
-      });
-      const distinctGuestIds = new Set(
-        submittedRsvps.map((r: { invitationCodeId: string }) => r.invitationCodeId)
-      );
+            ? (() => {
+              const subEventTable = Prisma.raw(qualifyPostgresTable('SubEvent'));
+              return Prisma.sql`
+                  SELECT COUNT(DISTINCT sr."invitationCodeId")::integer AS "submittedRsvpCount"
+                  FROM ${subEventRsvpTable} sr
+                  INNER JOIN ${subEventTable} se ON se."id" = sr."subEventId"
+                  WHERE sr."invitationCodeId" = ANY(${targetIds}::text[])
+                    AND sr."status" IN ('attending', 'declined')
+                    AND se."isPrivate" = true
+                    AND NOT (sr."subEventId" = ANY(${subEventIds}::text[]))
+                `;
+            })()
+            : Prisma.sql`
+                SELECT COUNT(DISTINCT sr."invitationCodeId")::integer AS "submittedRsvpCount"
+                FROM ${subEventRsvpTable} sr
+                WHERE sr."invitationCodeId" = ANY(${targetIds}::text[])
+                  AND sr."status" IN ('attending', 'declined')
+                  AND sr."subEventId" = ANY(${subEventIds}::text[])
+              `;
+        const rows = (await this.client.$queryRaw(query)) as Array<{
+          submittedRsvpCount?: number | bigint | string | null;
+        }>;
+        submittedRsvpCount = Number(rows?.[0]?.submittedRsvpCount ?? 0);
+      } else {
+        const submittedRsvps = await this.client.subEventRsvp.findMany({
+          where:
+            action === 'set'
+              ? {
+                invitationCodeId: { in: targetIds },
+                subEventId: { notIn: subEventIds },
+                subEvent: { isPrivate: true },
+                status: { in: ['attending', 'declined'] },
+              }
+              : {
+                invitationCodeId: { in: targetIds },
+                subEventId: { in: subEventIds },
+                status: { in: ['attending', 'declined'] },
+              },
+          select: { invitationCodeId: true },
+          distinct: ['invitationCodeId'],
+        });
+        const distinctGuestIds = new Set(
+          submittedRsvps.map((r: { invitationCodeId: string }) => r.invitationCodeId)
+        );
+        submittedRsvpCount = distinctGuestIds.size;
+      }
       return {
         success: true,
         dryRun: true,
         count: 0,
         updatedCount: 0,
         targetCodeCount: targetIds.length,
-        submittedRsvpCount: distinctGuestIds.size,
+        submittedRsvpCount,
         subEventIds,
         action,
       };
     }
 
+    const uniqueSubEventIds = Array.from(new Set(subEventIds));
+
     const result = await this.client.$transaction(async (tx: any) => {
       let count = 0;
 
       if (action === 'grant') {
-        const pairs = subEventIds.flatMap((subEventId) =>
+        const pairs = uniqueSubEventIds.flatMap((subEventId) =>
           targetIds.map((invitationCodeId) => ({ subEventId, invitationCodeId }))
         );
-        const res = await tx.subEventAccess.createMany({
-          data: pairs,
-          skipDuplicates: true,
-        });
-        count = res.count;
+        count = await createSubEventAccessInChunks(tx, pairs);
       } else if (action === 'revoke') {
         const res = await tx.subEventAccess.deleteMany({
           where: {
@@ -3056,14 +3109,10 @@ export class SubEventService {
             subEventId: { notIn: subEventIds },
           },
         });
-        const pairs = subEventIds.flatMap((subEventId) =>
+        const pairs = uniqueSubEventIds.flatMap((subEventId) =>
           targetIds.map((invitationCodeId) => ({ subEventId, invitationCodeId }))
         );
-        const res = await tx.subEventAccess.createMany({
-          data: pairs,
-          skipDuplicates: true,
-        });
-        count = res.count;
+        count = await createSubEventAccessInChunks(tx, pairs);
       }
 
       return { count };
@@ -8066,10 +8115,16 @@ export class SubEventService {
 
           if (accessGrants.length > 0) {
             if (typeof tx.subEventAccess?.createMany === 'function') {
-              const maxAccessChunk = 15000;
-              for (let offset = 0; offset < accessGrants.length; offset += maxAccessChunk) {
+              for (
+                let offset = 0;
+                offset < accessGrants.length;
+                offset += MAX_SUB_EVENT_ACCESS_CREATE_MANY_CHUNK
+              ) {
                 await tx.subEventAccess.createMany({
-                  data: accessGrants.slice(offset, offset + maxAccessChunk),
+                  data: accessGrants.slice(
+                    offset,
+                    offset + MAX_SUB_EVENT_ACCESS_CREATE_MANY_CHUNK
+                  ),
                   skipDuplicates: true,
                 });
               }
