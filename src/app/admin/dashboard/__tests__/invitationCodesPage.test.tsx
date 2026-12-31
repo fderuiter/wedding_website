@@ -77,6 +77,7 @@ jest.mock('@/features/registry', () => {
   return {
     ...actual,
     buildInvitationSearchText: jest.fn(actual.buildInvitationSearchText),
+    deriveHouseholdMembersFromInvitation: jest.fn(actual.deriveHouseholdMembersFromInvitation),
     formatGuestPlusOneNames: jest.fn(actual.formatGuestPlusOneNames),
     formatGuestMealSelections: jest.fn(actual.formatGuestMealSelections),
     formatGuestCustomAnswers: jest.fn(actual.formatGuestCustomAnswers),
@@ -84,15 +85,27 @@ jest.mock('@/features/registry', () => {
   };
 });
 
+jest.mock('@/utils/invitationValidation', () => {
+  const actual = jest.requireActual<typeof import('@/utils/invitationValidation')>(
+    '@/utils/invitationValidation'
+  );
+  return {
+    ...actual,
+    computeMergedInvitationPreview: jest.fn(actual.computeMergedInvitationPreview),
+  };
+});
+
 import InvitationCodesDashboardPage from '../invitation-codes/page';
 import {
   buildInvitationSearchText,
+  deriveHouseholdMembersFromInvitation,
   extractHouseholdNotes,
   formatGuestCustomAnswers,
   formatGuestMealSelections,
   formatGuestPlusOneNames,
   getAttendanceStatus,
 } from '@/features/registry';
+import { computeMergedInvitationPreview } from '@/utils/invitationValidation';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 import { useAdminInvitationCodes } from '@/hooks/admin/useAdminInvitationCodes';
 
@@ -4341,6 +4354,51 @@ describe('InvitationCodesDashboardPage', () => {
       expect(mockedMealSelections).not.toHaveBeenCalled();
       expect(mockedCustomAnswers).not.toHaveBeenCalled();
       expect(mockedHouseholdNotes).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Closed-modal merge memo guard regression', () => {
+    it('skips deriveHouseholdMembersFromInvitation and computeMergedInvitationPreview during row selection and Select All while the merge modal is closed', async () => {
+      const mockedDeriveMembers = deriveHouseholdMembersFromInvitation as jest.Mock;
+      const mockedComputePreview = computeMergedInvitationPreview as jest.Mock;
+
+      mockedDeriveMembers.mockClear();
+      mockedComputePreview.mockClear();
+
+      renderComponent();
+
+      expect(await screen.findByText('Alice Smith')).toBeInTheDocument();
+      expect(screen.getByText('Bob Jones')).toBeInTheDocument();
+
+      // Toggle individual row checkboxes while merge modal remains closed
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Alice Smith' })
+      );
+      fireEvent.click(
+        screen.getByRole('checkbox', { name: 'Select invitation code for Bob Jones' })
+      );
+
+      expect(mockedDeriveMembers).not.toHaveBeenCalled();
+      expect(mockedComputePreview).not.toHaveBeenCalled();
+
+      // Toggle Select All Filtered (select all, deselect all, select all) while merge modal remains closed
+      const selectAllCheckbox = screen.getByRole('checkbox', {
+        name: /Select all/i,
+      });
+      fireEvent.click(selectAllCheckbox);
+      fireEvent.click(selectAllCheckbox);
+      fireEvent.click(selectAllCheckbox);
+
+      expect(mockedDeriveMembers).not.toHaveBeenCalled();
+      expect(mockedComputePreview).not.toHaveBeenCalled();
+
+      // Opening the Merge Duplicates modal triggers merge computation
+      fireEvent.click(screen.getByRole('button', { name: 'Merge Duplicates' }));
+      expect(
+        await screen.findByRole('dialog', { name: /Merge Duplicate Guests/i })
+      ).toBeInTheDocument();
+      expect(mockedDeriveMembers).toHaveBeenCalled();
+      expect(mockedComputePreview).toHaveBeenCalled();
     });
   });
 });

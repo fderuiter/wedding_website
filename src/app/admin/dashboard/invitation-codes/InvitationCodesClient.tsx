@@ -30,7 +30,6 @@ import { stripAddressCollectionTag } from '@/utils/addressCollectionTag';
 import {
   OPEN_PLUS_ONE_PLACEHOLDER,
   buildInvitationSearchText,
-  deriveHouseholdMembersFromInvitation,
   extractDietaryTags,
   extractHouseholdNotes,
   hasAddressCollectionTag,
@@ -41,13 +40,11 @@ import {
   formatGuestMealSelections,
   formatGuestCustomAnswers,
   isAddressComplete,
-  type HouseholdMemberDTO,
   type HouseholdMemberRole,
   type InvitationCodeDTO,
   type MergeDuplicatesOptions,
   type MergeInvitationCodesPreviewResult,
   type MergeMemberResolutionInput,
-  type MergePreviewMemberItem,
 } from '@/features/registry';
 import type { RsvpSummaryResponse, SubEventDTO } from '@/features/sub-events';
 import {
@@ -57,6 +54,7 @@ import {
 import { INVITATION_DEFAULT_PAGE_SIZE } from '@/utils/invitationPagination';
 import { withBasePath } from '@/lib/basePath';
 import { downloadExportBlob } from '@/utils/exportDownload';
+import { computeMergeWorkspace } from './mergeWorkspace';
 
 const EMPTY_SUB_EVENT_IDS: string[] = [];
 
@@ -1772,451 +1770,20 @@ export default function InvitationCodesDashboardPage() {
   ]);
 
   const mergeWorkspace = useMemo(() => {
-    if (selectedGuests.length < 2 || !resolvedPrimaryMergeId) return null;
-    const localPrimary = selectedGuests.find((g) => g.id === resolvedPrimaryMergeId);
-    if (!localPrimary) return null;
-    const localSecondaries = selectedGuests.filter((g) => g.id !== resolvedPrimaryMergeId);
-
-    const previewMatchesSelection =
-      Boolean(mergeDryRunPreview) &&
-      mergeDryRunPreview!.primaryId === resolvedPrimaryMergeId &&
-      mergeDryRunPreview!.secondaryIds.length === localSecondaries.length;
-
-    const previewMemberById = new Map<string, MergePreviewMemberItem>(
-      previewMatchesSelection
-        ? (mergeDryRunPreview?.members ?? []).map((m) => [m.id, m])
-        : []
-    );
-
-    const primaryMembers: HouseholdMemberDTO[] = previewMatchesSelection
-      ? (mergeDryRunPreview?.members ?? [])
-        .filter((m) => m.isFromPrimary)
-        .map((m, idx) => ({
-          id: m.id,
-          invitationCodeId: m.invitationCodeId,
-          fullName: m.fullName,
-          firstName: m.firstName ?? '',
-          lastName: m.lastName ?? '',
-          role: m.role,
-          email: m.email,
-          phone: m.phone,
-          dietaryNotes: m.dietaryNotes,
-          tags: [],
-          displayOrder: idx,
-          seatNumber: m.sourceSeatNumber,
-        }))
-      : deriveHouseholdMembersFromInvitation(localPrimary);
-
-    const secondaryEntries = localSecondaries.map((sec) => {
-      const serverSecMembers = previewMatchesSelection
-        ? (mergeDryRunPreview?.members ?? []).filter((m) => m.invitationCodeId === sec.id)
-        : [];
-      const members: HouseholdMemberDTO[] =
-        serverSecMembers.length > 0
-          ? serverSecMembers.map((m, idx) => ({
-            id: m.id,
-            invitationCodeId: m.invitationCodeId,
-            fullName: m.fullName,
-            firstName: m.firstName ?? '',
-            lastName: m.lastName ?? '',
-            role: m.role,
-            email: m.email,
-            phone: m.phone,
-            dietaryNotes: m.dietaryNotes,
-            tags: [],
-            displayOrder: idx,
-            seatNumber: m.sourceSeatNumber,
-          }))
-          : deriveHouseholdMembersFromInvitation(sec);
-      return {
-        invitation: sec,
-        members,
-      };
+    if (!isMergeModalOpen || selectedGuests.length < 2 || !resolvedPrimaryMergeId) {
+      return null;
+    }
+    return computeMergeWorkspace({
+      selectedGuests,
+      resolvedPrimaryMergeId,
+      mergeDryRunPreview,
+      customMemberResolutions,
+      targetTableIdOverride,
+      addressSourceIdOverride,
+      contactSourceIdOverride,
     });
-
-    const serverConflicts = previewMatchesSelection
-      ? (mergeDryRunPreview?.rsvpConflicts ?? [])
-      : [];
-
-    const resolvedResolutions: MergeMemberResolutionInput[] = [];
-    const resolutionByMemberId = new Map<string, MergeMemberResolutionInput>();
-    const keptCandidates: Array<{
-      id: string;
-      fullName: string;
-      role: HouseholdMemberRole;
-      email?: string | null;
-      isFromPrimary: boolean;
-      invitationCode: string;
-    }> = [];
-
-    primaryMembers.forEach((pm, idx) => {
-      const isPrimaryHost = idx === 0 && pm.role === 'PRIMARY';
-      const custom = isPrimaryHost ? undefined : customMemberResolutions[pm.id];
-      const serverMember = previewMemberById.get(pm.id);
-      const effectiveAction: 'keep' | 'drop' = isPrimaryHost
-        ? 'keep'
-        : custom?.action === 'drop'
-          ? 'drop'
-          : !custom && serverMember?.suggestedAction === 'drop'
-            ? 'drop'
-            : 'keep';
-      const effectiveRole: HouseholdMemberRole = isPrimaryHost
-        ? 'PRIMARY'
-        : custom?.role && custom.role !== 'PRIMARY'
-          ? custom.role
-          : serverMember?.suggestedRole && serverMember.suggestedRole !== 'PRIMARY'
-            ? serverMember.suggestedRole
-            : pm.role === 'PRIMARY'
-              ? 'PARTNER'
-              : pm.role;
-
-      if (!isPrimaryHost && (custom || effectiveAction === 'drop')) {
-        const res: MergeMemberResolutionInput =
-          effectiveAction === 'drop'
-            ? { sourceMemberId: pm.id, action: 'drop' }
-            : { sourceMemberId: pm.id, action: 'keep', role: effectiveRole };
-        resolvedResolutions.push(res);
-        resolutionByMemberId.set(pm.id, res);
-      }
-
-      if (effectiveAction === 'keep') {
-        keptCandidates.push({
-          id: pm.id,
-          fullName: pm.fullName,
-          role: effectiveRole,
-          email: pm.email,
-          isFromPrimary: true,
-          invitationCode: localPrimary.code,
-        });
-      }
-    });
-
-    const pairTargetsByMemberId = new Map<
-      string,
-      Array<{
-        id: string;
-        fullName: string;
-        role: HouseholdMemberRole;
-        isFromPrimary: boolean;
-        invitationCode: string;
-      }>
-    >();
-
-    for (const { invitation: secInv, members: secMembers } of secondaryEntries) {
-      for (const sm of secMembers) {
-        const availableTargets = [...keptCandidates];
-        pairTargetsByMemberId.set(sm.id, availableTargets);
-        const availableTargetIds = new Set(availableTargets.map((t) => t.id));
-        const defaultRole: HouseholdMemberRole =
-          sm.role === 'PRIMARY' ? 'PARTNER' : sm.role;
-
-        let resolved: MergeMemberResolutionInput;
-        const custom = customMemberResolutions[sm.id];
-        if (custom) {
-          resolved = { ...custom };
-        } else {
-          const serverMember = previewMemberById.get(sm.id);
-          if (serverMember) {
-            if (serverMember.suggestedAction === 'drop') {
-              resolved = { sourceMemberId: sm.id, action: 'drop' };
-            } else if (serverMember.suggestedAction === 'pair') {
-              resolved = {
-                sourceMemberId: sm.id,
-                action: 'pair',
-                targetMemberId: serverMember.suggestedTargetMemberId,
-              };
-            } else {
-              resolved = {
-                sourceMemberId: sm.id,
-                action: 'keep',
-                role: serverMember.suggestedRole,
-              };
-            }
-          } else {
-            const normName = !isPlaceholderPlusOneName(sm.fullName)
-              ? sm.fullName.trim().toLowerCase()
-              : '';
-            const normEmail = (sm.email ?? '').trim().toLowerCase();
-            const matchingTarget = availableTargets.find((cand) => {
-              const candName = !isPlaceholderPlusOneName(cand.fullName)
-                ? cand.fullName.trim().toLowerCase()
-                : '';
-              const candEmail = (cand.email ?? '').trim().toLowerCase();
-              return (
-                (Boolean(normName) && normName === candName) ||
-                (Boolean(normEmail) && normEmail === candEmail)
-              );
-            });
-            if (matchingTarget) {
-              resolved = {
-                sourceMemberId: sm.id,
-                action: 'pair',
-                targetMemberId: matchingTarget.id,
-              };
-            } else {
-              resolved = {
-                sourceMemberId: sm.id,
-                action: 'keep',
-                role: defaultRole,
-              };
-            }
-          }
-        }
-
-        // WCAG 4.1.2 / G108: guarantee every pair target matches a kept rendered option
-        if (
-          resolved.action === 'pair' &&
-          (!resolved.targetMemberId || !availableTargetIds.has(resolved.targetMemberId))
-        ) {
-          resolved = {
-            sourceMemberId: sm.id,
-            action: 'keep',
-            role: defaultRole,
-          };
-        }
-
-        // Initialize per-event conflict winners to defaultWinnerMemberId (WCAG G98)
-        if (resolved.action === 'pair' && resolved.targetMemberId) {
-          const matchingConflicts = serverConflicts.filter(
-            (c) =>
-              c.secondaryMemberId === sm.id &&
-              c.primaryMemberId === resolved.targetMemberId
-          );
-          if (matchingConflicts.length > 0) {
-            const mergedWinners: Record<string, string> = {
-              ...(resolved.rsvpWinners ?? {}),
-            };
-            delete mergedWinners['*'];
-            for (const conflict of matchingConflicts) {
-              if (!mergedWinners[conflict.subEventId]) {
-                mergedWinners[conflict.subEventId] = conflict.defaultWinnerMemberId;
-              }
-            }
-            resolved = {
-              ...resolved,
-              rsvpWinners: mergedWinners,
-            };
-          }
-        }
-
-        resolvedResolutions.push(resolved);
-        resolutionByMemberId.set(sm.id, resolved);
-
-        if (resolved.action === 'keep') {
-          keptCandidates.push({
-            id: sm.id,
-            fullName: sm.fullName,
-            role: resolved.role ?? defaultRole,
-            email: sm.email,
-            isFromPrimary: false,
-            invitationCode: secInv.code,
-          });
-        }
-      }
-    }
-
-    const pairedSourcesByTargetId = new Map<string, HouseholdMemberDTO[]>();
-    for (const { members: secMembers } of secondaryEntries) {
-      for (const sm of secMembers) {
-        const res = resolutionByMemberId.get(sm.id);
-        if (res?.action === 'pair' && res.targetMemberId) {
-          const list = pairedSourcesByTargetId.get(res.targetMemberId) ?? [];
-          list.push(sm);
-          pairedSourcesByTargetId.set(res.targetMemberId, list);
-        }
-      }
-    }
-
-    const resolvePromotedMember = (
-      member: HouseholdMemberDTO,
-      baseRole: HouseholdMemberRole
-    ): { fullName: string; role: HouseholdMemberRole; promotedFromName: string | null } => {
-      const pairedSources = pairedSourcesByTargetId.get(member.id) ?? [];
-      if (isPlaceholderPlusOneName(member.fullName)) {
-        const namedSource = pairedSources.find((ps) => !isPlaceholderPlusOneName(ps.fullName));
-        if (namedSource) {
-          const promotedRole: HouseholdMemberRole =
-            baseRole === 'PRIMARY'
-              ? 'PRIMARY'
-              : namedSource.role === 'PRIMARY'
-                ? 'PARTNER'
-                : namedSource.role !== 'PLUS_ONE'
-                  ? namedSource.role
-                  : baseRole;
-          return {
-            fullName: namedSource.fullName.trim(),
-            role: promotedRole,
-            promotedFromName: namedSource.fullName.trim(),
-          };
-        }
-        return {
-          fullName: OPEN_PLUS_ONE_PLACEHOLDER,
-          role: baseRole,
-          promotedFromName: null,
-        };
-      }
-      return {
-        fullName: member.fullName,
-        role: baseRole,
-        promotedFromName: null,
-      };
-    };
-
-    const tableMap = new Map<string, { tableId: string; tableName: string; sourceGuestName: string }>();
-    const serverTableNames = new Map<string, string>(
-      (mergeDryRunPreview?.availableTables ?? []).map((t) => [
-        t.id,
-        `${t.name} (Cap ${t.capacity})`,
-      ])
-    );
-    for (const rec of [localPrimary, ...localSecondaries]) {
-      if (rec.tableId && !tableMap.has(rec.tableId)) {
-        tableMap.set(rec.tableId, {
-          tableId: rec.tableId,
-          tableName: serverTableNames.get(rec.tableId) ?? `Table (${rec.tableId})`,
-          sourceGuestName: rec.guestName,
-        });
-      }
-    }
-    if (previewMatchesSelection) {
-      for (const t of mergeDryRunPreview?.availableTables ?? []) {
-        if (!tableMap.has(t.id)) {
-          tableMap.set(t.id, {
-            tableId: t.id,
-            tableName: `${t.name} (Cap ${t.capacity})`,
-            sourceGuestName: 'Available Venue Table',
-          });
-        }
-      }
-    }
-    const distinctGuestTables = new Set(
-      [localPrimary, ...localSecondaries]
-        .map((r) => r.tableId)
-        .filter((tid): tid is string => Boolean(tid))
-    );
-    const candidateTables = Array.from(tableMap.values());
-    const defaultTableId =
-      (previewMatchesSelection ? mergeDryRunPreview?.resolvedTableId : undefined) ??
-      localPrimary.tableId ??
-      localSecondaries.find((s) => Boolean(s.tableId))?.tableId ??
-      null;
-    const selectedTableId =
-      targetTableIdOverride !== undefined ? targetTableIdOverride : defaultTableId;
-    const hasTableConflict = distinctGuestTables.size > 1;
-
-    const allOrderedRecords = [localPrimary, ...localSecondaries];
-    const formatPostalBlock = (rec: InvitationCodeDTO): string =>
-      [
-        rec.addressLine1,
-        rec.addressLine2,
-        rec.city,
-        [rec.state, rec.zipCode].filter(Boolean).join(' '),
-        rec.country,
-      ]
-        .map((part) => (typeof part === 'string' ? part.trim() : ''))
-        .filter(Boolean)
-        .join(', ');
-
-    const defaultAddressSourceId =
-      allOrderedRecords.find((rec) => Boolean(formatPostalBlock(rec)))?.id ??
-      localPrimary.id;
-    const selectedAddressSourceId =
-      addressSourceIdOverride !== undefined
-        ? addressSourceIdOverride
-        : defaultAddressSourceId;
-
-    const defaultContactSourceId =
-      allOrderedRecords.find((rec) => Boolean(rec.email?.trim()))?.id ??
-      localPrimary.id;
-    const selectedContactSourceId =
-      contactSourceIdOverride !== undefined
-        ? contactSourceIdOverride
-        : defaultContactSourceId;
-
-    const resultingMembers: Array<{
-      id: string;
-      fullName: string;
-      role: HouseholdMemberRole;
-      note?: string;
-    }> = [];
-
-    primaryMembers.forEach((pm, idx) => {
-      const pmRes = resolutionByMemberId.get(pm.id);
-      if (idx > 0 && pmRes?.action === 'drop') {
-        return;
-      }
-      const pairedSources = pairedSourcesByTargetId.get(pm.id) ?? [];
-      const baseRole: HouseholdMemberRole =
-        idx === 0 && pm.role === 'PRIMARY'
-          ? 'PRIMARY'
-          : (pmRes?.role ?? (pm.role === 'PRIMARY' ? 'PARTNER' : pm.role));
-      const promoted = resolvePromotedMember(pm, baseRole);
-      const pmPreview = previewMemberById.get(pm.id);
-      const seatNote =
-        pmPreview?.resolvedSeatNumber != null
-          ? `Chair #${pmPreview.resolvedSeatNumber}${pmPreview.seatRemapped ? ' (remapped)' : ''}`
-          : undefined;
-      resultingMembers.push({
-        id: pm.id,
-        fullName: promoted.fullName,
-        role: promoted.role,
-        note: [
-          promoted.promotedFromName
-            ? `Promoted from paired guest (${promoted.promotedFromName})`
-            : pairedSources.length > 0
-              ? `Paired (${pairedSources.length} duplicate merged)`
-              : null,
-          seatNote,
-        ]
-          .filter(Boolean)
-          .join(' • ') || undefined,
-      });
-    });
-
-    for (const { members: secMembers } of secondaryEntries) {
-      for (const sm of secMembers) {
-        const res = resolutionByMemberId.get(sm.id);
-        if (!res || res.action === 'keep') {
-          const keptRole: HouseholdMemberRole =
-            res?.role ?? (sm.role === 'PRIMARY' ? 'PARTNER' : sm.role);
-          const promoted = resolvePromotedMember(sm, keptRole);
-          const smPreview = previewMemberById.get(sm.id);
-          const seatNote = smPreview?.crossTableCleared
-            ? 'Cross-table seat cleared'
-            : smPreview?.resolvedSeatNumber != null
-              ? `Chair #${smPreview.resolvedSeatNumber}${smPreview.seatRemapped ? ' (remapped)' : ''}`
-              : 'Added from secondary record';
-          resultingMembers.push({
-            id: sm.id,
-            fullName: promoted.fullName,
-            role: promoted.role,
-            note: seatNote,
-          });
-        }
-      }
-    }
-
-    return {
-      primary: localPrimary,
-      primaryMembers,
-      secondaryEntries,
-      allOrderedRecords,
-      previewMatchesSelection,
-      previewMemberById,
-      pairTargetsByMemberId,
-      pairedSourcesByTargetId,
-      rsvpConflicts: serverConflicts,
-      resolvedResolutions,
-      resolutionByMemberId,
-      candidateTables,
-      selectedTableId,
-      hasTableConflict,
-      selectedAddressSourceId,
-      selectedContactSourceId,
-      formatPostalBlock,
-      resultingMembers,
-    };
   }, [
+    isMergeModalOpen,
     addressSourceIdOverride,
     contactSourceIdOverride,
     customMemberResolutions,
@@ -2227,7 +1794,9 @@ export default function InvitationCodesDashboardPage() {
   ]);
 
   const mergePreview = useMemo(() => {
-    if (selectedGuests.length < 2 || !resolvedPrimaryMergeId) return null;
+    if (!isMergeModalOpen || selectedGuests.length < 2 || !resolvedPrimaryMergeId) {
+      return null;
+    }
     const primary = selectedGuests.find((g) => g.id === resolvedPrimaryMergeId);
     if (!primary) return null;
     const secondaries = selectedGuests.filter((g) => g.id !== resolvedPrimaryMergeId);
@@ -2240,6 +1809,7 @@ export default function InvitationCodesDashboardPage() {
         : {}),
     });
   }, [
+    isMergeModalOpen,
     selectedGuests,
     resolvedPrimaryMergeId,
     addressSourceIdOverride,
@@ -3683,20 +3253,28 @@ export default function InvitationCodesDashboardPage() {
                   {mergeWorkspace.secondaryEntries.flatMap(({ invitation: secInv, members: secMembers }) =>
                     secMembers.map((sm) => {
                       const resolution = mergeWorkspace.resolutionByMemberId.get(sm.id);
-                      const availablePairTargets =
-                        mergeWorkspace.pairTargetsByMemberId.get(sm.id) ?? [];
+                      const pairTargetLimit =
+                        mergeWorkspace.pairTargetLimitByMemberId.get(sm.id) ?? 0;
+                      const availablePairTargets = mergeWorkspace.keptCandidates.slice(
+                        0,
+                        pairTargetLimit
+                      );
                       const targetId =
                         resolution?.action === 'pair' && resolution.targetMemberId
                           ? resolution.targetMemberId
                           : '';
+                      const targetCandidateIndex = targetId
+                        ? mergeWorkspace.keptCandidateIndexById.get(targetId)
+                        : undefined;
+                      const isTargetValid =
+                        targetCandidateIndex !== undefined &&
+                        targetCandidateIndex < pairTargetLimit;
                       const defaultKeepRole: HouseholdMemberRole =
                         sm.role === 'PRIMARY' ? 'PARTNER' : sm.role;
                       const selectValue =
                         resolution?.action === 'drop'
                           ? 'drop'
-                          : resolution?.action === 'pair' &&
-                              targetId &&
-                              availablePairTargets.some((t) => t.id === targetId)
+                          : resolution?.action === 'pair' && targetId && isTargetValid
                             ? `pair:${targetId}`
                             : `keep:${resolution?.role ?? defaultKeepRole}`;
                       const smLabel = isPlaceholderPlusOneName(sm.fullName)
@@ -3714,9 +3292,10 @@ export default function InvitationCodesDashboardPage() {
                           : formatGuestMealSelections(secInv);
                       const primaryAttStatus = getAttendanceStatus(mergeWorkspace.primary);
                       const secondaryAttStatus = getAttendanceStatus(secInv);
-                      const memberServerConflicts = mergeWorkspace.rsvpConflicts.filter(
-                        (c) => c.secondaryMemberId === sm.id && c.primaryMemberId === targetId
-                      );
+                      const memberServerConflicts = targetId
+                        ? (mergeWorkspace.rsvpConflictsByMemberPair.get(sm.id)?.get(targetId) ??
+                          [])
+                        : [];
                       const hasLegacyOfflineConflict =
                         !mergeWorkspace.previewMatchesSelection &&
                         resolution?.action === 'pair' &&
