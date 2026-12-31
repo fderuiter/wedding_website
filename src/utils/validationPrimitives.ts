@@ -10,6 +10,22 @@ import { isAllowedSmtpPort } from './smtpPorts';
 import { sanitizeUrl } from './urlSafety';
 
 export { isAllowedSmtpPort, sanitizeUrl };
+
+export const TWILIO_ACCOUNT_SID_REGEX = /^AC[0-9a-fA-F]{32}$/;
+
+export function isValidTwilioAccountSid(value: string): boolean {
+  return TWILIO_ACCOUNT_SID_REGEX.test(value.trim());
+}
+
+export const optionalTwilioAccountSidSchema = z
+  .string()
+  .max(255)
+  .trim()
+  .refine((val) => val === '' || isValidTwilioAccountSid(val), {
+    message: 'Twilio Account SID must match AC followed by 32 hex characters.',
+  })
+  .nullable()
+  .optional();
 /** @public Backwards-compatible re-exports from `src/utils/guestPhotoValidation.ts`. */
 export {
   MAX_GUEST_PHOTO_SIZE,

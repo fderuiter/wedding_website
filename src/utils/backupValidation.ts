@@ -15,7 +15,10 @@ import {
   parseScene3dConfigWithLegacyMigration,
   stripAll3DThemeTokens,
 } from '@/lib/scene3d';
-import { isSafeMediaOrPhotoUrl } from '@/utils/validationPrimitives';
+import {
+  isSafeMediaOrPhotoUrl,
+  optionalTwilioAccountSidSchema,
+} from '@/utils/validationPrimitives';
 import { WeddingPartyMemberSchema } from '@/features/wedding-party';
 import { AttractionSchema } from '@/features/attractions';
 import {
@@ -259,7 +262,7 @@ export const BackupAppConfigSchema = z.object({
   resendFrom: z.string().max(255).nullable().optional(),
   sendgridFrom: z.string().max(255).nullable().optional(),
   smsProvider: z.string().max(100).nullable().optional(),
-  twilioAccountSid: z.string().max(255).nullable().optional(),
+  twilioAccountSid: optionalTwilioAccountSidSchema,
   twilioFromNumber: z.string().max(100).nullable().optional(),
   broadcastBatchSize: z.number().int().min(1).max(10000).optional(),
   broadcastBatchDelayMs: z.number().int().min(0).max(3600000).optional(),

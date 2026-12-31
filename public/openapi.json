@@ -5952,7 +5952,8 @@
                   },
                   "twilioAccountSid": {
                     "nullable": true,
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 255
                   },
                   "twilioAuthToken": {
                     "nullable": true,
@@ -18462,7 +18463,8 @@
                   "twilioAccountSid": {
                     "default": "",
                     "nullable": true,
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 255
                   },
                   "twilioAuthToken": {
                     "default": "",
@@ -19295,7 +19297,8 @@
                   "twilioAccountSid": {
                     "default": "",
                     "nullable": true,
-                    "type": "string"
+                    "type": "string",
+                    "maxLength": 255
                   },
                   "twilioAuthToken": {
                     "default": "",

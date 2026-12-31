@@ -5,6 +5,7 @@ import {
   isAllowedSmtpPort,
   isSafeConfigAssetUrl,
   isSafeMediaOrPhotoUrl,
+  optionalTwilioAccountSidSchema,
   safeUrlSchema,
 } from '@/utils/validationPrimitives';
 import {
@@ -351,7 +352,7 @@ const rawUpdateAppConfigBaseSchema = z.object({
   sendgridApiKey: z.string().nullable().optional().default(''),
   sendgridFrom: z.string().nullable().optional().default(''),
   smsProvider: z.string().nullable().optional().default('none'),
-  twilioAccountSid: z.string().nullable().optional().default(''),
+  twilioAccountSid: optionalTwilioAccountSidSchema.default(''),
   twilioAuthToken: z.string().nullable().optional().default(''),
   twilioFromNumber: z.string().nullable().optional().default(''),
   broadcastBatchSize: z

@@ -85,7 +85,7 @@ const ACTIVE_SMS_ONLY_CONFIG = {
   emailProvider: 'smtp',
   smtpHost: '',
   smsProvider: 'twilio',
-  twilioAccountSid: 'AC1234567890abcdef',
+  twilioAccountSid: `AC${'0123456789abcdef'.repeat(2)}`,
   twilioAuthToken: 'twilio_secret_token',
   twilioFromNumber: '+15550001111',
 };

@@ -2,8 +2,11 @@
 
 import { z } from 'zod';
 import {
+  TWILIO_ACCOUNT_SID_REGEX,
   deriveAdminInputSchema,
+  isValidTwilioAccountSid,
   makePartialWithoutDefaults,
+  optionalTwilioAccountSidSchema,
 } from '../validationPrimitives';
 
 describe('deriveAdminInputSchema & makePartialWithoutDefaults', () => {
@@ -67,5 +70,53 @@ describe('deriveAdminInputSchema & makePartialWithoutDefaults', () => {
     const partialNoDefaults = makePartialWithoutDefaults(SampleEntitySchema);
     expect(partialNoDefaults.parse({})).toEqual({});
     expect(partialNoDefaults.parse({ isVisible: false })).toEqual({ isVisible: false });
+  });
+});
+
+describe('Twilio Account SID validation primitives', () => {
+  const HEX_16_LOWER = '0123456789abcdef';
+  const HEX_16_UPPER = '0123456789ABCDEF';
+  const VALID_LOWER = `AC${HEX_16_LOWER.repeat(2)}`;
+  const VALID_UPPER = `AC${HEX_16_UPPER.repeat(2)}`;
+  const VALID_MIXED = `AC${'a1B2c3D4'.repeat(4)}`;
+
+  const MALFORMED_SIDS = [
+    `../Accounts/${VALID_LOWER}`,
+    `AC${'0'.repeat(30)}/..`,
+    `AC${'0'.repeat(30)}/foo`,
+    `AC${'0'.repeat(30)}?a=1`,
+    `AC${'0'.repeat(30)}#frag`,
+    `AC${'0'.repeat(31)}g`, // non-hex 'g'
+    'AC12345', // too short
+    `${VALID_LOWER}00`, // too long
+    `SK${HEX_16_LOWER.repeat(2)}`, // wrong prefix
+    `ac${HEX_16_LOWER.repeat(2)}`, // lowercase prefix
+  ];
+
+  it('matches only canonical AC + 32 hex character SIDs', () => {
+    expect(TWILIO_ACCOUNT_SID_REGEX.test(VALID_LOWER)).toBe(true);
+    expect(TWILIO_ACCOUNT_SID_REGEX.test(VALID_UPPER)).toBe(true);
+    expect(TWILIO_ACCOUNT_SID_REGEX.test(VALID_MIXED)).toBe(true);
+    expect(isValidTwilioAccountSid(VALID_LOWER)).toBe(true);
+    expect(isValidTwilioAccountSid(`  ${VALID_UPPER}  `)).toBe(true);
+    expect(isValidTwilioAccountSid('')).toBe(false);
+    expect(isValidTwilioAccountSid('   ')).toBe(false);
+
+    for (const invalid of MALFORMED_SIDS) {
+      expect(isValidTwilioAccountSid(invalid)).toBe(false);
+    }
+  });
+
+  it('optionalTwilioAccountSidSchema trims valid SIDs, allows empty/null/undefined, and rejects malformed SIDs', () => {
+    expect(optionalTwilioAccountSidSchema.parse(undefined)).toBeUndefined();
+    expect(optionalTwilioAccountSidSchema.parse(null)).toBeNull();
+    expect(optionalTwilioAccountSidSchema.parse('')).toBe('');
+    expect(optionalTwilioAccountSidSchema.parse('   ')).toBe('');
+    expect(optionalTwilioAccountSidSchema.parse(`  ${VALID_LOWER}  `)).toBe(VALID_LOWER);
+    expect(optionalTwilioAccountSidSchema.parse(VALID_MIXED)).toBe(VALID_MIXED);
+
+    for (const invalid of MALFORMED_SIDS) {
+      expect(optionalTwilioAccountSidSchema.safeParse(invalid).success).toBe(false);
+    }
   });
 });
