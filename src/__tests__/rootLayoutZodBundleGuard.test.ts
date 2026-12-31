@@ -297,4 +297,17 @@ describe('Root-layout and public-route client bundle Zod exclusion guard', () =>
     );
     expect(chains).toEqual([]);
   });
+
+  it('reaches zero static value import paths from GuestPortalClient.tsx to deferred RSVP workspace and timeline modules', () => {
+    const deferredTargets = [
+      'src/components/guest/HouseholdRsvpWorkspace.tsx',
+      'src/hooks/useScheduleRsvpManager.ts',
+      'src/components/schedule/InteractiveTimeline.tsx',
+    ];
+    const chains = findStaticLocalImportChains(
+      'src/app/guest/GuestPortalClient.tsx',
+      deferredTargets,
+    );
+    expect(chains).toEqual([]);
+  });
 });
