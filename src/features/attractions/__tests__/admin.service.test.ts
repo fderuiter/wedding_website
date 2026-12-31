@@ -260,7 +260,7 @@ describe('AttractionAdminService auto-geocoding', () => {
 
     expect(mockUpdate).toHaveBeenCalledWith(
       'attr-legacy',
-      expect.objectContaining({ cutoffDate: '' })
+      expect.objectContaining({ cutoffDate: null })
     );
 
     mockFindUnique.mockResolvedValueOnce({

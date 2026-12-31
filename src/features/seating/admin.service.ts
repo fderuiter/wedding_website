@@ -1,6 +1,11 @@
 import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
-import { SeatingTableDTO, AutoAssignResultDTO } from './schemas';
+import {
+  SeatingTableDTO,
+  SeatingTableInputSchema,
+  SeatingTableUpdateInputSchema,
+  AutoAssignResultDTO,
+} from './schemas';
 import { createAuditSnapshot, createBatchAuditSnapshots } from '@/lib/audit';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { Prisma } from '@prisma/client';
@@ -227,7 +232,10 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
   }
 
   constructor() {
-    super(new BaseRepository<SeatingTableDTO>('seatingTable'), 'SeatingTable');
+    super(new BaseRepository<SeatingTableDTO>('seatingTable'), 'SeatingTable', {
+      createSchema: SeatingTableInputSchema,
+      updateSchema: SeatingTableUpdateInputSchema,
+    });
     const relInclude = SeatingTableAdminService.getGuestRelationalInclude(this.repo.client);
     this.defaultQueryArgs = {
       include: {
@@ -828,30 +836,37 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
     });
   }
 
-  protected async validate(data: any): Promise<void> {
-    if (data.name !== undefined) {
-      if (typeof data.name !== 'string' || data.name.trim() === '') {
-        throw new Error('Validation Error: Table name is required.');
-      }
-    }
-    if (data.shape !== undefined) {
-      if (!(ALL_SEATING_TABLE_SHAPES as readonly string[]).includes(data.shape)) {
-        throw new Error(
-          'Validation Error: Shape must be round, rectangular, square, head, or sweetheart. Landmark shapes (dance-floor, bar, dj, buffet, cake) are also supported.'
-        );
-      }
-    }
-    const isLandmark = isLandmarkTableShape(data.shape);
-    if (data.capacity !== undefined) {
-      const cap = Number(data.capacity);
-      if (isLandmark) {
-        if (isNaN(cap) || cap !== 0) {
-          throw new Error('Validation Error: Landmarks must have 0 capacity.');
+  protected override async validate(
+    data: any,
+    client?: any,
+    mode: 'create' | 'update' = 'create'
+  ): Promise<any> {
+    if (data && typeof data === 'object') {
+      if (data.name !== undefined) {
+        if (typeof data.name !== 'string' || data.name.trim() === '') {
+          throw new Error('Validation Error: Table name is required.');
         }
-      } else if (isNaN(cap) || cap < 1) {
-        throw new Error('Validation Error: Capacity must be at least 1.');
+      }
+      if (data.shape !== undefined) {
+        if (!(ALL_SEATING_TABLE_SHAPES as readonly string[]).includes(data.shape)) {
+          throw new Error(
+            'Validation Error: Shape must be round, rectangular, square, head, or sweetheart. Landmark shapes (dance-floor, bar, dj, buffet, cake) are also supported.'
+          );
+        }
+      }
+      const isLandmark = isLandmarkTableShape(data.shape);
+      if (data.capacity !== undefined) {
+        const cap = Number(data.capacity);
+        if (isLandmark) {
+          if (isNaN(cap) || cap !== 0) {
+            throw new Error('Validation Error: Landmarks must have 0 capacity.');
+          }
+        } else if (isNaN(cap) || cap < 1) {
+          throw new Error('Validation Error: Capacity must be at least 1.');
+        }
       }
     }
+    return await super.validate(data, client, mode);
   }
 
   protected async preSave(data: any, _client?: any, _author?: string): Promise<any> {
@@ -875,6 +890,7 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
 
     // Remove relations if passed as nested objects in save body
     delete processed.invitationCodes;
+    delete processed.householdMembers;
 
     return processed;
   }
@@ -882,8 +898,8 @@ export class SeatingTableAdminService extends BaseService<SeatingTableDTO> {
   async update(id: string, data: any, author: string = 'Admin'): Promise<SeatingTableDTO> {
     return this.repo.transaction(async (txRepo) => {
       const client = txRepo.client;
-      await this.validate(data);
-      const processedData = await this.preSave(data, client, author);
+      const validated = await this.validate(data, client, 'update');
+      const processedData = await this.preSave(validated, client, author);
       const updatedRecord = await txRepo.update(id, processedData);
 
       let repackedInvitationCodes: any[] | undefined = (updatedRecord as any)?.invitationCodes;

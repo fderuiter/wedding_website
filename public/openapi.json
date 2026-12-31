@@ -711,10 +711,6 @@
                       "order": {
                         "type": "number"
                       },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
-                      },
                       "photoId": {
                         "nullable": true,
                         "type": "string"
@@ -740,91 +736,6 @@
                       },
                       "photoDecorative": {
                         "type": "boolean"
-                      },
-                      "photo": {
-                        "nullable": true,
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "url": {
-                            "type": "string"
-                          },
-                          "altText": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "isDecorative": {
-                            "type": "boolean"
-                          },
-                          "isSample": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "publishToGallery": {
-                            "type": "boolean"
-                          },
-                          "moderationStatus": {
-                            "type": "string",
-                            "enum": [
-                              "PENDING",
-                              "APPROVED",
-                              "REJECTED"
-                            ]
-                          },
-                          "caption": {
-                            "type": "string",
-                            "maxLength": 500
-                          },
-                          "uploaderName": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "exportEligible": {
-                            "type": "boolean"
-                          },
-                          "exportBlockReason": {
-                            "nullable": true,
-                            "type": "string",
-                            "enum": [
-                              "sample",
-                              "pending",
-                              "rejected",
-                              "hidden",
-                              "entity_bound",
-                              "missing_url"
-                            ]
-                          },
-                          "createdAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          },
-                          "updatedAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "url",
-                          "altText",
-                          "isDecorative"
-                        ]
                       }
                     }
                   },
@@ -912,10 +823,6 @@
                         "nullable": true,
                         "type": "string"
                       },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
-                      },
                       "imageId": {
                         "nullable": true,
                         "type": "string"
@@ -941,91 +848,6 @@
                       },
                       "imageDecorative": {
                         "type": "boolean"
-                      },
-                      "image": {
-                        "nullable": true,
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "url": {
-                            "type": "string"
-                          },
-                          "altText": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "isDecorative": {
-                            "type": "boolean"
-                          },
-                          "isSample": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "publishToGallery": {
-                            "type": "boolean"
-                          },
-                          "moderationStatus": {
-                            "type": "string",
-                            "enum": [
-                              "PENDING",
-                              "APPROVED",
-                              "REJECTED"
-                            ]
-                          },
-                          "caption": {
-                            "type": "string",
-                            "maxLength": 500
-                          },
-                          "uploaderName": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "exportEligible": {
-                            "type": "boolean"
-                          },
-                          "exportBlockReason": {
-                            "nullable": true,
-                            "type": "string",
-                            "enum": [
-                              "sample",
-                              "pending",
-                              "rejected",
-                              "hidden",
-                              "entity_bound",
-                              "missing_url"
-                            ]
-                          },
-                          "createdAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          },
-                          "updatedAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "url",
-                          "altText",
-                          "isDecorative"
-                        ]
                       }
                     }
                   },
@@ -1033,7 +855,6 @@
                     "type": "object",
                     "properties": {
                       "itemType": {
-                        "default": "PHYSICAL",
                         "type": "string",
                         "enum": [
                           "PHYSICAL",
@@ -1052,7 +873,6 @@
                         "exclusiveMinimum": true
                       },
                       "quantity": {
-                        "default": 1,
                         "type": "integer",
                         "minimum": 0,
                         "exclusiveMinimum": true,
@@ -1115,22 +935,61 @@
                         ]
                       },
                       "isMostWanted": {
-                        "default": false,
-                        "type": "boolean"
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "on"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "off"
+                            ]
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ]
                       },
                       "displayOrder": {
-                        "default": 0,
                         "type": "integer",
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
                       },
                       "paymentHandleType": {
-                        "nullable": true,
-                        "type": "string"
+                        "anyOf": [
+                          {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 100
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              ""
+                            ]
+                          }
+                        ]
                       },
                       "paymentHandle": {
-                        "nullable": true,
-                        "type": "string"
+                        "anyOf": [
+                          {
+                            "nullable": true,
+                            "type": "string",
+                            "maxLength": 255
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              ""
+                            ]
+                          }
+                        ]
                       },
                       "imageId": {
                         "nullable": true,
@@ -1157,382 +1016,6 @@
                       },
                       "imageDecorative": {
                         "type": "boolean"
-                      },
-                      "image": {
-                        "nullable": true,
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "url": {
-                            "type": "string"
-                          },
-                          "altText": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "isDecorative": {
-                            "type": "boolean"
-                          },
-                          "isSample": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "publishToGallery": {
-                            "type": "boolean"
-                          },
-                          "moderationStatus": {
-                            "type": "string",
-                            "enum": [
-                              "PENDING",
-                              "APPROVED",
-                              "REJECTED"
-                            ]
-                          },
-                          "caption": {
-                            "type": "string",
-                            "maxLength": 500
-                          },
-                          "uploaderName": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "exportEligible": {
-                            "type": "boolean"
-                          },
-                          "exportBlockReason": {
-                            "nullable": true,
-                            "type": "string",
-                            "enum": [
-                              "sample",
-                              "pending",
-                              "rejected",
-                              "hidden",
-                              "entity_bound",
-                              "missing_url"
-                            ]
-                          },
-                          "createdAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          },
-                          "updatedAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "url",
-                          "altText",
-                          "isDecorative"
-                        ]
-                      },
-                      "purchased": {
-                        "default": false,
-                        "type": "boolean"
-                      },
-                      "purchaserName": {
-                        "nullable": true,
-                        "type": "string"
-                      },
-                      "amountContributed": {
-                        "default": 0,
-                        "type": "number"
-                      },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
-                      },
-                      "contributors": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string"
-                            },
-                            "name": {
-                              "type": "string"
-                            },
-                            "email": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "addressLine1": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "addressLine2": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "city": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "state": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "zipCode": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "country": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "isPlusOne": {
-                              "default": false,
-                              "type": "boolean"
-                            },
-                            "amount": {
-                              "type": "number",
-                              "minimum": 0,
-                              "exclusiveMinimum": true
-                            },
-                            "unitCount": {
-                              "nullable": true,
-                              "type": "integer",
-                              "minimum": 0,
-                              "exclusiveMinimum": true,
-                              "maximum": 9007199254740991
-                            },
-                            "refundedAmount": {
-                              "default": 0,
-                              "type": "number",
-                              "minimum": 0
-                            },
-                            "status": {
-                              "default": "CONFIRMED",
-                              "type": "string",
-                              "enum": [
-                                "RESERVED",
-                                "CONFIRMED",
-                                "CANCELLED",
-                                "REFUNDED"
-                              ]
-                            },
-                            "coverFee": {
-                              "default": false,
-                              "type": "boolean"
-                            },
-                            "feeAmount": {
-                              "default": 0,
-                              "type": "number"
-                            },
-                            "message": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "date": {
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "thankYouStatus": {
-                              "default": "Unsent",
-                              "type": "string"
-                            },
-                            "thankYouSentAt": {
-                              "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "thankYouEmailSentAt": {
-                              "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "thankYouNote": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "stripePaymentIntentId": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "stripeChargeId": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "retailerOrderNumber": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "carrier": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "trackingNumber": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "transactionTimestamp": {
-                              "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "confirmationEmailSentAt": {
-                              "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "alertEmailSentAt": {
-                              "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "reminderEmailSentAt": {
-                              "nullable": true,
-                              "anyOf": [
-                                {
-                                  "type": "string"
-                                },
-                                {
-                                  "type": "string",
-                                  "format": "date-time"
-                                }
-                              ]
-                            },
-                            "registryItemId": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "registryItem": {
-                              "nullable": true,
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string"
-                                },
-                                "name": {
-                                  "type": "string"
-                                },
-                                "category": {
-                                  "type": "string"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "name"
-                              ]
-                            },
-                            "invitationCodeId": {
-                              "nullable": true,
-                              "type": "string"
-                            },
-                            "invitationCode": {
-                              "nullable": true,
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string"
-                                },
-                                "code": {
-                                  "type": "string"
-                                },
-                                "guestName": {
-                                  "type": "string"
-                                },
-                                "email": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "householdName": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "addressLine1": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "addressLine2": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "city": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "state": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "zipCode": {
-                                  "nullable": true,
-                                  "type": "string"
-                                },
-                                "country": {
-                                  "nullable": true,
-                                  "type": "string"
-                                }
-                              }
-                            }
-                          },
-                          "required": [
-                            "name",
-                            "amount",
-                            "date"
-                          ]
-                        }
                       }
                     }
                   },
@@ -1571,9 +1054,6 @@
                       },
                       "isVisible": {
                         "type": "boolean"
-                      },
-                      "isSample": {
-                        "type": "boolean"
                       }
                     }
                   },
@@ -1591,18 +1071,8 @@
                         "maxLength": 100
                       },
                       "email": {
-                        "anyOf": [
-                          {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          {
-                            "type": "string",
-                            "enum": [
-                              ""
-                            ]
-                          }
-                        ]
+                        "nullable": true,
+                        "type": "string"
                       },
                       "addressLine1": {
                         "anyOf": [
@@ -1699,7 +1169,6 @@
                         "type": "string"
                       },
                       "plusOneAllocations": {
-                        "default": 0,
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9007199254740991
@@ -1765,7 +1234,6 @@
                         ]
                       },
                       "partyTags": {
-                        "default": [],
                         "type": "array",
                         "items": {
                           "type": "string"
@@ -1777,7 +1245,6 @@
                         "additionalProperties": {}
                       },
                       "used": {
-                        "default": false,
                         "type": "boolean"
                       },
                       "usedAt": {
@@ -1919,10 +1386,6 @@
                             "fullName"
                           ]
                         }
-                      },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
                       }
                     }
                   },
@@ -1935,7 +1398,6 @@
                         "maxLength": 100
                       },
                       "shape": {
-                        "default": "round",
                         "type": "string",
                         "enum": [
                           "round",
@@ -1951,38 +1413,28 @@
                         ]
                       },
                       "capacity": {
-                        "default": 8,
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 50
                       },
                       "x": {
-                        "default": 0,
                         "type": "number"
                       },
                       "y": {
-                        "default": 0,
                         "type": "number"
                       },
                       "width": {
-                        "default": 120,
                         "type": "number",
                         "minimum": 0,
                         "exclusiveMinimum": true
                       },
                       "height": {
-                        "default": 120,
                         "type": "number",
                         "minimum": 0,
                         "exclusiveMinimum": true
                       },
                       "rotation": {
-                        "default": 0,
                         "type": "number"
-                      },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
                       }
                     }
                   },
@@ -1994,7 +1446,6 @@
                         "minLength": 1
                       },
                       "description": {
-                        "default": "",
                         "type": "string"
                       },
                       "startTime": {
@@ -2022,15 +1473,12 @@
                         ]
                       },
                       "locationName": {
-                        "default": "",
                         "type": "string"
                       },
                       "location": {
-                        "default": "",
                         "type": "string"
                       },
                       "category": {
-                        "default": "",
                         "type": "string"
                       },
                       "attireRules": {
@@ -2039,11 +1487,9 @@
                         "maxLength": 300
                       },
                       "isPrivate": {
-                        "default": false,
                         "type": "boolean"
                       },
                       "mealOptions": {
-                        "default": [],
                         "maxItems": 30,
                         "type": "array",
                         "items": {
@@ -2080,7 +1526,6 @@
                         }
                       },
                       "customQuestions": {
-                        "default": [],
                         "maxItems": 30,
                         "type": "array",
                         "items": {
@@ -3883,10 +3328,6 @@
                       "order": {
                         "type": "number"
                       },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
-                      },
                       "photoId": {
                         "nullable": true,
                         "type": "string"
@@ -3912,91 +3353,6 @@
                       },
                       "photoDecorative": {
                         "type": "boolean"
-                      },
-                      "photo": {
-                        "nullable": true,
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "url": {
-                            "type": "string"
-                          },
-                          "altText": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "isDecorative": {
-                            "type": "boolean"
-                          },
-                          "isSample": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "publishToGallery": {
-                            "type": "boolean"
-                          },
-                          "moderationStatus": {
-                            "type": "string",
-                            "enum": [
-                              "PENDING",
-                              "APPROVED",
-                              "REJECTED"
-                            ]
-                          },
-                          "caption": {
-                            "type": "string",
-                            "maxLength": 500
-                          },
-                          "uploaderName": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "exportEligible": {
-                            "type": "boolean"
-                          },
-                          "exportBlockReason": {
-                            "nullable": true,
-                            "type": "string",
-                            "enum": [
-                              "sample",
-                              "pending",
-                              "rejected",
-                              "hidden",
-                              "entity_bound",
-                              "missing_url"
-                            ]
-                          },
-                          "createdAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          },
-                          "updatedAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "url",
-                          "altText",
-                          "isDecorative"
-                        ]
                       }
                     },
                     "required": [
@@ -4090,10 +3446,6 @@
                         "nullable": true,
                         "type": "string"
                       },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
-                      },
                       "imageId": {
                         "nullable": true,
                         "type": "string"
@@ -4119,91 +3471,6 @@
                       },
                       "imageDecorative": {
                         "type": "boolean"
-                      },
-                      "image": {
-                        "nullable": true,
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "url": {
-                            "type": "string"
-                          },
-                          "altText": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "isDecorative": {
-                            "type": "boolean"
-                          },
-                          "isSample": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "publishToGallery": {
-                            "type": "boolean"
-                          },
-                          "moderationStatus": {
-                            "type": "string",
-                            "enum": [
-                              "PENDING",
-                              "APPROVED",
-                              "REJECTED"
-                            ]
-                          },
-                          "caption": {
-                            "type": "string",
-                            "maxLength": 500
-                          },
-                          "uploaderName": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "exportEligible": {
-                            "type": "boolean"
-                          },
-                          "exportBlockReason": {
-                            "nullable": true,
-                            "type": "string",
-                            "enum": [
-                              "sample",
-                              "pending",
-                              "rejected",
-                              "hidden",
-                              "entity_bound",
-                              "missing_url"
-                            ]
-                          },
-                          "createdAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          },
-                          "updatedAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "url",
-                          "altText",
-                          "isDecorative"
-                        ]
                       }
                     },
                     "required": [
@@ -4384,91 +3651,6 @@
                       },
                       "imageDecorative": {
                         "type": "boolean"
-                      },
-                      "image": {
-                        "nullable": true,
-                        "type": "object",
-                        "properties": {
-                          "id": {
-                            "type": "string"
-                          },
-                          "url": {
-                            "type": "string"
-                          },
-                          "altText": {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          "isDecorative": {
-                            "type": "boolean"
-                          },
-                          "isSample": {
-                            "default": false,
-                            "type": "boolean"
-                          },
-                          "publishToGallery": {
-                            "type": "boolean"
-                          },
-                          "moderationStatus": {
-                            "type": "string",
-                            "enum": [
-                              "PENDING",
-                              "APPROVED",
-                              "REJECTED"
-                            ]
-                          },
-                          "caption": {
-                            "type": "string",
-                            "maxLength": 500
-                          },
-                          "uploaderName": {
-                            "type": "string",
-                            "maxLength": 100
-                          },
-                          "exportEligible": {
-                            "type": "boolean"
-                          },
-                          "exportBlockReason": {
-                            "nullable": true,
-                            "type": "string",
-                            "enum": [
-                              "sample",
-                              "pending",
-                              "rejected",
-                              "hidden",
-                              "entity_bound",
-                              "missing_url"
-                            ]
-                          },
-                          "createdAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          },
-                          "updatedAt": {
-                            "anyOf": [
-                              {
-                                "type": "string",
-                                "format": "date-time"
-                              },
-                              {
-                                "type": "string"
-                              }
-                            ]
-                          }
-                        },
-                        "required": [
-                          "id",
-                          "url",
-                          "altText",
-                          "isDecorative"
-                        ]
                       }
                     },
                     "required": [
@@ -4533,10 +3715,6 @@
                             "type": "string"
                           }
                         ]
-                      },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -4568,18 +3746,8 @@
                         "maxLength": 100
                       },
                       "email": {
-                        "anyOf": [
-                          {
-                            "nullable": true,
-                            "type": "string"
-                          },
-                          {
-                            "type": "string",
-                            "enum": [
-                              ""
-                            ]
-                          }
-                        ]
+                        "nullable": true,
+                        "type": "string"
                       },
                       "addressLine1": {
                         "anyOf": [
@@ -4896,15 +4064,8 @@
                             "fullName"
                           ]
                         }
-                      },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
                       }
-                    },
-                    "required": [
-                      "guestName"
-                    ]
+                    }
                   },
                   {
                     "type": "object",
@@ -4959,10 +4120,6 @@
                       "rotation": {
                         "default": 0,
                         "type": "number"
-                      },
-                      "isSample": {
-                        "default": false,
-                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -32125,10 +31282,6 @@
                         "type": "string"
                       }
                     ]
-                  },
-                  "isSample": {
-                    "default": false,
-                    "type": "boolean"
                   }
                 },
                 "required": [

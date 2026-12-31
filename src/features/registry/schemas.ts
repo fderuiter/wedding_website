@@ -624,11 +624,11 @@ export type RegistryItemDTO = z.infer<typeof RegistryItemSchema>;
 export const RegistryItemCreateInputSchema = deriveAdminInputSchema(
   RegistryItemBaseSchema,
   false,
-);
-export const RegistryItemInputSchema = deriveAdminInputSchema(
-  RegistryItemSchema,
+).omit({ image: true });
+export const RegistryItemUpdateInputSchema = deriveAdminInputSchema(
+  RegistryItemBaseSchema,
   true,
-);
+).omit({ image: true });
 
 export const ExternalRegistryProviderEnum = z.enum(EXTERNAL_REGISTRY_PROVIDERS);
 
@@ -686,7 +686,9 @@ export const ExternalRegistrySchema = ExternalRegistryBaseSchema.extend({
 
 export type ExternalRegistryDTO = z.infer<typeof ExternalRegistrySchema>;
 
-export const ExternalRegistryCreateInputSchema = ExternalRegistryBaseSchema;
+export const ExternalRegistryCreateInputSchema = ExternalRegistryBaseSchema.omit({
+  isSample: true,
+});
 
 export const ExternalRegistryUpdateInputSchema = z.object({
   name: z
@@ -710,7 +712,6 @@ export const ExternalRegistryUpdateInputSchema = z.object({
     .min(0, 'Display order must be non-negative.')
     .optional(),
   isVisible: z.boolean().optional(),
-  isSample: z.boolean().optional(),
 });
 
 export type ExternalRegistryCreateInput = z.input<
@@ -1086,7 +1087,14 @@ export const InvitationCodeSchema = z.object({
       `Code must be under ${INVITATION_CODE_MAX_LENGTH} characters.`,
     ),
   guestName: requiredGuestNameField,
-  email: trimmedEmailPipe.nullable().optional().or(z.literal('')),
+  email: z
+    .string()
+    .trim()
+    .refine((val) => val === '' || z.email().safeParse(val).success, {
+      message: 'Invalid email address.',
+    })
+    .nullable()
+    .optional(),
   addressLine1: nullableOptionalTrimmedField(
     ADDRESS_LINE_MAX_LENGTH,
     'Address Line 1',
@@ -1142,10 +1150,24 @@ export type InvitationCodeDTO = z.infer<typeof InvitationCodeSchema> & {
 export const InvitationCodeInputSchema = deriveAdminInputSchema(
   InvitationCodeSchema,
   false,
-).extend({
-  code: InvitationCodeSchema.shape.code.optional().or(z.literal('')),
-  members: z.array(HouseholdMemberInputSchema).max(25).optional(),
-});
+)
+  .extend({
+    code: InvitationCodeSchema.shape.code.optional().or(z.literal('')),
+    guestName: requiredGuestNameField.optional(),
+    members: z.array(HouseholdMemberInputSchema).max(25).optional(),
+  })
+  .superRefine((data, ctx) => {
+    const hasGuestName =
+      typeof data.guestName === 'string' && data.guestName.trim().length > 0;
+    const hasMembers = Array.isArray(data.members) && data.members.length > 0;
+    if (!hasGuestName && !hasMembers) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['guestName'],
+        message: `Guest name is required and must be under ${GUEST_NAME_MAX_LENGTH} characters.`,
+      });
+    }
+  });
 export const InvitationCodeUpdateInputSchema = deriveAdminInputSchema(
   InvitationCodeSchema,
   true,

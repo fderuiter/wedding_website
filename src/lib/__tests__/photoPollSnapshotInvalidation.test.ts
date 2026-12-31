@@ -137,6 +137,11 @@ describe('photoPollSnapshotCache invalidation hooks', () => {
       name: 'Grand Hotel',
       description: 'Downtown hotel',
       category: 'Hotel',
+      website: 'https://grandhotel.example.com',
+      directions: '123 Main St',
+      latitude: 41.8998,
+      longitude: -87.6233,
+      isVisible: true,
       imageId: 'media-1',
     });
     await expectCacheInvalidated();

@@ -5,6 +5,8 @@ import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { isEndTimeBeforeStartTime } from '@/utils/dateTime';
 import {
   SubEventDTO,
+  SubEventInputSchema,
+  SubEventUpdateInputSchema,
   MealOptionDTO,
   CustomRsvpQuestionDTO,
   MealOptionsListSchema,
@@ -160,7 +162,10 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
   protected override reorderColumn = null;
 
   constructor() {
-    super(new BaseRepository<SubEventDTO>('subEvent'), 'SubEvent');
+    super(new BaseRepository<SubEventDTO>('subEvent'), 'SubEvent', {
+      createSchema: SubEventInputSchema,
+      updateSchema: SubEventUpdateInputSchema,
+    });
   }
 
   private validateFields(data: Record<string, unknown>, isPartial: boolean = false): void {
@@ -225,8 +230,28 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
     }
   }
 
-  protected async validate(data: Record<string, unknown>): Promise<void> {
-    this.validateFields(data, false);
+  protected override async validate(
+    data: Record<string, unknown>,
+    client?: unknown,
+    mode: 'create' | 'update' = 'create'
+  ): Promise<Record<string, unknown>> {
+    this.validateFields(data, mode === 'update');
+    return await super.validate(data, client, mode);
+  }
+
+  override async updateBatch(
+    ids: string[],
+    data: Partial<SubEventDTO> & Record<string, unknown>,
+    author: string = 'Admin'
+  ): Promise<SubEventDTO[]> {
+    const payload =
+      data && typeof data === 'object' && !Array.isArray(data)
+        ? { ...data }
+        : data;
+    if (payload && typeof payload === 'object' && 'choiceRenames' in payload) {
+      delete (payload as Record<string, unknown>).choiceRenames;
+    }
+    return super.updateBatch(ids, payload, author);
   }
 
   protected async preSave(data: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -263,34 +288,39 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
     author: string = 'Admin'
   ): Promise<SubEventDTO> {
     return this.repo.transaction(async (txRepo) => {
+      const rawData = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>;
       const needsExisting =
-        (data.startTime === undefined && data.endTime !== undefined) ||
-        (data.startTime !== undefined && data.endTime === undefined) ||
-        data.title !== undefined ||
-        data.mealOptions !== undefined ||
-        data.customQuestions !== undefined ||
-        data.choiceRenames !== undefined;
+        (rawData.startTime === undefined && rawData.endTime !== undefined) ||
+        (rawData.startTime !== undefined && rawData.endTime === undefined) ||
+        rawData.title !== undefined ||
+        rawData.mealOptions !== undefined ||
+        rawData.customQuestions !== undefined ||
+        rawData.choiceRenames !== undefined;
 
       const existing =
         needsExisting && typeof txRepo.findUnique === 'function'
           ? await txRepo.findUnique(id)
           : null;
 
-      let validationInput: Record<string, unknown> = data;
+      let validationInput: Record<string, unknown> = rawData;
       if (
         existing &&
-        ((data.startTime === undefined && data.endTime !== undefined) ||
-          (data.startTime !== undefined && data.endTime === undefined))
+        ((rawData.startTime === undefined && rawData.endTime !== undefined) ||
+          (rawData.startTime !== undefined && rawData.endTime === undefined))
       ) {
         validationInput = {
-          ...data,
-          startTime: data.startTime !== undefined ? data.startTime : existing.startTime,
-          endTime: data.endTime !== undefined ? data.endTime : existing.endTime,
+          ...rawData,
+          startTime: rawData.startTime !== undefined ? rawData.startTime : existing.startTime,
+          endTime: rawData.endTime !== undefined ? rawData.endTime : existing.endTime,
         };
       }
 
       this.validateFields(validationInput, true);
-      const processedData = await this.preSave(data);
+      const validated = (await super.validate(data, txRepo.client, 'update')) as Record<
+        string,
+        unknown
+      >;
+      const processedData = await this.preSave(validated);
 
       const previousMealOptions = existing ? normalizeMealOptions(existing.mealOptions) : [];
       const nextMealOptions =
@@ -303,7 +333,7 @@ export class SubEventAdminService extends BaseService<SubEventDTO> {
           ? (processedData.customQuestions as CustomRsvpQuestionDTO[])
           : previousQuestions;
       const choiceRenameMap = extractChoiceRenameMap(
-        data.choiceRenames,
+        validated.choiceRenames,
         previousQuestions,
         nextQuestions
       );

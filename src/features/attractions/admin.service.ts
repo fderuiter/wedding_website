@@ -6,7 +6,7 @@ import { geocodeBestMatch } from '@/lib/geocoding';
 import { hasValidCoordinates, isNonPlaceholderVenueText } from '@/utils/maps';
 import { parseHotelCutoffDate } from '@/utils/hotelCutoff';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
-import { AttractionInputSchema, AttractionDTO } from './schemas';
+import { AttractionCreateInputSchema, AttractionInputSchema, AttractionDTO } from './schemas';
 
 function hasImageBindingInput(data: any): boolean {
   if (!data || typeof data !== 'object') {
@@ -110,7 +110,10 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
   };
     
   constructor() {
-    super(new BaseRepository<AttractionDTO>('attraction'), 'Attraction', AttractionInputSchema);
+    super(new BaseRepository<AttractionDTO>('attraction'), 'Attraction', {
+      createSchema: AttractionCreateInputSchema,
+      updateSchema: AttractionInputSchema,
+    });
   }
 
   protected async preSave(data: any, client?: any, author?: string): Promise<any> {
@@ -118,10 +121,10 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
   }
 
   override async create(data: any, author: string = 'Admin'): Promise<AttractionDTO> {
-    await this.validate(data);
-    const dataWithCoordinates = await resolveAttractionCoordinates(data);
+    const validated = await this.validate(data, undefined, 'create');
+    const dataWithCoordinates = await resolveAttractionCoordinates(validated);
     const record = await super.create(dataWithCoordinates, author);
-    if (record?.imageId || hasImageBindingInput(data)) {
+    if (record?.imageId || hasImageBindingInput(validated)) {
       invalidatePhotoPollSnapshotCache();
     }
     return record;
@@ -152,15 +155,15 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
         updatePayload = rest;
       }
     }
-    await this.validate(updatePayload);
-    const dataWithCoordinates = await resolveAttractionCoordinates(updatePayload, existing);
+    const validated = await this.validate(updatePayload, undefined, 'update');
+    const dataWithCoordinates = await resolveAttractionCoordinates(validated, existing);
     const record = await this.repo.transaction(async (txRepo) => {
       const processedData = await this.preSave(dataWithCoordinates, txRepo.client, author);
       const updated = await txRepo.update(id, processedData);
       await this.createSnapshot(updated.id, updated, author, txRepo.client);
       return updated;
     });
-    if (hasImageBindingInput(data) || record?.imageId !== previousImageId) {
+    if (hasImageBindingInput(validated) || record?.imageId !== previousImageId) {
       invalidatePhotoPollSnapshotCache();
     }
     return record;
@@ -173,10 +176,13 @@ export class AttractionAdminService extends BaseService<AttractionDTO> {
     if (ids.length > 100) {
       throw new Error('Validation Error: Maximum of 100 items allowed per batch request.');
     }
-    await this.validate(data);
-    const dataWithCoordinates = await resolveAttractionCoordinates(data);
+    const validated = await this.validate(data, undefined, 'update');
+    if (!this.hasDefinedUpdateKeys(validated)) {
+      throw new Error('Validation Error: At least one valid field is required for batch update.');
+    }
+    const dataWithCoordinates = await resolveAttractionCoordinates(validated);
     const records = await super.updateBatch(ids, dataWithCoordinates, author);
-    if (hasImageBindingInput(data)) {
+    if (hasImageBindingInput(validated)) {
       invalidatePhotoPollSnapshotCache();
     }
     return records;

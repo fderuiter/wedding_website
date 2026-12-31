@@ -366,23 +366,62 @@ export function isSafeMediaOrPhotoUrl(val: string): boolean {
   return isSafeLocalPathUrl(val, { requireLeadingSlash: false });
 }
 
+function stripFieldDefaults(schema: z.ZodTypeAny): z.ZodTypeAny {
+  if (schema instanceof z.ZodDefault || schema instanceof z.ZodPrefault) {
+    return stripFieldDefaults(schema.unwrap() as z.ZodTypeAny);
+  }
+  if (schema instanceof z.ZodOptional) {
+    return stripFieldDefaults(schema.unwrap() as z.ZodTypeAny).optional();
+  }
+  if (schema instanceof z.ZodNullable) {
+    return stripFieldDefaults(schema.unwrap() as z.ZodTypeAny).nullable();
+  }
+  return schema;
+}
+
+/**
+ * Converts a ZodObject schema into a partial schema without injecting `.default()` values
+ * for omitted keys during partial updates.
+ */
+export function makePartialWithoutDefaults<T extends z.ZodRawShape>(
+  baseSchema: z.ZodObject<T>
+): ReturnType<z.ZodObject<T>['partial']> {
+  const partialShape: Record<string, z.ZodTypeAny> = {};
+  for (const [key, fieldSchema] of Object.entries(baseSchema.shape)) {
+    const unwrapped = stripFieldDefaults(fieldSchema as z.ZodTypeAny);
+    partialShape[key] = unwrapped instanceof z.ZodOptional ? unwrapped : unwrapped.optional();
+  }
+  return z.object(partialShape) as unknown as ReturnType<z.ZodObject<T>['partial']>;
+}
+
 /**
  * Programmatically derives an administrative input/edit request validation schema from a base model schema.
- * Dynamically excludes system-generated metadata and sensitive identifiers (id, createdAt, updatedAt)
- * and makes remaining fields partial to support flexible creation and update payloads.
+ * Dynamically excludes system-generated metadata and sensitive identifiers (id, createdAt, updatedAt, isSample)
+ * and makes remaining fields partial without injecting `.default()` values for omitted keys.
  */
+export function deriveAdminInputSchema<T extends z.ZodRawShape>(
+  baseSchema: z.ZodObject<T>,
+  makePartial?: true
+): ReturnType<z.ZodObject<Omit<T, 'id' | 'createdAt' | 'updatedAt' | 'isSample'>>['partial']>;
+export function deriveAdminInputSchema<T extends z.ZodRawShape>(
+  baseSchema: z.ZodObject<T>,
+  makePartial: false
+): z.ZodObject<Omit<T, 'id' | 'createdAt' | 'updatedAt' | 'isSample'>>;
 export function deriveAdminInputSchema<T extends z.ZodRawShape>(
   baseSchema: z.ZodObject<T>,
   makePartial: boolean = true
 ) {
   const shape = baseSchema.shape;
-  const omitKeys: any = {};
+  const omitKeys: Record<string, true> = {};
   if ('id' in shape) omitKeys.id = true;
   if ('createdAt' in shape) omitKeys.createdAt = true;
   if ('updatedAt' in shape) omitKeys.updatedAt = true;
+  if ('isSample' in shape) omitKeys.isSample = true;
 
-  const omitted = baseSchema.omit(omitKeys);
-  return makePartial ? omitted.partial() : omitted;
+  const omitted = baseSchema.omit(omitKeys as never) as unknown as z.ZodObject<
+    Omit<T, 'id' | 'createdAt' | 'updatedAt' | 'isSample'>
+  >;
+  return makePartial ? makePartialWithoutDefaults(omitted) : omitted;
 }
 
 export const trimmedEmailPipe = z

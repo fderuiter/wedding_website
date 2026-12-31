@@ -2,6 +2,8 @@ import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import {
   InvitationCodeDTO,
+  InvitationCodeInputSchema,
+  InvitationCodeUpdateInputSchema,
   HouseholdMemberDTO,
   HouseholdMemberRole,
   DryRunValidatedRow,
@@ -1707,7 +1709,10 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
   protected override reorderColumn = null;
 
   constructor() {
-    super(new BaseRepository<InvitationCodeDTO>('invitationCode'), 'InvitationCode');
+    super(new BaseRepository<InvitationCodeDTO>('invitationCode'), 'InvitationCode', {
+      createSchema: InvitationCodeInputSchema,
+      updateSchema: InvitationCodeUpdateInputSchema,
+    });
   }
 
   async findMany(
@@ -1750,9 +1755,11 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
     author: string = 'Admin'
   ): Promise<InvitationCodeDTO> {
     return this.repo.transaction(async (txRepo) => {
-      await this.validate(data, txRepo.client);
-      const { members: rawMembers, ...dataWithoutMembers } = data;
-      const normalizedMembers = normalizeHouseholdMemberInputs(rawMembers);
+      const validated = await this.validate(data, txRepo.client, 'create');
+      const { members: rawMembers, ...dataWithoutMembers } = validated;
+      const normalizedMembers = normalizeHouseholdMemberInputs(
+        rawMembers as Parameters<typeof normalizeHouseholdMemberInputs>[0]
+      );
 
       if (normalizedMembers && normalizedMembers.length > 0) {
         const primary =
@@ -1834,11 +1841,19 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
     });
   }
 
-  protected async validate(data: unknown, _client?: Prisma.TransactionClient): Promise<void> {
-    const errors = validateInvitationGuestFields(data, { mode: 'service' });
+  protected override async validate(
+    data: unknown,
+    client?: Prisma.TransactionClient,
+    mode: 'create' | 'update' = 'create'
+  ): Promise<Record<string, unknown>> {
+    const errors = validateInvitationGuestFields(data, {
+      mode: 'service',
+      partial: mode === 'update',
+    });
     if (errors.length > 0) {
       throw new Error(errors[0]);
     }
+    return (await super.validate(data, client, mode)) as Record<string, unknown>;
   }
 
   protected async preSave(
@@ -1887,13 +1902,12 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
     author: string = 'Admin'
   ): Promise<InvitationCodeDTO> {
     return this.repo.transaction(async (txRepo) => {
-      const errors = validateInvitationGuestFields(data, { mode: 'service', partial: true });
-      if (errors.length > 0) {
-        throw new Error(errors[0]);
-      }
+      const validated = await this.validate(data, txRepo.client, 'update');
 
-      const { members: rawMembers, ...dataWithoutMembers } = data;
-      const normalizedMembers = normalizeHouseholdMemberInputs(rawMembers);
+      const { members: rawMembers, ...dataWithoutMembers } = validated;
+      const normalizedMembers = normalizeHouseholdMemberInputs(
+        rawMembers as Parameters<typeof normalizeHouseholdMemberInputs>[0]
+      );
 
       if (normalizedMembers && normalizedMembers.length > 0) {
         const primaryIndex = normalizedMembers.findIndex((m) => m.role === 'PRIMARY');
@@ -2082,12 +2096,27 @@ export class InvitationCodeAdminService extends BaseService<InvitationCodeDTO> {
     }
 
     return this.repo.transaction(async (txRepo) => {
-      const errors = validateInvitationGuestFields(data, { mode: 'service', partial: true });
-      if (errors.length > 0) {
-        throw new Error(errors[0]);
+      if (
+        data &&
+        typeof data === 'object' &&
+        !Array.isArray(data) &&
+        'members' in data &&
+        data.members !== undefined
+      ) {
+        throw new Error(
+          'Validation Error: Household members cannot be updated in batch operations.'
+        );
       }
 
-      const processedData = normalizePartialInvitationFields(data);
+      const validated = await this.validate(data, txRepo.client, 'update');
+      delete validated.members;
+      if (!this.hasDefinedUpdateKeys(validated)) {
+        throw new Error(
+          'Validation Error: At least one valid field is required for batch update.'
+        );
+      }
+
+      const processedData = normalizePartialInvitationFields(validated);
 
       if (processedData.code !== undefined) {
         if (ids.length > 1) {

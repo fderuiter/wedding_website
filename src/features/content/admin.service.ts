@@ -3,7 +3,7 @@ import { BaseService } from '@/core/infrastructure/service';
 import { BaseRepository } from '@/core/infrastructure/repository';
 import { qualifyPostgresTable } from '@/lib/postgres-url.js';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
-import { ContentNodeInputSchema } from './schemas';
+import { ContentNodeInputSchema, ContentNodeUpdateInputSchema } from './schemas';
 
 export class ContentNodeAdminService extends BaseService<any> {
   static ENTITY_KEY = 'content-nodes';
@@ -12,7 +12,10 @@ export class ContentNodeAdminService extends BaseService<any> {
     super(
       dbClient ? new BaseRepository('contentNode', dbClient) : new BaseRepository('contentNode'),
       'ContentNode',
-      ContentNodeInputSchema
+      {
+        createSchema: ContentNodeInputSchema,
+        updateSchema: ContentNodeUpdateInputSchema,
+      }
     );
   }
 

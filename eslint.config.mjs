@@ -193,7 +193,6 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/utils/backupValidation.ts',
   'src/utils/createValidatedRoute.ts',
   'src/utils/validation.ts',
-  'src/utils/validationPrimitives.ts',
   'src/utils/withApiMiddleware.ts',
 ];
 
