@@ -11,7 +11,15 @@ import {
   GUEST_PHOTO_COOKIE,
   clearPhotoUploadSessionCookie,
 } from '@/core/auth/photoUploadToken';
-import { isGuestRequest } from '@/core/auth/guest.server';
+import {
+  clearGuestAuthCookie,
+  isGuestRequest,
+} from '@/core/auth/guest.server';
+import {
+  incrementInvitationSessionVersion,
+  incrementTenantSessionVersion,
+} from '@/core/auth/sessionVersion.node';
+import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import { readRequestCookie } from '@/core/auth/tokenCookieHelpers';
 import {
   buildGuestWorkspaceBootstrap,
@@ -154,8 +162,36 @@ export const DELETE = withApiMiddleware(async (request: NextRequest) => {
   const existingPhotoCookie = requestCarriesPhotoCookie(request, rawPhotoCookie)
     ? rawPhotoCookie
     : undefined;
-  const hasPasscodeSession = staticExport ? false : await isGuestRequest(request);
-  const activePhotoQr = staticExport ? false : await hasActivePhotoQrSession(request);
+
+  const { searchParams } = new URL(request.url);
+  const scopeParam = (searchParams.get('scope') ?? '').trim().toLowerCase();
+  const revokePasscodeRequested =
+    scopeParam === 'all' ||
+    scopeParam === 'passcode' ||
+    searchParams.get('revokePasscode') === '1';
+
+  const [activeInvite, initialHasPasscodeSession, activePhotoQr] = staticExport
+    ? [null, false, false]
+    : await Promise.all([
+      getGuestInviteSession(request),
+      isGuestRequest(request),
+      hasActivePhotoQrSession(request),
+    ]);
+
+  if (!staticExport && activeInvite?.code) {
+    await incrementInvitationSessionVersion(activeInvite.code);
+  }
+
+  let hasPasscodeSession = initialHasPasscodeSession;
+  if (!staticExport && revokePasscodeRequested && initialHasPasscodeSession) {
+    const tenantClaims = await resolveTenantClaimsForSigning(request);
+    await incrementTenantSessionVersion('guest', {
+      siteId: tenantClaims.siteId,
+      subdomain: tenantClaims.subdomain,
+    });
+    hasPasscodeSession = false;
+  }
+
   const hasPhotoQrSession = hasPasscodeSession ? false : activePhotoQr;
   const status: GuestPortalSessionStatus = hasPasscodeSession
     ? 'passcode'
@@ -176,6 +212,9 @@ export const DELETE = withApiMiddleware(async (request: NextRequest) => {
   );
 
   clearGuestInviteSessionCookie(response, request);
+  if (revokePasscodeRequested && typeof clearGuestAuthCookie === 'function') {
+    clearGuestAuthCookie(response, request);
+  }
   if (
     existingPhotoCookie &&
     Boolean(request.headers?.get?.('cookie')?.includes(GUEST_PHOTO_COOKIE)) &&

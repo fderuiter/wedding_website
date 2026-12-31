@@ -981,6 +981,8 @@ export function buildArchetypeSeedSnapshot(
     showAddToCalendar: true,
     autoApproveGuestPhotos: false,
     guestPhotoQrTokenVersion: 1,
+    adminSessionVersion: 1,
+    guestSessionVersion: 1,
     setupCompleted: true,
     rsvpOpen: true,
     rsvpDeadlineDate: '',

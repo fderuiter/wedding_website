@@ -1,20 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  GUEST_COOKIE,
   setGuestAuthCookie,
   signGuestToken,
-  verifyGuestToken,
 } from '@/core/auth/guest.server';
 import {
   issueGuestInviteSession,
   setGuestInviteSessionCookie,
 } from '@/core/auth/guestInviteSession';
 import { safeComparePasscode } from '@/core/auth/guestPasscode';
-import {
-  resolveTenantClaimsForSigning,
-  verifyNodeTenantClaims,
-} from '@/core/auth/tenantClaims.node';
-import { findVerifiedRequestCookie } from '@/core/auth/tokenCookieHelpers';
+import { getSigningTenantSessionVersion } from '@/core/auth/sessionVersion.node';
+import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import { hasAddressCollectionTag } from '@/features/registry';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
@@ -53,41 +48,18 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       (trimmedCode.length > 0 && trimmedCode !== passcode && safeComparePasscode(trimmedCode, expectedPasscode)));
 
   if (matchesSharedPasscode) {
-    let token: string | null = null;
-    if (typeof findVerifiedRequestCookie === 'function' && typeof verifyGuestToken === 'function') {
-      const verifiedExisting = await findVerifiedRequestCookie(
-        GUEST_COOKIE,
-        req,
-        async (candidate) => {
-          const payload = await verifyGuestToken(candidate);
-          if (
-            payload &&
-            payload.guest === true &&
-            (await verifyNodeTenantClaims(payload, req))
-          ) {
-            return payload;
-          }
-          return null;
-        },
-        { suppressErrors: true }
-      );
-      if (verifiedExisting) {
-        token = verifiedExisting.token;
-      }
-    }
-
-    if (!token) {
-      const tenantClaims = await resolveTenantClaimsForSigning(req);
-      const iat = Date.now();
-      const exp = iat + 7 * 24 * 60 * 60 * 1000; // 7 days
-      token = await signGuestToken({
-        guest: true,
-        jti: crypto.randomUUID(),
-        ...tenantClaims,
-        iat,
-        exp,
-      });
-    }
+    const tenantClaims = await resolveTenantClaimsForSigning(req);
+    const sv = await getSigningTenantSessionVersion('guest', tenantClaims.siteId);
+    const iat = Date.now();
+    const exp = iat + 7 * 24 * 60 * 60 * 1000; // 7 days
+    const token = await signGuestToken({
+      guest: true,
+      sv,
+      jti: crypto.randomUUID(),
+      ...tenantClaims,
+      iat,
+      exp,
+    });
 
     const response = NextResponse.json({ success: true, sessionType: 'guest' });
     setGuestAuthCookie(response, token, req);
@@ -100,6 +72,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     guestName: string;
     isSample?: boolean;
     partyTags?: string[];
+    sessionVersion?: number;
   } | null = null;
   if (trimmedCode.length > 0) {
     if (typeof prisma.invitationCode?.findFirst === 'function') {

@@ -116,6 +116,8 @@ export const BackupAppConfigSchema = z.object({
   photoAlbumUrl: RawUpdateAppConfigSchema.shape.photoAlbumUrl.optional(),
   autoApproveGuestPhotos: z.boolean().optional(),
   guestPhotoQrTokenVersion: z.number().int().min(1).optional(),
+  adminSessionVersion: z.number().int().min(1).optional(),
+  guestSessionVersion: z.number().int().min(1).optional(),
   faviconUrl: RawUpdateAppConfigSchema.shape.faviconUrl.optional(),
   ogImageUrl: RawUpdateAppConfigSchema.shape.ogImageUrl.optional(),
   brandMonogram: z.string().nullable().optional(),
@@ -533,6 +535,7 @@ const BackupInvitationCodeSchema = z.object({
   plusOneSeatNumbers: z.array(z.number().int()).optional(),
   searchNameKeys: z.array(z.string()).optional(),
   isSample: z.boolean().optional(),
+  sessionVersion: z.number().int().min(1).optional(),
   createdAt: z.date(),
   updatedAt: z.date(),
 });

@@ -16,8 +16,8 @@ import { hasAddressCollectionTag } from '@/utils/addressCollectionTag';
 import { getSafeCallbackUrl, normalizeSafeCallbackPath } from '@/utils/safeCallbackUrl';
 import { isStaticExportBuild } from '@/lib/staticExport';
 import { redirectWithSeeOther } from './adminPageGuard';
-import { isAdminRequest } from './auth.server';
-import { isGuestRequest } from './guest.server';
+import { getRawSignedAdminSession, isAdminRequest } from './auth.server';
+import { getRawSignedGuestSession, isGuestRequest } from './guest.server';
 import { verifyGuestInternalHeaders } from './guestHeaderSignature';
 import {
   GUEST_INVITE_COOKIE,
@@ -48,7 +48,6 @@ import {
   verifyNodeTenantClaims,
 } from './tenantClaims.node';
 import {
-  findVerifiedRequestCookie,
   readRequestCookie,
   readRequestCookieCandidates,
 } from './tokenCookieHelpers';
@@ -73,6 +72,7 @@ interface InvitationLookupRecord extends Record<string, unknown> {
   email?: string | null;
   isSample?: boolean;
   partyTags?: unknown;
+  sessionVersion?: number;
 }
 
 interface InvitationCodeLookupDelegate {
@@ -183,6 +183,24 @@ async function resolveActiveInvitationSession(
       return null;
     }
 
+    const activeSessionVersion =
+      typeof invite.sessionVersion === 'number' &&
+      Number.isInteger(invite.sessionVersion) &&
+      invite.sessionVersion >= 1
+        ? invite.sessionVersion
+        : invite.sessionVersion === undefined
+          ? 1
+          : null;
+    if (
+      activeSessionVersion === null ||
+      typeof payload.sv !== 'number' ||
+      !Number.isInteger(payload.sv) ||
+      payload.sv < 1 ||
+      payload.sv !== activeSessionVersion
+    ) {
+      return null;
+    }
+
     const resolvedGuestName =
       typeof invite.guestName === 'string' && invite.guestName.trim()
         ? invite.guestName
@@ -209,7 +227,7 @@ async function resolveActiveInvitationSession(
 }
 
 function buildGuestSessionCacheKey(payload: GuestInviteSessionPayload): string {
-  return `${payload.code}:${payload.guestName}:${payload.siteId ?? ''}:${payload.subdomain ?? ''}:${payload.exp ?? ''}`;
+  return `${payload.code}:${payload.guestName}:${payload.sv ?? ''}:${payload.siteId ?? ''}:${payload.subdomain ?? ''}:${payload.exp ?? ''}`;
 }
 
 const getCachedVerifiedInviteToken = cache((cookieValue: string) =>
@@ -291,6 +309,7 @@ interface GuestInviteSessionSubject {
   id?: string | null;
   code: string;
   guestName: string;
+  sessionVersion?: number;
 }
 
 interface IssueGuestInviteSessionOptions {
@@ -303,10 +322,10 @@ interface IssuedGuestInviteSession {
 }
 
 /**
- * Issues a guest invitation session token for a verified household record:
- * marks SENT broadcast recipients as VIEWED, reuses a matching verified
- * `guest_invite_session` cookie when present, signs a fresh token otherwise,
- * and optionally hydrates and builds the guest workspace bootstrap snapshot.
+ * Issues a fresh guest invitation session token for a verified household record:
+ * marks SENT broadcast recipients as VIEWED, always signs a fresh token with
+ * updated `iat` and the household's active `sessionVersion` (`sv`), and
+ * optionally hydrates and builds the guest workspace bootstrap snapshot.
  */
 export async function issueGuestInviteSession<T extends GuestInviteSessionSubject>(
   invite: T,
@@ -332,41 +351,23 @@ export async function issueGuestInviteSession<T extends GuestInviteSessionSubjec
     });
   }
 
-  let token: string | null = null;
-  if (
-    typeof findVerifiedRequestCookie === 'function' &&
-    typeof verifyGuestInviteSessionToken === 'function'
-  ) {
-    const verifiedExisting = await findVerifiedRequestCookie(
-      GUEST_INVITE_COOKIE,
-      request,
-      async (candidate) => {
-        const existingPayload = await verifyGuestInviteSessionToken(candidate);
-        if (
-          existingPayload &&
-          existingPayload.code.trim().toUpperCase() === invite.code.trim().toUpperCase() &&
-          existingPayload.guestName === invite.guestName &&
-          (await verifyNodeTenantClaims(existingPayload, request))
-        ) {
-          return existingPayload;
-        }
-        return null;
-      },
-      { suppressErrors: true }
-    );
-    if (verifiedExisting) {
-      token = verifiedExisting.token;
-    }
-  }
-
-  if (!token) {
-    const tenantClaims = await resolveTenantClaimsForSigning(request);
-    token = await signGuestInviteSessionToken({
-      code: invite.code,
-      guestName: invite.guestName,
-      ...tenantClaims,
-    });
-  }
+  const activeSessionVersion =
+    typeof invite.sessionVersion === 'number' &&
+    Number.isInteger(invite.sessionVersion) &&
+    invite.sessionVersion >= 1
+      ? invite.sessionVersion
+      : 1;
+  const tenantClaims = await resolveTenantClaimsForSigning(request);
+  const iat = Date.now();
+  const exp = iat + 7 * 24 * 60 * 60 * 1000;
+  const token = await signGuestInviteSessionToken({
+    code: invite.code,
+    guestName: invite.guestName,
+    sv: activeSessionVersion,
+    ...tenantClaims,
+    iat,
+    exp,
+  });
 
   let bootstrap: GuestWorkspaceBootstrapSnapshot | undefined;
   if (options?.includeBootstrap) {
@@ -679,7 +680,15 @@ export async function resolveEnforcedGuestPageSession(): Promise<EnforcedGuestPa
 
   const rawVerifiedInvite = await getCachedServerRawVerifiedInviteToken();
   const signedPhoto = await resolveServerSignedPhotoUploadSession();
-  if (!rawVerifiedInvite && !signedPhoto) {
+  const rawVerifiedGuest =
+    typeof getRawSignedGuestSession === 'function'
+      ? await getRawSignedGuestSession()
+      : null;
+  const rawVerifiedAdmin =
+    typeof getRawSignedAdminSession === 'function'
+      ? await getRawSignedAdminSession()
+      : null;
+  if (!rawVerifiedInvite && !signedPhoto && !rawVerifiedGuest && !rawVerifiedAdmin) {
     return { inviteSession: null };
   }
 

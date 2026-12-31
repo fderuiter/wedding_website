@@ -230,8 +230,8 @@ describe('/api/registry/validate-code', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 5));
 
-    // Re-checking with valid incoming cookie reuses the exact same token instead of minting a new one
-    const reusedRes = await POST(
+    // Re-checking with valid incoming cookie rotates the token (new token string) while preserving household rate-limit bucket
+    const rotatedRes = await POST(
       new NextRequest('http://localhost/api/registry/validate-code', {
         method: 'POST',
         headers: {
@@ -241,8 +241,10 @@ describe('/api/registry/validate-code', () => {
         body: JSON.stringify({ code: 'HOUSEHOLD1' }),
       })
     );
-    expect(reusedRes.status).toBe(200);
-    expect(reusedRes.cookies.get(GUEST_INVITE_COOKIE)?.value).toBe(firstToken);
+    expect(rotatedRes.status).toBe(200);
+    const rotatedToken = rotatedRes.cookies.get(GUEST_INVITE_COOKIE)?.value;
+    expect(rotatedToken).toBeTruthy();
+    expect(rotatedToken).not.toBe(firstToken);
 
     // Even when a caller omits the cookie to obtain a second distinct token, both share one household bucket
     const uncookieSecondRes = await POST(
@@ -267,7 +269,7 @@ describe('/api/registry/validate-code', () => {
     expect((await rateLimit(reqWithSecondToken, 1, 60_000))?.status).toBe(429);
   });
 
-  test('reuses valid incoming cookies on guest and admin login and rejects 257-char login secrets before scrypt', async () => {
+  test('rotates valid incoming cookies on guest and admin login and rejects 257-char login secrets before scrypt', async () => {
     const previousAdminPassword = process.env.ADMIN_PASSWORD;
     process.env.ADMIN_PASSWORD =
       'scrypt:8R6mvU36W2Cqp3C8vq+r1g==:XlhFCFplIJUauzo9FzPUPVgA5458RRwbTpQtFCRWjoLN4AI6VCH76jOksMQdQX/5f45ALowp67Xxo58mFrcb3g==';
@@ -303,7 +305,7 @@ describe('/api/registry/validate-code', () => {
       expect(oversizedPostCodeRes.status).toBe(400);
       expect(scryptSpy).not.toHaveBeenCalled();
 
-      // 2. Guest shared-passcode login reuses valid incoming guest_auth cookie (preserving jti)
+      // 2. Guest shared-passcode login rotates valid incoming guest_auth cookie
       const guestRes1 = await guestLoginPost(
         new NextRequest('http://localhost/api/guest/login', {
           method: 'POST',
@@ -314,6 +316,8 @@ describe('/api/registry/validate-code', () => {
       expect(guestRes1.status).toBe(200);
       const guestToken1 = guestRes1.cookies.get(GUEST_COOKIE)?.value;
       expect(guestToken1).toBeTruthy();
+
+      await new Promise((resolve) => setTimeout(resolve, 5));
 
       const guestRes2 = await guestLoginPost(
         new NextRequest('http://localhost/api/guest/login', {
@@ -326,9 +330,11 @@ describe('/api/registry/validate-code', () => {
         })
       );
       expect(guestRes2.status).toBe(200);
-      expect(guestRes2.cookies.get(GUEST_COOKIE)?.value).toBe(guestToken1);
+      const guestToken2 = guestRes2.cookies.get(GUEST_COOKIE)?.value;
+      expect(guestToken2).toBeTruthy();
+      expect(guestToken2).not.toBe(guestToken1);
 
-      // 2b. Guest invitation-code login reuses valid incoming guest_invite_session cookie
+      // 2b. Guest invitation-code login rotates valid incoming guest_invite_session cookie
       mockFindUnique.mockResolvedValue({
         id: 'inv-login-reuse-1',
         code: 'INVREUSE1',
@@ -359,9 +365,11 @@ describe('/api/registry/validate-code', () => {
         })
       );
       expect(inviteLoginRes2.status).toBe(200);
-      expect(inviteLoginRes2.cookies.get(GUEST_INVITE_COOKIE)?.value).toBe(inviteLoginToken1);
+      const inviteLoginToken2 = inviteLoginRes2.cookies.get(GUEST_INVITE_COOKIE)?.value;
+      expect(inviteLoginToken2).toBeTruthy();
+      expect(inviteLoginToken2).not.toBe(inviteLoginToken1);
 
-      // 3. Admin login reuses valid incoming admin_auth cookie
+      // 3. Admin login rotates valid incoming admin_auth cookie
       const adminRes1 = await adminLoginPost(
         new NextRequest('http://localhost/api/admin/login', {
           method: 'POST',
@@ -386,7 +394,9 @@ describe('/api/registry/validate-code', () => {
         })
       );
       expect(adminRes2.status).toBe(200);
-      expect(adminRes2.cookies.get(ADMIN_COOKIE)?.value).toBe(adminToken1);
+      const adminToken2 = adminRes2.cookies.get(ADMIN_COOKIE)?.value;
+      expect(adminToken2).toBeTruthy();
+      expect(adminToken2).not.toBe(adminToken1);
     } finally {
       scryptSpy.mockRestore();
       if (previousAdminPassword === undefined) {

@@ -111,4 +111,5 @@ export const REQUIRED_MIGRATION_NAMES = [
   '20261214000000_add_invitation_code_search_name_keys',
   '20261214000100_add_invitation_code_search_name_keys_index',
   '20261214000200_add_appconfig_admin_password_hash',
+  '20261231000000_add_session_version_counters',
 ] as const;

@@ -11029,6 +11029,16 @@
                             "minimum": 1,
                             "maximum": 9007199254740991
                           },
+                          "adminSessionVersion": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "guestSessionVersion": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
                           "faviconUrl": {
                             "type": "string"
                           },
@@ -11702,6 +11712,11 @@
                           },
                           "isSample": {
                             "type": "boolean"
+                          },
+                          "sessionVersion": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
                           },
                           "createdAt": {
                             "type": "string",
@@ -13005,6 +13020,16 @@
                           "minimum": 1,
                           "maximum": 9007199254740991
                         },
+                        "adminSessionVersion": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
+                        "guestSessionVersion": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
+                        },
                         "faviconUrl": {
                           "type": "string"
                         },
@@ -13678,6 +13703,11 @@
                         },
                         "isSample": {
                           "type": "boolean"
+                        },
+                        "sessionVersion": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 9007199254740991
                         },
                         "createdAt": {
                           "type": "string",
@@ -24984,6 +25014,24 @@
         ],
         "summary": "DELETE /api/guest/session",
         "description": "Endpoint for /api/guest/session",
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "revokePasscode",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful response",
@@ -25045,6 +25093,16 @@
                       ]
                     }
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
                 }
               }
             }

@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getVerifiedAdminSession, isAdminRequest } from '@/core/auth/auth.server';
-import { isGuestRequest } from '@/core/auth/guest.server';
+import {
+  clearGuestAuthCookie,
+  getRawSignedGuestSession,
+  isGuestRequest,
+} from '@/core/auth/guest.server';
 import {
   clearGuestInviteSessionCookie,
   getActivePhotoUploadSession,
@@ -514,7 +518,11 @@ export function withApiMiddleware(
       ) {
         const signedInvite = await getRawSignedGuestInviteSession(req);
         const signedPhoto = await getRawSignedPhotoUploadSession(req);
-        if (signedInvite || signedPhoto) {
+        const signedGuest =
+          typeof getRawSignedGuestSession === 'function'
+            ? await getRawSignedGuestSession(req)
+            : null;
+        if (signedInvite || signedPhoto || signedGuest) {
           const [hasFallbackAuth, activeInvite] = await Promise.all([
             isAdminRequest(req).then((isAdmin) => (isAdmin ? true : isGuestRequest(req))),
             signedInvite ? getGuestInviteSession(req) : Promise.resolve(null),
@@ -536,7 +544,12 @@ export function withApiMiddleware(
                   { status: 401 }
                 );
               unauthorizedResponse.headers.set('x-api-version', 'v2');
-              expireRevokedInviteCookie(unauthorizedResponse);
+              if (signedInvite) {
+                expireRevokedInviteCookie(unauthorizedResponse);
+              }
+              if (signedGuest && typeof clearGuestAuthCookie === 'function') {
+                clearGuestAuthCookie(unauthorizedResponse, req);
+              }
               if (signedPhoto && photoRouteAllowed) {
                 clearSessionCookie(unauthorizedResponse, GUEST_PHOTO_COOKIE, req);
               }

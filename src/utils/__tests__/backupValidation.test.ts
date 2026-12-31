@@ -514,7 +514,7 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         ...APP_CONFIG_SECRET_KEYS,
       ].sort();
 
-      expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(87);
+      expect(APP_CONFIG_BACKUP_KEYS).toHaveLength(89);
       expect(APP_CONFIG_SECRET_KEYS).toHaveLength(5);
       expect(combinedKeys).toEqual(prismaNames);
 
@@ -689,6 +689,8 @@ describe('DatabaseBackupSchema Validation Tests', () => {
           populatedSnapshot[col] = true;
         } else if (
           col === 'guestPhotoQrTokenVersion' ||
+          col === 'adminSessionVersion' ||
+          col === 'guestSessionVersion' ||
           col === 'rsvpGracePeriodHours' ||
           col === 'smtpPort' ||
           col === 'broadcastBatchSize' ||

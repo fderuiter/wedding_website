@@ -90,6 +90,8 @@ export const APP_DEFAULTS: LocalAppConfig = {
   photoAlbumUrl: '',
   autoApproveGuestPhotos: false,
   guestPhotoQrTokenVersion: 1,
+  adminSessionVersion: 1,
+  guestSessionVersion: 1,
   faviconUrl: '/assets/favicon.png',
   ogImageUrl: '/images/placeholder.png',
   brandMonogram: undefined,

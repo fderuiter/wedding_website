@@ -75,6 +75,8 @@ export function toPublicConfigDto(
   delete clone.twilioAccountSid;
   delete clone.autoApproveGuestPhotos;
   delete clone.guestPhotoQrTokenVersion;
+  delete clone.adminSessionVersion;
+  delete clone.guestSessionVersion;
   return clone;
 }
 

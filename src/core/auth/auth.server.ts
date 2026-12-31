@@ -64,11 +64,16 @@ async function getSecret(): Promise<string> {
 
 interface AdminTokenPayload {
   isAdmin: boolean;
+  sv?: number;
   siteId?: string;
   subdomain?: string | null;
   iat?: number;
   exp?: number;
   [key: string]: unknown;
+}
+
+function resolveSigningSessionVersion(sv: unknown): number {
+  return typeof sv === 'number' && Number.isInteger(sv) && sv >= 1 ? sv : 1;
 }
 
 /**
@@ -82,6 +87,7 @@ export async function signAdminToken(payload: AdminTokenPayload): Promise<string
 
   const normalizedPayload: AdminTokenPayload = {
     ...payload,
+    sv: resolveSigningSessionVersion(payload.sv),
     ...('subdomain' in payload && payload.subdomain !== undefined
       ? { subdomain: normalizeTenantSubdomain(payload.subdomain) }
       : {}),
@@ -175,11 +181,30 @@ export async function verifyCachedAdminCookieCandidate(
 }
 
 /**
+ * Reads and verifies the HMAC signature and expiration of the `admin_auth` cookie
+ * without performing database lookups (stateless check).
+ */
+export async function getRawSignedAdminSession(
+  req?: NextRequest
+): Promise<AdminTokenPayload | null> {
+  const verified = await findVerifiedRequestCookie(
+    ADMIN_COOKIE,
+    req,
+    async (token) => {
+      const payload = await verifyCachedAdminCookieCandidate(token, req);
+      return payload && payload.isAdmin === true ? payload : null;
+    },
+    { suppressErrors: true }
+  );
+  return verified?.payload ?? null;
+}
+
+/**
  * Verifies the admin session cookie and returns the resolved tenant context
  * (`{ siteId, subdomain, isGlobalAdmin }`) or `null` when unauthenticated or mismatched.
  * In Edge middleware (`NEXT_RUNTIME === 'edge'` or `edgeOnly: true`), verifies the
  * stateless `subdomain` claim without database access; in Node API/SSR contexts,
- * verifies both `siteId` and `subdomain` against `AppConfig` when `MULTISITE_ENABLED` is active.
+ * verifies tenant claims and the authoritative `AppConfig.adminSessionVersion`.
  */
 export async function getVerifiedAdminSession(
   req?: NextRequest,
@@ -195,8 +220,26 @@ export async function getVerifiedAdminSession(
       }
 
       if (process.env.NEXT_RUNTIME !== 'edge' && !options?.edgeOnly) {
-        const { resolveVerifiedNodeTenantSession } = await import('./tenantClaims.node');
-        return resolveVerifiedNodeTenantSession(payload, req);
+        const [{ resolveVerifiedNodeTenantSession }, { isValidSessionVersion, resolveActiveTenantSessionVersion }] =
+          await Promise.all([
+            import('./tenantClaims.node'),
+            import('./sessionVersion.node'),
+          ]);
+        const verifiedTenant = await resolveVerifiedNodeTenantSession(payload, req);
+        if (!verifiedTenant) {
+          return null;
+        }
+        if (!isValidSessionVersion(payload.sv)) {
+          return null;
+        }
+        const activeVersion = await resolveActiveTenantSessionVersion(
+          'admin',
+          verifiedTenant.siteId
+        );
+        if (activeVersion === null || payload.sv !== activeVersion) {
+          return null;
+        }
+        return verifiedTenant;
       }
 
       if (!isMultisiteAuthEnabled()) {

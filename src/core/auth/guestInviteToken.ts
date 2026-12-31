@@ -38,6 +38,7 @@ export interface GuestInviteSessionPayload {
   code: string;
   guestName: string;
   email?: string | null;
+  sv?: number;
   siteId?: string;
   subdomain?: string | null;
   iat?: number;
@@ -46,6 +47,10 @@ export interface GuestInviteSessionPayload {
 
 export async function getGuestSessionSecret(): Promise<string> {
   return resolveGuestSigningSecret();
+}
+
+function resolveSigningSessionVersion(sv: unknown): number {
+  return typeof sv === 'number' && Number.isInteger(sv) && sv >= 1 ? sv : 1;
 }
 
 /**
@@ -59,6 +64,7 @@ export async function signGuestInviteSessionToken(
   const fullPayload: GuestInviteSessionPayload = {
     code: payload.code,
     guestName: payload.guestName,
+    sv: resolveSigningSessionVersion(payload.sv),
     ...(payload.siteId !== undefined ? { siteId: payload.siteId } : {}),
     ...('subdomain' in payload && payload.subdomain !== undefined
       ? { subdomain: normalizeTenantSubdomain(payload.subdomain) }
