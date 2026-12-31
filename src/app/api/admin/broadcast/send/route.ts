@@ -4,6 +4,6 @@ import { createAdminBroadcastRoute } from '../routeHelper';
 export const POST = createAdminBroadcastRoute({
   parse: (body) => SendBroadcastSchema.safeParse(body),
   fallbackErrorMessage: 'Failed to dispatch broadcast message.',
-  handler: (data, requestOrigin) =>
-    BroadcastService.sendBroadcast({ ...data, requestOrigin }),
+  handler: (data, requestOrigin, siteId) =>
+    BroadcastService.sendBroadcast({ ...data, requestOrigin, siteId }),
 });

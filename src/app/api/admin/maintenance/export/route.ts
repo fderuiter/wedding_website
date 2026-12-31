@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
+import { isMultisiteEnabled } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
+import { ApiError } from '@/utils/ApiError';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import {
   sanitizeAppConfigForBackup,
@@ -36,7 +39,17 @@ function createChunkFetcher(
     });
 }
 
-export const GET = withApiMiddleware(async (_request: NextRequest) => {
+export const GET = withApiMiddleware(async (request: NextRequest) => {
+  if (isMultisiteEnabled()) {
+    const adminContext = getAdminTenantContext(request);
+    if (!adminContext?.isGlobalAdmin) {
+      throw new ApiError(
+        403,
+        'Forbidden: Full database export is restricted to global admins in multi-site mode.',
+      );
+    }
+  }
+
   const models: ModelExportConfig[] = [
     {
       key: 'appConfig',

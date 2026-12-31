@@ -45,8 +45,15 @@ export interface HydratedGuestInvitation {
   members?: HydratedGuestHouseholdMember[];
 }
 
+export interface AdminTenantContext {
+  siteId: string;
+  subdomain: string | null;
+  isGlobalAdmin: boolean;
+}
+
 interface RequestContextStore {
   request?: object;
+  adminTenantContext?: AdminTenantContext;
   guestSessionsByKey: Map<string, Promise<unknown>>;
   invitationsByCode: Map<string, HydratedGuestInvitation>;
   appConfigByKey: Map<string, Promise<unknown>>;
@@ -335,6 +342,29 @@ export function updateHydratedGuestInvitation(
 export function getActiveContextRequest(): NextRequest | undefined {
   const activeStore = requestAsyncLocalStorage.getStore();
   return activeStore?.request as NextRequest | undefined;
+}
+
+export function setAdminTenantContext(
+  context: AdminTenantContext,
+  req?: NextRequest
+): void {
+  const store = resolveRequestContextStore(req);
+  store.adminTenantContext = context;
+}
+
+export function getAdminTenantContext(
+  req?: NextRequest
+): AdminTenantContext | null {
+  const activeStore = requestAsyncLocalStorage.getStore();
+  if (activeStore && (!req || !activeStore.request || activeStore.request === req)) {
+    return activeStore.adminTenantContext ?? null;
+  }
+
+  if (req && typeof req === 'object') {
+    return requestWeakMap.get(req)?.adminTenantContext ?? null;
+  }
+
+  return null;
 }
 
 export function getOrLoadRequestAppConfig<T>(

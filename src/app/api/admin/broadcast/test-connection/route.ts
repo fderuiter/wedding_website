@@ -5,6 +5,8 @@ import { parseJsonRequestBody } from '@/utils/contentType';
 import { formatZodError } from '@/utils/validation';
 import { TestConnectionSchema, MultiChannelMessagingProvider } from '@/features/broadcast';
 import { getAppConfig } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
+import { isMultisiteAuthEnabled } from '@/core/auth/tenantClaims';
 
 export const POST = withApiMiddleware(async (req: NextRequest) => {
   const body = await parseJsonRequestBody(req);
@@ -14,7 +16,13 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     throw new ApiError(400, `Validation Error: ${formatZodError(parseResult.error)}`);
   }
 
-  const config = await getAppConfig('global');
+  const adminContext = getAdminTenantContext(req);
+  const siteId = adminContext?.siteId ?? (isMultisiteAuthEnabled() ? null : 'global');
+  if (!siteId) {
+    throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+  }
+
+  const config = await getAppConfig(siteId);
   const provider = new MultiChannelMessagingProvider(config);
 
   const result = await provider.testConnection(parseResult.data);

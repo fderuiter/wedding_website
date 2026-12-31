@@ -3,9 +3,13 @@ import { env } from '@/env';
 import { deriveAdminSigningKey } from '@/utils/crypto';
 import { normalizeTenantSubdomain } from '@/utils/hostValidation';
 import {
+  isMultisiteAuthEnabled,
   resolveEdgeRequestSubdomain,
+  type VerifiedAdminSession,
   verifyEdgeTenantClaims,
 } from './tenantClaims';
+
+export type { VerifiedAdminSession };
 import {
   clearSessionCookie,
   findVerifiedRequestCookie,
@@ -171,15 +175,16 @@ export async function verifyCachedAdminCookieCandidate(
 }
 
 /**
- * Determine whether the current request/session represents an authenticated admin.
+ * Verifies the admin session cookie and returns the resolved tenant context
+ * (`{ siteId, subdomain, isGlobalAdmin }`) or `null` when unauthenticated or mismatched.
  * In Edge middleware (`NEXT_RUNTIME === 'edge'` or `edgeOnly: true`), verifies the
  * stateless `subdomain` claim without database access; in Node API/SSR contexts,
  * verifies both `siteId` and `subdomain` against `AppConfig` when `MULTISITE_ENABLED` is active.
  */
-export async function isAdminRequest(
+export async function getVerifiedAdminSession(
   req?: NextRequest,
   options?: { edgeOnly?: boolean }
-): Promise<boolean> {
+): Promise<VerifiedAdminSession | null> {
   const verified = await findVerifiedRequestCookie(
     ADMIN_COOKIE,
     req,
@@ -190,15 +195,46 @@ export async function isAdminRequest(
       }
 
       if (process.env.NEXT_RUNTIME !== 'edge' && !options?.edgeOnly) {
-        const { verifyNodeTenantClaims } = await import('./tenantClaims.node');
-        return (await verifyNodeTenantClaims(payload, req)) ? payload : null;
+        const { resolveVerifiedNodeTenantSession } = await import('./tenantClaims.node');
+        return resolveVerifiedNodeTenantSession(payload, req);
+      }
+
+      if (!isMultisiteAuthEnabled()) {
+        return {
+          siteId: 'global',
+          subdomain: null,
+          isGlobalAdmin: true,
+        };
       }
 
       const requestSubdomain = await resolveEdgeRequestSubdomain(req);
-      return verifyEdgeTenantClaims(payload, requestSubdomain) ? payload : null;
+      if (!verifyEdgeTenantClaims(payload, requestSubdomain)) {
+        return null;
+      }
+
+      const siteId = typeof payload.siteId === 'string' ? payload.siteId : 'global';
+      const subdomain = normalizeTenantSubdomain(payload.subdomain);
+      return {
+        siteId,
+        subdomain,
+        isGlobalAdmin: siteId === 'global' && subdomain === null,
+      };
     },
     { suppressErrors: true }
   );
 
-  return Boolean(verified);
+  return verified?.payload ?? null;
+}
+
+/**
+ * Determine whether the current request/session represents an authenticated admin.
+ * In Edge middleware (`NEXT_RUNTIME === 'edge'` or `edgeOnly: true`), verifies the
+ * stateless `subdomain` claim without database access; in Node API/SSR contexts,
+ * verifies both `siteId` and `subdomain` against `AppConfig` when `MULTISITE_ENABLED` is active.
+ */
+export async function isAdminRequest(
+  req?: NextRequest,
+  options?: { edgeOnly?: boolean }
+): Promise<boolean> {
+  return Boolean(await getVerifiedAdminSession(req, options));
 }

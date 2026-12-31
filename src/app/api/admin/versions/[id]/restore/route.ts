@@ -31,6 +31,9 @@ import { BATCH_SUMMARY_ENTITY_IDS } from '@/utils/versionSnapshots';
 import { clearUploadAccessCache } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { invalidateAppConfigCache } from '@/lib/appConfigCache';
+import { isMultisiteEnabled } from '@/lib/config';
+import { getAdminTenantContext } from '@/lib/requestContext';
+import { normalizeTenantSubdomain } from '@/utils/hostValidation';
 
 const BATCH_SUMMARY_IDS = BATCH_SUMMARY_ENTITY_IDS;
 
@@ -624,7 +627,7 @@ function validateAppConfigSnapshotFields(
 
 export const POST = withApiMiddleware(
   async (
-    _request: NextRequest,
+    request: NextRequest,
     { params }: { params: Promise<{ id: string }> },
   ) => {
     const { id } = await params;
@@ -634,6 +637,20 @@ export const POST = withApiMiddleware(
 
     if (!version) {
       throw new ApiError(404, 'Version not found');
+    }
+
+    const multisite = isMultisiteEnabled();
+    const adminContext = getAdminTenantContext(request);
+    if (version.entityType === 'AppConfig' && multisite) {
+      if (!adminContext) {
+        throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+      }
+      if (!adminContext.isGlobalAdmin && version.entityId !== adminContext.siteId) {
+        throw new ApiError(
+          403,
+          'Forbidden: Cannot restore AppConfig snapshot for another tenant',
+        );
+      }
     }
 
     if (
@@ -689,6 +706,25 @@ export const POST = withApiMiddleware(
         });
         if (!validatedConfig.success) {
           throw new ApiError(400, 'Invalid AppConfig snapshot data');
+        }
+        if (
+          multisite &&
+          adminContext &&
+          !adminContext.isGlobalAdmin &&
+          'subdomain' in snapshotData &&
+          snapshotData.subdomain !== undefined
+        ) {
+          const restoredSubdomain = normalizeTenantSubdomain(
+            typeof validatedConfig.data.subdomain === 'string'
+              ? validatedConfig.data.subdomain
+              : null,
+          );
+          if (restoredSubdomain !== adminContext.subdomain) {
+            throw new ApiError(
+              403,
+              'Forbidden: Cannot restore AppConfig snapshot with a different subdomain',
+            );
+          }
         }
         const updatePayload = {
           ...translatedConfig.update,

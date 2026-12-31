@@ -4,6 +4,8 @@ import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { formatZodError } from '@/utils/validation';
 import { resolveRequestOrigin } from '@/utils/hostValidation';
+import { getAdminTenantContext } from '@/lib/requestContext';
+import { isMultisiteAuthEnabled } from '@/core/auth/tenantClaims';
 
 type SafeParseResult<TData> =
   | { success: true; data: TData }
@@ -11,7 +13,7 @@ type SafeParseResult<TData> =
 
 interface AdminBroadcastRouteConfig<TData, TResult> {
   parse: (_body: unknown) => SafeParseResult<TData>;
-  handler: (_data: TData, _requestOrigin: string) => Promise<TResult>;
+  handler: (_data: TData, _requestOrigin: string, _siteId: string) => Promise<TResult>;
   fallbackErrorMessage: string;
   middlewareOptions?: ApiMiddlewareOptions;
 }
@@ -30,12 +32,21 @@ export function createAdminBroadcastRoute<TData, TResult>({
       throw new ApiError(400, `Validation Error: ${formatZodError(parseResult.error)}`);
     }
 
+    const adminContext = getAdminTenantContext(req);
+    const siteId = adminContext?.siteId ?? (isMultisiteAuthEnabled() ? null : 'global');
+    if (!siteId) {
+      throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+    }
+
     const requestOrigin = resolveRequestOrigin(req);
 
     try {
-      const result = await handler(parseResult.data, requestOrigin);
+      const result = await handler(parseResult.data, requestOrigin, siteId);
       return NextResponse.json(result);
     } catch (error: unknown) {
+      if (error instanceof ApiError) {
+        throw error;
+      }
       const errorMessage =
         typeof error === 'object' &&
         error !== null &&

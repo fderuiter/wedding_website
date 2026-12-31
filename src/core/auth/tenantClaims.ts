@@ -11,6 +11,12 @@ export interface TenantTokenClaims {
   subdomain?: string | null;
 }
 
+export interface VerifiedAdminSession {
+  siteId: string;
+  subdomain: string | null;
+  isGlobalAdmin: boolean;
+}
+
 export function isMultisiteAuthEnabled(): boolean {
   return Boolean(env.MULTISITE_ENABLED);
 }

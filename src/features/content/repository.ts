@@ -27,6 +27,7 @@ import {
 } from '@/lib/uploadAccessCache';
 import { invalidateAppConfigCache } from '@/lib/appConfigCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
+import { ApiError } from '@/utils/ApiError';
 import {
   buildApprovedPhotoNodeData,
   formatGuestPhotoFallbackLabel,
@@ -165,15 +166,21 @@ export class ContentRepository implements IContentRepository {
     };
   }
 
-  async getFeatures(configIdOrSubdomain: string = 'global') {
+  async getFeatures(configIdOrSubdomain?: string) {
     if (isStaticExportBuild()) {
       const parsed = AppConfigSchema.parse(buildArchetypeSeedData('classic').config);
       return parsed.features || [];
     }
 
-    const target = isMultisiteEnabled() ? configIdOrSubdomain : 'global';
+    const multisite = isMultisiteEnabled();
+    const normalizedTarget = configIdOrSubdomain?.trim();
+    if (multisite && !normalizedTarget) {
+      throw new ApiError(403, 'Forbidden: Explicit tenant siteId is required in multi-site mode');
+    }
+
+    const target = multisite ? normalizedTarget! : 'global';
     let config = await this.client.appConfig.findUnique({ where: { id: target } });
-    if (!config && isMultisiteEnabled()) {
+    if (!config && multisite) {
       config = await this.client.appConfig.findUnique({ where: { subdomain: target } });
     }
     if (!config) return [];
@@ -182,12 +189,21 @@ export class ContentRepository implements IContentRepository {
     return parsed.features || [];
   }
 
-  async updateFeatures(features: any[], author: string = 'System', configIdOrSubdomain: string = 'global'): Promise<AppConfigDTO> {
-    const targetKey = isMultisiteEnabled() ? configIdOrSubdomain : 'global';
+  async updateFeatures(features: any[], author: string = 'System', configIdOrSubdomain?: string): Promise<AppConfigDTO> {
+    const multisite = isMultisiteEnabled();
+    const normalizedTarget = configIdOrSubdomain?.trim();
+    if (multisite && !normalizedTarget) {
+      throw new ApiError(403, 'Forbidden: Explicit tenant siteId is required in multi-site mode');
+    }
+
+    const targetKey = multisite ? normalizedTarget! : 'global';
     const updatedConfig = await executeInTransaction(this.client, async (tx) => {
       let config = await tx.appConfig.findUnique({ where: { id: targetKey } });
-      if (!config && isMultisiteEnabled()) {
+      if (!config && multisite) {
         config = await tx.appConfig.findUnique({ where: { subdomain: targetKey } });
+      }
+      if (multisite && !config) {
+        throw new ApiError(404, `Configuration profile ${targetKey} not found`);
       }
       const targetId = config ? config.id : 'global';
       const previous = await tx.appConfig.findUnique({ where: { id: targetId } });

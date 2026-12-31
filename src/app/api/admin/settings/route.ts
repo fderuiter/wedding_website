@@ -11,6 +11,8 @@ import { createAuditSnapshot } from '@/lib/audit';
 import { revalidatePath } from 'next/cache';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
+import { getAdminTenantContext, type AdminTenantContext } from '@/lib/requestContext';
+import { normalizeTenantSubdomain } from '@/utils/hostValidation';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import {
   AppConfigSchema,
@@ -167,16 +169,41 @@ function resolveSecretField(
   return existingValue ?? '';
 }
 
+function getCallerAdminContext(req: NextRequest): AdminTenantContext {
+  const ctx = getAdminTenantContext(req);
+  if (ctx) {
+    return ctx;
+  }
+  if (!isMultisiteEnabled()) {
+    return { siteId: 'global', subdomain: null, isGlobalAdmin: true };
+  }
+  throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+}
+
 export const GET = withApiMiddleware(async (req: NextRequest) => {
   const url = new URL(req.url);
   const list = url.searchParams.get('list');
   const id = url.searchParams.get('id');
   const subdomain = url.searchParams.get('subdomain');
+  const multisite = isMultisiteEnabled();
+  const adminContext = getCallerAdminContext(req);
 
   if (list === 'true') {
-    if (!isMultisiteEnabled()) {
+    if (!multisite) {
       const globalConfig = await getAppConfig('global');
       return NextResponse.json([toAdminAppConfig(globalConfig)]);
+    }
+    if (!adminContext.isGlobalAdmin) {
+      const ownConfig = await getAppConfig(adminContext.siteId);
+      return NextResponse.json([
+        toAdminAppConfig({
+          ...ownConfig,
+          themeTokens: stripPresetDefaultTokens(
+            ownConfig.themeTokens,
+            ownConfig.themePreset,
+          ),
+        }),
+      ]);
     }
     const allConfigs = await prisma.appConfig.findMany({
       orderBy: { createdAt: 'desc' },
@@ -195,7 +222,25 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     );
   }
 
-  const target = isMultisiteEnabled() ? id || subdomain || undefined : 'global';
+  let target: string | undefined;
+  if (!multisite) {
+    target = 'global';
+  } else if (!adminContext.isGlobalAdmin) {
+    const normalizedId = id?.trim() || null;
+    const normalizedSubdomain = subdomain?.trim()
+      ? normalizeTenantSubdomain(subdomain)
+      : null;
+    if (normalizedId && normalizedId !== adminContext.siteId) {
+      throw new ApiError(403, 'Forbidden: Cannot access another tenant profile');
+    }
+    if (subdomain?.trim() && normalizedSubdomain !== adminContext.subdomain) {
+      throw new ApiError(403, 'Forbidden: Cannot access another tenant profile');
+    }
+    target = adminContext.siteId;
+  } else {
+    target = id || subdomain || undefined;
+  }
+
   const config = await getAppConfig(target);
   return NextResponse.json(
     toAdminAppConfig({
@@ -210,14 +255,30 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
 
 export const PUT = withApiMiddleware(async (req: NextRequest) => {
   const url = new URL(req.url);
-  const requestedId = url.searchParams.get('id') || 'global';
-  if (!isMultisiteEnabled() && requestedId !== 'global') {
+  const multisite = isMultisiteEnabled();
+  const adminContext = getCallerAdminContext(req);
+  const rawRequestedId = url.searchParams.get('id');
+  const requestedId = rawRequestedId || 'global';
+  if (!multisite && requestedId !== 'global') {
     throw new ApiError(
       400,
       'Multi-site features are disabled. Set MULTISITE_ENABLED=true to enable profile management.',
     );
   }
-  const targetId = isMultisiteEnabled() ? requestedId : 'global';
+
+  let targetId: string;
+  if (!multisite) {
+    targetId = 'global';
+  } else if (!adminContext.isGlobalAdmin) {
+    const normalizedRequestedId = rawRequestedId?.trim() || null;
+    if (normalizedRequestedId && normalizedRequestedId !== adminContext.siteId) {
+      throw new ApiError(403, 'Forbidden: Cannot update another tenant profile');
+    }
+    targetId = adminContext.siteId;
+  } else {
+    targetId = requestedId;
+  }
+
   const data = await parseJsonRequestBody<Record<string, any>>(req);
 
   const parseResult = UpdateAppConfigSchema.safeParse(data);
@@ -239,10 +300,30 @@ export const PUT = withApiMiddleware(async (req: NextRequest) => {
     );
   }
 
+  if (multisite && !adminContext.isGlobalAdmin) {
+    if (data && 'subdomain' in data && data.subdomain !== undefined) {
+      const requestedSubdomain = normalizeTenantSubdomain(
+        typeof data.subdomain === 'string' ? data.subdomain : null,
+      );
+      const currentSubdomain = normalizeTenantSubdomain(
+        existing.subdomain ?? adminContext.subdomain,
+      );
+      if (requestedSubdomain !== currentSubdomain) {
+        throw new ApiError(
+          403,
+          'Forbidden: Tenant admins cannot change site subdomain',
+        );
+      }
+    }
+  }
+
   const geocodedData = await resolveVenueCoordinates(parseResult.data, existing);
   const syncedStarterCopy = syncUnmodifiedStarterCopy(existing, geocodedData);
   const validData = {
     ...geocodedData,
+    ...(multisite && !adminContext.isGlobalAdmin
+      ? { subdomain: existing.subdomain ?? adminContext.subdomain }
+      : {}),
     heroTitle: syncedStarterCopy.heroTitle,
     heroSubtitle: syncedStarterCopy.heroSubtitle,
     storyText: syncedStarterCopy.storyText,
@@ -376,6 +457,14 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     throw new ApiError(
       400,
       'Multi-site features are disabled. Set MULTISITE_ENABLED=true to enable profile management.',
+    );
+  }
+
+  const adminContext = getCallerAdminContext(req);
+  if (!adminContext.isGlobalAdmin) {
+    throw new ApiError(
+      403,
+      'Forbidden: Only global admins can create new tenant profiles',
     );
   }
 
