@@ -3234,4 +3234,326 @@ describe('check-docker-build', () => {
       expect(mirrorViolations[1]?.reason).toContain('./.github/actions/configure-docker-mirror');
     });
   });
+
+  describe('local GitHub Actions (.github/actions/**/action.{yml,yaml})', () => {
+    const SETUP_NODE_REF =
+      'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce';
+
+    it('accepts clean composite actions in action.yml and nested action.yaml manifests', () => {
+      const setupDir = path.join(tempDir, '.github', 'actions', 'setup-node-deps');
+      const nestedDir = path.join(tempDir, '.github', 'actions', 'nested', 'tools');
+      fs.mkdirSync(setupDir, { recursive: true });
+      fs.mkdirSync(nestedDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(setupDir, 'action.yml'),
+        [
+          'name: Setup Node',
+          'description: Clean composite action',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          `    - uses: ${SETUP_NODE_REF}`,
+          '      with:',
+          "        node-version-file: '.nvmrc'",
+          '',
+        ].join('\n')
+      );
+
+      fs.writeFileSync(
+        path.join(nestedDir, 'action.yaml'),
+        [
+          'name: Nested Pinned Tools',
+          'description: Clean nested composite action with pinned images',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          `    - uses: docker://postgres:15-alpine@${POSTGRES_DIGEST}`,
+          '    - uses: aquasecurity/trivy-action@0000000000000000000000000000000000000001',
+          '      with:',
+          `        image: node:22-bookworm-slim@${NODE_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('rejects drifted or misconfigured actions/setup-node steps inside composite actions', () => {
+      const actionDir = path.join(tempDir, '.github', 'actions', 'drifted-node');
+      fs.mkdirSync(actionDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(actionDir, 'action.yml'),
+        [
+          'name: Drifted Node Action',
+          'description: Misconfigured setup-node steps',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          `    - uses: ${SETUP_NODE_REF}`,
+          '      with:',
+          "        node-version: '20'",
+          `    - uses: ${SETUP_NODE_REF}`,
+          '      with:',
+          "        node-version-file: '.node-version'",
+          `    - uses: ${SETUP_NODE_REF}`,
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/actions/drifted-node/action.yml',
+            lineNumber: 8,
+            imageRef: 'node-version',
+            reason: expect.stringContaining('does not match expected Node.js major "22" from .nvmrc'),
+          }),
+          expect.objectContaining({
+            filePath: '.github/actions/drifted-node/action.yml',
+            lineNumber: 11,
+            imageRef: 'node-version-file',
+            reason: expect.stringContaining('must reference ".nvmrc"'),
+          }),
+          expect.objectContaining({
+            filePath: '.github/actions/drifted-node/action.yml',
+            lineNumber: 12,
+            imageRef: 'actions/setup-node',
+            reason: expect.stringContaining('must declare node-version-file: ".nvmrc"'),
+          }),
+        ])
+      );
+    });
+
+    it('rejects unpinned docker:// and with.image steps inside composite actions', () => {
+      const actionDir = path.join(tempDir, '.github', 'actions', 'unpinned-images');
+      fs.mkdirSync(actionDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(actionDir, 'action.yml'),
+        [
+          'name: Unpinned Images Action',
+          'description: Composite action with unpinned images',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: docker://busybox:1.36',
+          '    - uses: example/scanner@0000000000000000000000000000000000000001',
+          '      with:',
+          '        image: alpine:3.20',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/actions/unpinned-images/action.yml',
+            lineNumber: 6,
+            imageRef: 'busybox:1.36',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+          expect.objectContaining({
+            filePath: '.github/actions/unpinned-images/action.yml',
+            lineNumber: 9,
+            imageRef: 'alpine:3.20',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+        ])
+      );
+    });
+
+    it('detects cross-file digest mismatches between composite actions and root container files', () => {
+      const actionDir = path.join(tempDir, '.github', 'actions', 'digest-mismatch');
+      fs.mkdirSync(actionDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(actionDir, 'action.yml'),
+        [
+          'name: Digest Mismatch Action',
+          'description: Uses a different digest for postgres:15-alpine than docker-compose.yml',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          `    - uses: docker://postgres:15-alpine@${ALT_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/actions/digest-mismatch/action.yml',
+            lineNumber: 6,
+            imageRef: `postgres:15-alpine@${ALT_DIGEST}`,
+            reason: expect.stringContaining(`does not match "${POSTGRES_DIGEST}"`),
+          }),
+        ])
+      );
+    });
+
+    it('validates Docker actions with docker:// images while skipping local Dockerfiles', () => {
+      const unpinnedDockerDir = path.join(tempDir, '.github', 'actions', 'docker-unpinned');
+      const mismatchedDockerDir = path.join(tempDir, '.github', 'actions', 'docker-mismatch');
+      const localDockerfileDir = path.join(tempDir, '.github', 'actions', 'docker-local');
+      fs.mkdirSync(unpinnedDockerDir, { recursive: true });
+      fs.mkdirSync(mismatchedDockerDir, { recursive: true });
+      fs.mkdirSync(localDockerfileDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(unpinnedDockerDir, 'action.yml'),
+        [
+          'name: Unpinned Docker Action',
+          'description: Uses unpinned docker:// image',
+          'runs:',
+          '  using: docker',
+          '  image: docker://alpine:3.20',
+          '',
+        ].join('\n')
+      );
+
+      fs.writeFileSync(
+        path.join(mismatchedDockerDir, 'action.yaml'),
+        [
+          'name: Mismatched Docker Action',
+          'description: Uses mismatched postgres digest',
+          'runs:',
+          '  using: docker',
+          `  image: docker://postgres:15-alpine@${ALT_DIGEST}`,
+          '',
+        ].join('\n')
+      );
+
+      fs.writeFileSync(
+        path.join(localDockerfileDir, 'action.yml'),
+        [
+          'name: Local Dockerfile Action',
+          'description: Builds from a local Dockerfile',
+          'runs:',
+          '  using: docker',
+          '  image: Dockerfile',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            filePath: '.github/actions/docker-unpinned/action.yml',
+            lineNumber: 5,
+            imageRef: 'alpine:3.20',
+            reason: expect.stringContaining('missing an immutable "@sha256:<64-hex>" digest'),
+          }),
+          expect.objectContaining({
+            filePath: '.github/actions/docker-mismatch/action.yaml',
+            lineNumber: 5,
+            imageRef: `postgres:15-alpine@${ALT_DIGEST}`,
+            reason: expect.stringContaining(`does not match "${POSTGRES_DIGEST}"`),
+          }),
+        ])
+      );
+      expect(
+        violations.some((v) => v.filePath === '.github/actions/docker-local/action.yml')
+      ).toBe(false);
+    });
+
+    it('ignores JavaScript actions (runs.using != composite/docker)', () => {
+      const jsActionDir = path.join(tempDir, '.github', 'actions', 'js-helper');
+      fs.mkdirSync(jsActionDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(jsActionDir, 'action.yml'),
+        [
+          'name: JavaScript Action',
+          'description: Node runtime action',
+          'runs:',
+          '  using: node20',
+          '  main: dist/index.js',
+          '  image: docker://alpine:3.20',
+          '  steps:',
+          '    - uses: docker://busybox:1.36',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('preserves ${{ ... }} expression bypasses in composite and Docker actions', () => {
+      const compositeDir = path.join(tempDir, '.github', 'actions', 'dynamic-composite');
+      const dockerDir = path.join(tempDir, '.github', 'actions', 'dynamic-docker');
+      fs.mkdirSync(compositeDir, { recursive: true });
+      fs.mkdirSync(dockerDir, { recursive: true });
+
+      fs.writeFileSync(
+        path.join(compositeDir, 'action.yml'),
+        [
+          'name: Dynamic Composite Action',
+          'description: Uses workflow expressions for dynamic inputs',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          `    - uses: ${SETUP_NODE_REF}`,
+          '      with:',
+          '        node-version: ${{ inputs.node-version }}',
+          '    - uses: docker://${{ inputs.container-image }}',
+          '    - uses: example/scanner@0000000000000000000000000000000000000001',
+          '      with:',
+          '        image: ${{ inputs.target-image }}',
+          '',
+        ].join('\n')
+      );
+
+      fs.writeFileSync(
+        path.join(dockerDir, 'action.yml'),
+        [
+          'name: Dynamic Docker Action',
+          'description: Uses expression in runs.image',
+          'runs:',
+          '  using: docker',
+          '  image: docker://${{ inputs.image }}',
+          '',
+        ].join('\n')
+      );
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+
+    it('skips symlinked action manifests and circular symlinked directories under .github/actions', () => {
+      const actionsRoot = path.join(tempDir, '.github', 'actions');
+      const symlinkFileDir = path.join(actionsRoot, 'symlink-file-action');
+      const outsideDir = path.join(tempDir, 'outside-action');
+      fs.mkdirSync(symlinkFileDir, { recursive: true });
+      fs.mkdirSync(outsideDir, { recursive: true });
+
+      const invalidActionPath = path.join(outsideDir, 'action.yml');
+      fs.writeFileSync(
+        invalidActionPath,
+        [
+          'name: Invalid External Action',
+          'description: Should never be read via symlink',
+          'runs:',
+          '  using: composite',
+          '  steps:',
+          '    - uses: docker://alpine:3.20',
+          '',
+        ].join('\n')
+      );
+
+      fs.symlinkSync(invalidActionPath, path.join(symlinkFileDir, 'action.yml'));
+      fs.symlinkSync(outsideDir, path.join(actionsRoot, 'symlink-dir-action'));
+      fs.symlinkSync(actionsRoot, path.join(actionsRoot, 'recursive-loop'));
+
+      const { violations } = checkDockerBuild(tempDir);
+      expect(violations).toEqual([]);
+    });
+  });
 });
