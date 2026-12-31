@@ -192,7 +192,7 @@ describe('Global Seating Guest Search', () => {
     beforeEach(() => {
       global.fetch = jest.fn((url: string | URL | Request) => {
         const urlStr = url.toString();
-        if (urlStr.endsWith('/api/admin/seating-tables')) {
+        if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
           return Promise.resolve({
             ok: true,
             json: () => Promise.resolve(mockTables),

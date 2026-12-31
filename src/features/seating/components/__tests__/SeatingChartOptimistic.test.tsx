@@ -74,7 +74,8 @@ describe('Optimistic Seating Chart State Updates', () => {
       const urlStr = url.toString();
 
       // Initial mount GET requests
-      if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+      const pathname = new URL(urlStr, 'http://localhost:3000').pathname;
+      if (pathname === '/api/admin/seating-tables' && (!init || !init.method || init.method === 'GET')) {
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve(JSON.parse(JSON.stringify(initialTables))),
@@ -338,7 +339,7 @@ describe('Optimistic Seating Chart State Updates', () => {
     // Override fetch mock for seat assignment to fail
     fetchMock.mockImplementation((url: string | URL | Request) => {
       const urlStr = url.toString();
-      if (urlStr.endsWith('/api/admin/seating-tables')) {
+      if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve(JSON.parse(JSON.stringify(initialTables))),
@@ -396,7 +397,7 @@ describe('Optimistic Seating Chart State Updates', () => {
     // Add auto-assign endpoint mock
     fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
       const urlStr = url.toString();
-      if (urlStr.endsWith('/api/admin/seating-tables')) {
+      if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve(JSON.parse(JSON.stringify(initialTables))),
@@ -455,7 +456,7 @@ describe('Optimistic Seating Chart State Updates', () => {
   it('preserves concurrent auto-assigned allocations when a subsequent manual assignment fails', async () => {
     fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
       const urlStr = url.toString();
-      if (urlStr.endsWith('/api/admin/seating-tables')) {
+      if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables') {
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve(JSON.parse(JSON.stringify(initialTables))),
@@ -616,7 +617,7 @@ describe('Optimistic Seating Chart State Updates', () => {
   it('reverts table placement to pre-gesture coordinates and shows error toast when PUT fails on release', async () => {
     fetchMock.mockImplementation((url: string | URL | Request, init?: RequestInit) => {
       const urlStr = url.toString();
-      if (urlStr.endsWith('/api/admin/seating-tables') && (!init || !init.method || init.method === 'GET')) {
+      if (new URL(urlStr, 'http://localhost:3000').pathname === '/api/admin/seating-tables' && (!init || !init.method || init.method === 'GET')) {
         return Promise.resolve({
           ok: true,
           json: () => Promise.resolve(JSON.parse(JSON.stringify(initialTables))),
