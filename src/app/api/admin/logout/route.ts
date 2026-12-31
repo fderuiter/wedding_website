@@ -1,6 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { getVerifiedAdminSession, setAdminAuthCookie } from '@/core/auth/auth.server';
 import { incrementTenantSessionVersion } from '@/core/auth/sessionVersion.node';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { AdminLogoutSchema } from '@/utils/validation';
 
@@ -13,7 +14,7 @@ export const POST = withApiMiddleware(async (req?: NextRequest) => {
       subdomain: adminSession.subdomain,
     });
   }
-  const response = NextResponse.json({ success: true });
+  const response = apiJson({ success: true });
   setAdminAuthCookie(response, '', 0, req);
   return response;
 });

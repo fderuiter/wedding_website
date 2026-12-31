@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -74,7 +75,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
         payload.action,
         'Admin'
       );
-      return NextResponse.json(
+      return apiJson(
         {
           success: true,
           count: updatedRecords.length,
@@ -103,7 +104,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
 
   try {
     const result = await service.importBatch(records, collisionStrategy, 'Admin');
-    return NextResponse.json(result, { status: 201 });
+    return apiJson(result, { status: 201 });
   } catch (error: any) {
     if (error?.message && error.message.includes('Duplicate invitation code')) {
       throw new ApiError(400, error.message);
@@ -130,7 +131,7 @@ export const DELETE = withApiMiddleware(async (req: NextRequest) => {
 
   try {
     const result = await service.batchDelete(ids, 'Admin');
-    return NextResponse.json(result, { status: 200 });
+    return apiJson(result, { status: 200 });
   } catch (error: any) {
     handleValidationError(error);
   }

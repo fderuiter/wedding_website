@@ -1,8 +1,9 @@
 import { UpdateFeaturesSchema, formatZodError } from '@/utils/validation';
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { contentService } from '@/features/content';
 import { isMultisiteEnabled } from '@/lib/config';
 import { getAdminTenantContext } from '@/lib/requestContext';
+import { apiData, apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -24,7 +25,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     siteId !== undefined
       ? await contentService.getFeatures(siteId)
       : await contentService.getFeatures();
-  return NextResponse.json(features);
+  return apiData(features);
 });
 
 export const PUT = withApiMiddleware(async (request: NextRequest) => {
@@ -44,5 +45,5 @@ export const PUT = withApiMiddleware(async (request: NextRequest) => {
   } else {
     await contentService.updateFeatures(parseResult.data.features);
   }
-  return NextResponse.json({ success: true });
+  return apiJson({ success: true });
 });

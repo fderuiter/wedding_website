@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getAppConfig } from '@/lib/config';
 import { isFeatureEnabled, type ModuleConfig } from '@/lib/modules';
@@ -201,7 +202,7 @@ export const GET = withApiMiddleware(async (request?: NextRequest) => {
     throw new ApiError(404, "Feature 'registry' is disabled");
   }
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: buildRegistryCapabilities({
       config,

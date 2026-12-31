@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { BroadcastService, type BroadcastRecipientStatus } from '@/features/broadcast';
@@ -75,6 +76,6 @@ export const GET = withApiMiddleware(
       includeNextCursor: false,
     });
 
-    return NextResponse.json(broadcast, { headers: responseHeaders });
+    return apiData(broadcast, { headers: responseHeaders });
   }
 );

@@ -13,6 +13,7 @@ import {
 } from '@/utils/guestSignInRecovery';
 import { GuestSignInRecoverySchema } from '@/utils/validation';
 import { resolveRequestOrigin } from '@/utils/hostValidation';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 
 function toPlainObject(value: unknown): Record<string, unknown> {
@@ -23,7 +24,7 @@ function toPlainObject(value: unknown): Record<string, unknown> {
 }
 
 function buildConfirmationResponse(): NextResponse {
-  return NextResponse.json(
+  return apiJson(
     {
       success: true,
       message: RECOVERY_CONFIRMATION_MESSAGE,
@@ -42,7 +43,7 @@ export const GET = withApiMiddleware(async () => {
   const emailActive = isEmailProviderActive(config);
   const smsActive = isSmsProviderActive(config);
 
-  return NextResponse.json(
+  return apiJson(
     {
       success: true,
       data: {

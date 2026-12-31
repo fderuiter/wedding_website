@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { isAdminRequest } from '@/core/auth/auth.server';
@@ -121,7 +122,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     thankYou: registryEnabled ? thankYouMetrics : null,
   };
 
-  return NextResponse.json(payload, {
+  return apiJson(payload, {
     headers: {
       'Cache-Control': 'no-store',
     },

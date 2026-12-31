@@ -32,6 +32,7 @@ import {
   isEligibleExportPhotoNodeData,
   isPhotoNodeAllowedForMediaExport,
 } from '@/utils/exportEligibility';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import {
@@ -1329,7 +1330,7 @@ async function handleExport(req: NextRequest) {
     if (count === 0) {
       throw new ApiError(404, 'No media items found matching export criteria');
     }
-    return NextResponse.json({
+    return apiData({
       ready: true,
       count,
       filename: exportFilename,

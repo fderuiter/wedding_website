@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import {
   clearGuestInviteSessionCookie,
@@ -19,7 +20,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   ]);
 
   if (!session) {
-    const response = NextResponse.json({
+    const response = apiData({
       isVerified: false,
       invitationCode: null,
       code: null,
@@ -35,7 +36,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     return response;
   }
 
-  return NextResponse.json({
+  return apiData({
     isVerified: true,
     invitationCode: session.code,
     code: session.code,
@@ -53,7 +54,7 @@ export const DELETE = withApiMiddleware(async (request: NextRequest) => {
   if (activeInvite?.code) {
     await incrementInvitationSessionVersion(activeInvite.code);
   }
-  const response = NextResponse.json({
+  const response = apiData({
     isVerified: false,
     invitationCode: null,
     code: null,

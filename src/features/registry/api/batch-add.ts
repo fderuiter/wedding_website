@@ -1,4 +1,5 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { registryService } from '../service';
 import { BatchCreateRegistryItemsSchema } from '../schemas';
 import { mapCreateRegistryItemInput } from './mapCreateRegistryItemInput';
@@ -32,7 +33,7 @@ export const POST = createValidatedRoute({
 
     const createdItems = await registryService.createBatchItems(itemsToCreate);
 
-    return NextResponse.json(
+    return apiJson(
       {
         success: true,
         message: `${createdItems.length} items added successfully`,

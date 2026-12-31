@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { getEntityService } from '@/features/admin';
+import { apiData, apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -32,7 +33,7 @@ export async function handleBatchUpdate(
 
   try {
     const updatedRecords = await serviceData.service.updateBatch(ids, updateData);
-    return NextResponse.json(
+    return apiJson(
       {
         success: true,
         count: updatedRecords.length,
@@ -74,11 +75,19 @@ export const DELETE = withApiMiddleware(
     try {
       if (typeof serviceData.service.batchDelete === 'function') {
         const result = await serviceData.service.batchDelete(parseResult.data.ids);
-        return NextResponse.json(result, { status: 200 });
+        if (
+          result &&
+          typeof result === 'object' &&
+          'success' in result &&
+          typeof (result as { success?: unknown }).success === 'boolean'
+        ) {
+          return apiJson(result as { success: boolean }, { status: 200 });
+        }
+        return apiData(result, { status: 200 });
       }
 
       const results = await serviceData.service.deleteBatch(parseResult.data.ids);
-      return NextResponse.json({ success: true, count: results.length }, { status: 200 });
+      return apiJson({ success: true, count: results.length }, { status: 200 });
     } catch (error: any) {
       if (error instanceof ApiError) throw error;
       if (error.message && error.message.startsWith('Validation Error:')) {

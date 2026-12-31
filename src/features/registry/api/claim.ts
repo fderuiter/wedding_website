@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { getAppConfig } from '@/lib/config';
@@ -192,7 +193,7 @@ async function buildClaimHubResponse(params: {
     selectedAction: selectedAction ?? 'confirm',
   };
 
-  return NextResponse.json(hubResponse, { headers: PRIVATE_SESSION_HEADERS });
+  return apiData(hubResponse, { headers: PRIVATE_SESSION_HEADERS });
 }
 
 const DISALLOWED_QUERY_TOKEN_KEYS = ['token', 'tokens'] as const;
@@ -345,7 +346,7 @@ export const POST = withApiMiddleware(
           ? Math.round((record.contributor.amount / unitCount) * 100) / 100
           : record.item.price;
 
-      return NextResponse.json(
+      return apiData(
         {
           action: tokenPayload.action,
           status: record.contributor.status,
@@ -427,7 +428,7 @@ export const POST = withApiMiddleware(
         })
       );
 
-      return NextResponse.json(
+      return apiData(
         {
           action: 'confirm',
           status: result.contributor.status,
@@ -445,7 +446,7 @@ export const POST = withApiMiddleware(
       'Guest'
     );
 
-    return NextResponse.json(
+    return apiData(
       {
         action: 'cancel',
         status: result.contributor.status,

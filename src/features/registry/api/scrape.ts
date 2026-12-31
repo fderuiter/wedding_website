@@ -1,5 +1,5 @@
 import { ScrapeUrlSchema } from '@/utils/validation';
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { parse } from 'node-html-parser';
 import { safeFetch } from '@/utils/safeFetch';
 import {
@@ -7,6 +7,7 @@ import {
   createLinkedAbortScope,
   readBoundedResponseText,
 } from '@/utils/boundedStream';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -327,7 +328,7 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
   const { url } = parseResult.data;
   const scrapedData = await scrapeProductUrl(url, 4500);
 
-  return NextResponse.json(scrapedData);
+  return apiData(scrapedData);
 });
 
 function findProductObject(obj: any): any | null {

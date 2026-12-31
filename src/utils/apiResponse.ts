@@ -38,7 +38,19 @@ export function apiJson<T extends { success: boolean }>(
 }
 
 /**
- * Returns the in-memory passthrough metadata for responses created via `apiJson`,
+ * Builds a standard `{ success: true, data }` JSON `NextResponse` and tags the
+ * instance in memory via `apiJson` so `withApiMiddleware` can pass 2xx responses
+ * through without re-parsing and re-serializing the JSON body.
+ */
+export function apiData<T>(
+  data: T,
+  init?: ApiJsonInit
+): NextResponse<{ success: true; data: T }> {
+  return apiJson({ success: true as const, data }, init);
+}
+
+/**
+ * Returns the in-memory passthrough metadata for responses created via `apiJson` or `apiData`,
  * or `undefined` for untagged `Response` / `NextResponse` instances.
  */
 export function getApiResponseMeta(

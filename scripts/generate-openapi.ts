@@ -1795,7 +1795,12 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
   for (const n of allNodes) {
     if (Node.isCallExpression(n)) {
       const exprText = n.getExpression().getText();
-      if (exprText === 'NextResponse.json' || exprText === 'Response.json' || exprText === 'apiJson') {
+      if (
+        exprText === 'NextResponse.json' ||
+        exprText === 'Response.json' ||
+        exprText === 'apiJson' ||
+        exprText === 'apiData'
+      ) {
         const payloadArg = n.getArguments()[0];
         const initArg = n.getArguments()[1];
         const statuses = extractStatusesFromInitObject(initArg, allNodes);
@@ -1814,7 +1819,7 @@ function extractOperationResponses(opts: ExtractOperationResponsesOptions): Reco
                 ),
               }
               : inferSchemaFromExpression(payloadArg);
-            if (wrapsEnvelope && !hasTopLevelSuccess) {
+            if (exprText === 'apiData' || (wrapsEnvelope && !hasTopLevelSuccess)) {
               recordJsonSchema(status, {
                 type: 'object',
                 required: ['success', 'data'],

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getGuestInviteSession } from '@/core/auth/guestInviteSession';
 import { RsvpDraftPatchSchema, subEventService } from '@/features/sub-events';
@@ -24,7 +25,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       ? await subEventService.getRsvpDraftForGuest(session.code)
       : null;
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: {
       rsvpDraft: draft,
@@ -65,7 +66,7 @@ export const PATCH = withApiMiddleware(async (request: NextRequest) => {
 
   const savedDraft = await subEventService.saveRsvpDraftForGuest(session.code, parseResult.data);
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     data: {
       rsvpDraft: savedDraft,

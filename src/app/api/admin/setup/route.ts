@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import {
@@ -11,6 +11,7 @@ import {
 } from '@/lib/config';
 import { prisma } from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -165,7 +166,7 @@ export const GET = withApiMiddleware(async () => {
     Boolean(env.ADMIN_SETUP_TOKEN) &&
     !config.adminPasswordHash &&
     !setupCompleted;
-  return NextResponse.json({
+  return apiJson({
     success: true,
     initialized,
     setupCompleted,
@@ -405,7 +406,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       const iat = Date.now();
       const exp = iat + 60 * 60 * 8 * 1000;
       const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
-      const response = NextResponse.json({
+      const response = apiJson({
         success: true,
         initialized: true,
         setupCompleted: nextCompleted,
@@ -474,7 +475,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     const exp = iat + 60 * 60 * 8 * 1000;
     const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
     const completed = isSetupCompleted(config);
-    const response = NextResponse.json({
+    const response = apiJson({
       success: true,
       initialized,
       setupCompleted: completed,
@@ -849,7 +850,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   const exp = iat + 60 * 60 * 8 * 1000;
   const token = await signAdminToken({ isAdmin: true, sv, ...tenantClaims, iat, exp });
 
-  const response = NextResponse.json({
+  const response = apiJson({
     success: true,
     ...toPublicAppConfig(parsedUpdatedConfig),
     setupCompleted: parsedUpdatedConfig.setupCompleted !== false,

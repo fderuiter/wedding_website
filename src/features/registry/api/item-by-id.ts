@@ -1,6 +1,7 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import { registryService } from '../service';
 import { RegistryItemBaseSchema } from '../schemas';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { createValidatedRoute } from '@/utils/createValidatedRoute';
@@ -34,9 +35,9 @@ export const GET = withApiMiddleware(async (request: NextRequest, { params }: { 
     if (!projectedItem) {
       throw new ApiError(404, 'Item not found');
     }
-    return NextResponse.json(maskRegistryItem(projectedItem));
+    return apiData(maskRegistryItem(projectedItem));
   }
-  return NextResponse.json(sanitizeRegistryItem(item));
+  return apiData(sanitizeRegistryItem(item));
 });
 
 const validatedPutHandler = createValidatedRoute({
@@ -54,7 +55,7 @@ const validatedPutHandler = createValidatedRoute({
       ...(isFund ? { quantity: 1 } : {}),
     });
 
-    return NextResponse.json({ message: 'Item updated successfully', item: updatedItem });
+    return apiData({ message: 'Item updated successfully', item: updatedItem });
   }
 });
 
@@ -67,5 +68,5 @@ export const DELETE = withApiMiddleware(async (_request: NextRequest, { params }
   await assertRegistryEnabled();
   const { id } = await params;
   await registryService.deleteItem(id);
-  return NextResponse.json({ message: 'Item deleted successfully' });
+  return apiData({ message: 'Item deleted successfully' });
 });

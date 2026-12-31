@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { Prisma, WeddingPartySide } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { createAuditSnapshot } from '@/lib/audit';
@@ -7,6 +7,7 @@ import {
   isSafeMediaOrPhotoUrl,
   safeUrlSchema,
 } from '@/utils/validation';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import {
@@ -1335,6 +1336,6 @@ export const POST = withApiMiddleware(
       'Admin (Rollback)',
     );
 
-    return NextResponse.json({ success: true, restoredTo: id });
+    return apiJson({ success: true, restoredTo: id });
   },
 );

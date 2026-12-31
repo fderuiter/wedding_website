@@ -1,4 +1,4 @@
-import { NextResponse } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { getWeatherForecast } from '@/features/weather';
 import { getAppConfig } from '@/lib/config';
@@ -11,7 +11,7 @@ export const GET = withApiMiddleware(async () => {
     throw new ApiError(404, "Feature 'weather' is disabled");
   }
   const data = await getWeatherForecast();
-  const response = NextResponse.json(data);
+  const response = apiData(data);
   response.headers.set('Cache-Control', 'private, max-age=1800');
   response.headers.set('Vary', 'Cookie');
   return response;

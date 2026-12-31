@@ -15,6 +15,7 @@ import { prisma } from '@/lib/prisma';
 import { env } from '@/env';
 import { parseJsonRequestBody } from '@/utils/contentType';
 import { GuestLoginSchema } from '@/utils/validation';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import crypto from 'node:crypto';
 
@@ -61,7 +62,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       exp,
     });
 
-    const response = NextResponse.json({ success: true, sessionType: 'guest' });
+    const response = apiJson({ success: true, sessionType: 'guest' });
     setGuestAuthCookie(response, token, req);
     return response;
   }
@@ -92,7 +93,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   if (invite && !invite.isSample && !hasAddressCollectionTag(invite.partyTags)) {
     const { token: inviteToken } = await issueGuestInviteSession(invite, req);
 
-    const response = NextResponse.json({
+    const response = apiJson({
       success: true,
       sessionType: 'invitation',
       guestName: invite.guestName,

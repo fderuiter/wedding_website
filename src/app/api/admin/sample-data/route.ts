@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { createValidatedRoute } from '@/utils/createValidatedRoute';
 import { ApiError } from '@/utils/ApiError';
@@ -18,7 +19,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const status = await getSampleDataStatus();
-  return NextResponse.json({
+  return apiJson({
     success: true,
     ...status,
   });
@@ -41,7 +42,7 @@ export const POST = createValidatedRoute({
       modules: body.modules,
     });
 
-    return NextResponse.json(result);
+    return apiJson(result);
   },
 });
 
@@ -52,5 +53,5 @@ export const DELETE = withApiMiddleware(async (req: NextRequest) => {
   }
 
   const result = await purgeSampleData();
-  return NextResponse.json(result);
+  return apiJson(result);
 });

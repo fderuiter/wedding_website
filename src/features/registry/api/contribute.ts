@@ -1,4 +1,4 @@
-import { NextResponse, NextRequest } from 'next/server';
+import { NextRequest } from 'next/server';
 import type Stripe from 'stripe';
 import { registryService } from '../service';
 import { ContributionSchema } from '../schemas';
@@ -13,6 +13,7 @@ import {
   validateSettlementPaymentIntent,
   verifyPaymentIntentOwnership,
 } from './stripeSettlementHelpers';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -388,5 +389,5 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
       ? (projectGuestRegistryItem(updatedItem, false) ?? updatedItem)
       : updatedItem;
 
-  return NextResponse.json(projectViewerRegistryItem(projectedResponseItem, isAdmin, claimActions));
+  return apiData(projectViewerRegistryItem(projectedResponseItem, isAdmin, claimActions));
 }, { limit: 20, windowMs: 60 * 1000, keyPrefix: 'registry-contribute', ipLimit: 20 });

@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import {
   clearGuestInviteSessionCookie,
@@ -60,7 +61,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
   const includeBootstrap = isBootstrapFlagEnabled(bootstrapParam);
 
   if (isStaticExportBuild()) {
-    return NextResponse.json(
+    return apiData(
       {
         status: 'none' as GuestPortalSessionStatus,
         isVerified: false,
@@ -98,7 +99,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       ? await buildGuestWorkspaceBootstrap(inviteSession.code, request)
       : undefined;
 
-    const inviteResponse = NextResponse.json(
+    const inviteResponse = apiData(
       {
         status: 'invitation' as GuestPortalSessionStatus,
         isVerified: true,
@@ -128,7 +129,7 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
       ? 'photo_qr'
       : 'none';
 
-  const response = NextResponse.json(
+  const response = apiData(
     {
       status,
       isVerified: false,
@@ -199,7 +200,7 @@ export const DELETE = withApiMiddleware(async (request: NextRequest) => {
       ? 'photo_qr'
       : 'none';
 
-  const response = NextResponse.json(
+  const response = apiData(
     {
       status,
       isVerified: false,

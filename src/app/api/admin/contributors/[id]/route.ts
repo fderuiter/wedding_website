@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
+import { apiData } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -30,7 +31,7 @@ export const PATCH = withApiMiddleware(
       'Admin'
     );
 
-    return NextResponse.json({
+    return apiData({
       contributor: result.contributor,
       item: result.item ? sanitizeRegistryItem(result.item) : null,
     });
@@ -66,7 +67,7 @@ export const DELETE = withApiMiddleware(
       'Admin'
     );
 
-    return NextResponse.json({
+    return apiData({
       deletedId: result.deletedId,
       item: result.item ? sanitizeRegistryItem(result.item) : null,
     });

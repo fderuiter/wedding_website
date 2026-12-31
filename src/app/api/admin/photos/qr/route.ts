@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { createAuditSnapshot } from '@/lib/audit';
@@ -8,6 +8,7 @@ import { DEFAULT_MODULE_CONFIG, isFeatureEnabled } from '@/lib/modules';
 import { buildDualOriginPhotoQrUrls } from '@/core/auth/photoUploadToken';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import { AdminPhotoQrUpdateSchema } from '@/features/content';
+import { apiJson } from '@/utils/apiResponse';
 import { withApiMiddleware } from '@/utils/withApiMiddleware';
 import { ApiError } from '@/utils/ApiError';
 import { parseJsonRequestBody } from '@/utils/contentType';
@@ -31,7 +32,7 @@ export const GET = withApiMiddleware(async (req: NextRequest) => {
     tenantClaims
   );
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     uploadUrl,
     activeUploadUrl,
@@ -154,7 +155,7 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     tenantClaims
   );
 
-  return NextResponse.json({
+  return apiJson({
     success: true,
     uploadUrl,
     activeUploadUrl,
