@@ -4,6 +4,7 @@ import {
   getActiveContextRequest,
   getOrLoadRequestAppConfig,
   getOrLoadRequestData,
+  seedActiveRequestData,
   SESSION_VERSIONS_REQUEST_DATA_PREFIX,
 } from './requestContext';
 import {
@@ -1176,11 +1177,38 @@ function seedAuthoritativeRequestAppConfig(
   }
 }
 
+function seedAuthoritativeRequestSessionVersions(
+  canonicalKey: string,
+  config: AppConfigDTO,
+): void {
+  if (isStaticExportBuild()) {
+    return;
+  }
+  const snapshot: AuthoritativeSessionVersions = {
+    id: config.id || 'global',
+    adminSessionVersion: config.adminSessionVersion,
+    guestSessionVersion: config.guestSessionVersion,
+    guestPhotoQrTokenVersion: config.guestPhotoQrTokenVersion,
+  };
+  seedActiveRequestData<AuthoritativeSessionVersions | null>(
+    `${SESSION_VERSIONS_REQUEST_DATA_PREFIX}${canonicalKey}`,
+    snapshot,
+  );
+  if (!isMultisiteEnabled() && canonicalKey !== 'global') {
+    seedActiveRequestData<AuthoritativeSessionVersions | null>(
+      `${SESSION_VERSIONS_REQUEST_DATA_PREFIX}global`,
+      snapshot,
+    );
+  }
+}
+
 async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfigDTO> {
   if (!isAppConfigCacheEnabled()) {
     const { config, dbLoadFailed } = await resolveAppConfigInternal(idOrSubdomain);
     if (!dbLoadFailed) {
       seedAuthoritativeRequestAppConfig(idOrSubdomain, config);
+      const { canonicalKey } = await resolveCanonicalAppConfigCacheKey(idOrSubdomain);
+      seedAuthoritativeRequestSessionVersions(canonicalKey, config);
     }
     return config;
   }
@@ -1207,6 +1235,7 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
     );
     if (!dbLoadFailed) {
       seedAuthoritativeRequestAppConfig(idOrSubdomain, config);
+      seedAuthoritativeRequestSessionVersions(canonicalKey, config);
     }
     if (cacheable && loadEpoch === getAppConfigCacheEpoch()) {
       const publicBase = computePublicAppConfigUncached(config);

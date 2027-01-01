@@ -441,3 +441,11 @@ export function peekRequestData<T>(
   const store = resolveRequestContextStore(req);
   return store.requestDataByKey.get(cacheKey) as Promise<T> | undefined;
 }
+
+export function seedActiveRequestData<T>(cacheKey: string, value: T): void {
+  const activeStore = requestAsyncLocalStorage.getStore();
+  if (!activeStore || activeStore.requestDataByKey.has(cacheKey)) {
+    return;
+  }
+  activeStore.requestDataByKey.set(cacheKey, Promise.resolve(value));
+}

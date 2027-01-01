@@ -525,9 +525,16 @@ async function resolveActivePhotoTokenVersion(
   try {
     const targetConfigId = siteId && siteId.trim() ? siteId.trim() : undefined;
     const versions = await versionReader(targetConfigId);
-    const version = versions?.guestPhotoQrTokenVersion;
+    if (!versions) {
+      return null;
+    }
+
+    const version = versions.guestPhotoQrTokenVersion;
     if (typeof version === 'number' && Number.isInteger(version) && version >= 1) {
       return version;
+    }
+    if (version === undefined) {
+      return 1;
     }
     return null;
   } catch {
