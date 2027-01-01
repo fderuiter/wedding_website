@@ -104,7 +104,15 @@ export const TestConnectionSchema = z.object({
   testRecipient: z.string().nullable().optional(),
 });
 
+const MAX_RETRY_RECIPIENT_IDS = 2500;
+
 export const RetryBroadcastSchema = z.object({
   broadcastId: z.string().min(1, 'Broadcast ID is required'),
-  recipientIds: z.array(z.string()).optional(),
+  recipientIds: z
+    .array(z.string())
+    .max(
+      MAX_RETRY_RECIPIENT_IDS,
+      `Cannot retry more than ${MAX_RETRY_RECIPIENT_IDS} recipients in a single request`
+    )
+    .optional(),
 });
