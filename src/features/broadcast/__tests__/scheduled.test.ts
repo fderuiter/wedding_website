@@ -751,10 +751,13 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
         const tenantBBodies = sentPayloads
           .filter((p) => p.subject?.startsWith('Tenant B'))
           .map((p) => p.body);
-        expect(tenantABodies).toHaveLength(2);
-        expect(tenantABodies.every((b) => b.includes('https://tenant-a.example.com'))).toBe(true);
-        expect(tenantBBodies).toHaveLength(1);
-        expect(tenantBBodies[0]).toContain('https://tenant-b.example.com');
+        expect(tenantABodies).toEqual([
+          'Visit https://tenant-a.example.com/guest?code=CODE1',
+          'Visit https://tenant-a.example.com/guest?code=CODE1',
+        ]);
+        expect(tenantBBodies).toEqual([
+          'Visit https://tenant-b.example.com/guest?code=CODE1',
+        ]);
       } finally {
         (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(false);
         sendEmailSpy.mockRestore();
