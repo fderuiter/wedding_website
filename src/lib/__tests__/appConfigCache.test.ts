@@ -26,7 +26,7 @@ import { POST as postAdminSetup } from '@/app/api/admin/setup/route';
 import { POST as postAdminPhotoQr } from '@/app/api/admin/photos/qr/route';
 import { POST as postRestoreVersion } from '@/app/api/admin/versions/[id]/restore/route';
 import { POST as postMaintenanceImport } from '@/app/api/admin/maintenance/import/route';
-import { isAdminRequest } from '@/core/auth/auth.server';
+import { getVerifiedAdminSession, isAdminRequest } from '@/core/auth/auth.server';
 
 jest.mock('next/headers', () => ({
   headers: jest.fn(),
@@ -46,6 +46,11 @@ jest.mock('@/core/auth/auth.server', () => {
   return {
     ...actual,
     isAdminRequest: jest.fn().mockResolvedValue(true),
+    getVerifiedAdminSession: jest.fn().mockResolvedValue({
+      siteId: 'global',
+      subdomain: null,
+      isGlobalAdmin: true,
+    }),
     signAdminToken: jest.fn().mockResolvedValue('mock-admin-token'),
   };
 });
@@ -180,6 +185,7 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
   const mockUpsert = prisma.appConfig.upsert as jest.Mock;
   const mockHeaders = headers as jest.Mock;
   const mockIsAdminRequest = isAdminRequest as jest.Mock;
+  const mockGetVerifiedAdminSession = getVerifiedAdminSession as jest.Mock;
 
   function enableProductionCacheMode() {
     (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
@@ -206,6 +212,11 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
       ALLOWED_HOSTS: 'localhost,127.0.0.1,*.example.com',
     };
     mockIsAdminRequest.mockResolvedValue(true);
+    mockGetVerifiedAdminSession.mockResolvedValue({
+      siteId: 'global',
+      subdomain: null,
+      isGlobalAdmin: true,
+    });
     mockHeaders.mockImplementation(() => {
       throw new Error('headers() called outside request scope');
     });
