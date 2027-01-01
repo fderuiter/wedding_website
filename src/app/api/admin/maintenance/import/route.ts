@@ -352,9 +352,10 @@ export const POST = withApiMiddleware(async (request: NextRequest) => {
 
   const normalizedBroadcastMessages: Prisma.BroadcastMessageCreateManyInput[] = (data.broadcastMessage ?? []).map(
     (msg) => {
-      const { targetFilters, ...rest } = msg;
+      const { targetFilters, siteId, ...rest } = msg;
       return {
         ...rest,
+        siteId: typeof siteId === 'string' && siteId.trim() ? siteId.trim() : 'global',
         ...(targetFilters !== undefined && targetFilters !== null
           ? { targetFilters: serializeDatesForJson(targetFilters) }
           : {}),

@@ -4639,6 +4639,10 @@
                         "id": {
                           "type": "string"
                         },
+                        "siteId": {
+                          "type": "string",
+                          "nullable": true
+                        },
                         "channel": {
                           "type": "string",
                           "enum": [
@@ -4821,6 +4825,16 @@
               }
             }
           },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Not Found",
             "content": {
@@ -4965,6 +4979,10 @@
                         "properties": {
                           "id": {
                             "type": "string"
+                          },
+                          "siteId": {
+                            "type": "string",
+                            "nullable": true
                           },
                           "channel": {
                             "type": "string",
@@ -5122,6 +5140,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -5640,6 +5668,16 @@
           },
           "401": {
             "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
             "content": {
               "application/json": {
                 "schema": {
@@ -12726,6 +12764,12 @@
                             "minLength": 1,
                             "maxLength": 255
                           },
+                          "siteId": {
+                            "default": "global",
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 255
+                          },
                           "channel": {
                             "type": "string",
                             "minLength": 1,
@@ -14713,6 +14757,12 @@
                       "type": "object",
                       "properties": {
                         "id": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 255
+                        },
+                        "siteId": {
+                          "default": "global",
                           "type": "string",
                           "minLength": 1,
                           "maxLength": 255

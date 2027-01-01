@@ -450,6 +450,7 @@ model SubEventMemberRsvp {
 
 model BroadcastMessage {
   id              String               @id @default(uuid())
+  siteId          String               @default("global")
   channel         String               // "EMAIL" | "SMS"
   subject         String?
   body            String
@@ -467,6 +468,7 @@ model BroadcastMessage {
 
   @@index([status, scheduledFor])
   @@index([createdAt(sort: Desc)])
+  @@index([siteId, createdAt(sort: Desc)])
 }
 
 model BroadcastRecipient {

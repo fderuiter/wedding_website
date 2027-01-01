@@ -601,6 +601,7 @@ const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
     tier: 1,
     columns: [
       { name: 'id', kind: 'text' },
+      { name: 'siteId', kind: 'text', defaultValue: 'global' },
       { name: 'channel', kind: 'text' },
       { name: 'subject', kind: 'text' },
       { name: 'body', kind: 'text' },

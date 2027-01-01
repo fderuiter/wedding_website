@@ -6,12 +6,19 @@ import { POST as sendRoute } from '../send/route';
 import { POST as previewRoute } from '../preview/route';
 import { GET as historyRoute } from '../history/route';
 import { GET as detailRoute } from '../[id]/route';
+import { DELETE as scheduleDeleteRoute } from '../schedule/[id]/route';
 import { POST as retryRoute } from '../retry/route';
 import { POST as testConnRoute } from '../test-connection/route';
 import { POST as testSendRoute } from '../test-send/route';
 import { NextRequest } from 'next/server';
-import { isAdminRequest } from '@/core/auth/auth.server';
+import { getVerifiedAdminSession, isAdminRequest } from '@/core/auth/auth.server';
+import { isMultisiteAuthEnabled } from '@/core/auth/tenantClaims';
 import { BroadcastService } from '@/features/broadcast';
+
+jest.mock('@/core/auth/tenantClaims', () => ({
+  ...jest.requireActual('@/core/auth/tenantClaims'),
+  isMultisiteAuthEnabled: jest.fn(() => false),
+}));
 import { resetRateLimitsForTesting } from '@/utils/rateLimit';
 import { validateAndResolveHost } from '@/utils/ssrf';
 import { isAllowedSmtpPort } from '@/utils/validationPrimitives';
@@ -177,9 +184,16 @@ const mockValidateAndResolveHost = validateAndResolveHost as jest.MockedFunction
 >;
 const mockIsAllowedSmtpPort = isAllowedSmtpPort as jest.MockedFunction<typeof isAllowedSmtpPort>;
 
-jest.mock('@/core/auth/auth.server', () => ({
-  isAdminRequest: jest.fn().mockResolvedValue(true),
-}));
+jest.mock('@/core/auth/auth.server', () => {
+  const isAdminRequestMock = jest.fn().mockResolvedValue(true);
+  return {
+    isAdminRequest: isAdminRequestMock,
+    getVerifiedAdminSession: jest.fn(async (req: NextRequest) => {
+      const allowed = await isAdminRequestMock(req);
+      return allowed ? { siteId: 'global', subdomain: null, isGlobalAdmin: true } : null;
+    }),
+  };
+});
 
 jest.mock('@/features/broadcast/service', () => ({
   BroadcastService: {
@@ -209,6 +223,7 @@ jest.mock('@/features/broadcast/service', () => ({
       ],
     }),
     retryFailedRecipients: jest.fn().mockResolvedValue({ id: 'b1', status: 'SENT' }),
+    cancelScheduledBroadcast: jest.fn().mockResolvedValue({ id: 'b1', status: 'CANCELLED' }),
   },
 }));
 
@@ -397,7 +412,9 @@ describe('Broadcast API Routes', () => {
     expect(BroadcastService.getBroadcastHistory).toHaveBeenLastCalledWith({
       page: 2,
       limit: 100,
+      siteId: 'global',
     });
+    expect(BroadcastService.countBroadcastHistory).toHaveBeenLastCalledWith('global');
     expect(res.headers.get('X-Total-Count')).toBe('135');
     expect(res.headers.get('X-Page')).toBe('2');
     expect(res.headers.get('X-Limit')).toBe('100');
@@ -453,6 +470,7 @@ describe('Broadcast API Routes', () => {
       expect(BroadcastService.getBroadcastById).toHaveBeenCalledWith('b1', {
         page: 1,
         limit: 50,
+        siteId: 'global',
       });
       expect(res.headers.get('X-Total-Count')).toBe('1');
       expect(res.headers.get('X-Page')).toBe('1');
@@ -499,6 +517,7 @@ describe('Broadcast API Routes', () => {
       expect(BroadcastService.getBroadcastById).toHaveBeenCalledWith('b1', {
         page: 2,
         limit: 100,
+        siteId: 'global',
         status: 'FAILED',
       });
       expect(res.headers.get('X-Total-Count')).toBe('30');
@@ -912,6 +931,108 @@ describe('Broadcast API Routes', () => {
       expect(res6.status).toBe(429);
       const json6 = await res6.json();
       expect(json6.error).toContain('Too many requests');
+    });
+  });
+
+  describe('Multi-site tenant isolation on broadcast admin routes', () => {
+    it('returns HTTP 403 when admin tenant context is missing in multi-site mode', async () => {
+      (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(true);
+      const prevImpl = (getVerifiedAdminSession as jest.Mock).getMockImplementation();
+      (getVerifiedAdminSession as jest.Mock).mockResolvedValue({
+        siteId: '',
+        subdomain: null,
+        isGlobalAdmin: false,
+      });
+      try {
+        const historyRes = await historyRoute(
+          new NextRequest('http://localhost/api/admin/broadcast/history')
+        );
+        expect(historyRes.status).toBe(403);
+
+        const detailRes = await detailRoute(
+          new NextRequest('http://localhost/api/admin/broadcast/b1'),
+          { params: Promise.resolve({ id: 'b1' }) }
+        );
+        expect(detailRes.status).toBe(403);
+
+        const cancelRes = await scheduleDeleteRoute(
+          new NextRequest('http://localhost/api/admin/broadcast/schedule/b1', { method: 'DELETE' }),
+          { params: Promise.resolve({ id: 'b1' }) }
+        );
+        expect(cancelRes.status).toBe(403);
+
+        const retryRes = await retryRoute(
+          new NextRequest('http://localhost/api/admin/broadcast/retry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ broadcastId: 'b1' }),
+          })
+        );
+        expect(retryRes.status).toBe(403);
+      } finally {
+        (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(false);
+        if (prevImpl) {
+          (getVerifiedAdminSession as jest.Mock).mockImplementation(prevImpl);
+        }
+      }
+    });
+
+    it('forwards verified admin siteId to BroadcastService across history, detail, cancel, and retry routes', async () => {
+      (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(true);
+      const prevImpl = (getVerifiedAdminSession as jest.Mock).getMockImplementation();
+      (getVerifiedAdminSession as jest.Mock).mockResolvedValue({
+        siteId: 'tenant-a',
+        subdomain: 'tenant-a',
+        isGlobalAdmin: false,
+      });
+      try {
+        const historyReq = new NextRequest('http://localhost/api/admin/broadcast/history?page=1&limit=20');
+        const historyRes = await historyRoute(historyReq);
+        expect(historyRes.status).toBe(200);
+        expect(BroadcastService.getBroadcastHistory).toHaveBeenLastCalledWith({
+          page: 1,
+          limit: 20,
+          siteId: 'tenant-a',
+        });
+        expect(BroadcastService.countBroadcastHistory).toHaveBeenLastCalledWith('tenant-a');
+
+        const detailReq = new NextRequest('http://localhost/api/admin/broadcast/b1');
+        const detailRes = await detailRoute(detailReq, { params: Promise.resolve({ id: 'b1' }) });
+        expect(detailRes.status).toBe(200);
+        expect(BroadcastService.getBroadcastById).toHaveBeenLastCalledWith('b1', {
+          page: 1,
+          limit: 50,
+          siteId: 'tenant-a',
+        });
+
+        const cancelReq = new NextRequest('http://localhost/api/admin/broadcast/schedule/b1', {
+          method: 'DELETE',
+        });
+        const cancelRes = await scheduleDeleteRoute(cancelReq, {
+          params: Promise.resolve({ id: 'b1' }),
+        });
+        expect(cancelRes.status).toBe(200);
+        expect(BroadcastService.cancelScheduledBroadcast).toHaveBeenLastCalledWith('b1', 'tenant-a');
+
+        const retryReq = new NextRequest('http://localhost/api/admin/broadcast/retry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ broadcastId: 'b1' }),
+        });
+        const retryRes = await retryRoute(retryReq);
+        expect(retryRes.status).toBe(200);
+        expect(BroadcastService.retryFailedRecipients).toHaveBeenLastCalledWith(
+          'b1',
+          undefined,
+          expect.any(String),
+          'tenant-a'
+        );
+      } finally {
+        (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(false);
+        if (prevImpl) {
+          (getVerifiedAdminSession as jest.Mock).mockImplementation(prevImpl);
+        }
+      }
     });
   });
 });

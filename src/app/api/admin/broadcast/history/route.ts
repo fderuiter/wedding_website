@@ -7,8 +7,10 @@ import {
   buildAdminPaginationHeaders,
   parseAdminPaginationParams,
 } from '@/utils/adminPagination';
+import { resolveVerifiedAdminSiteId } from '../routeHelper';
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
+  const siteId = resolveVerifiedAdminSiteId(request);
   const { searchParams } = new URL(request.url, 'http://localhost');
 
   const pagination = parseAdminPaginationParams(searchParams, { maxLimit: 100 });
@@ -19,9 +21,9 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
 
   try {
     const [history, rawTotal] = await Promise.all([
-      BroadcastService.getBroadcastHistory({ page, limit }),
+      BroadcastService.getBroadcastHistory({ page, limit, siteId }),
       typeof BroadcastService.countBroadcastHistory === 'function'
-        ? BroadcastService.countBroadcastHistory()
+        ? BroadcastService.countBroadcastHistory(siteId)
         : Promise.resolve(undefined),
     ]);
 
