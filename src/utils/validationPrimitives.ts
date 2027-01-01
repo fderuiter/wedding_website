@@ -113,14 +113,14 @@ export function getNormalizedExtension(mimeType: string, filename?: string | nul
   return MIME_TO_NORMALIZED_EXT[mimeType] || '.bin';
 }
 
-export type GuestPhotoValidationCode =
+type GuestPhotoValidationCode =
   | 'MISSING_FILE'
   | 'FILE_TOO_LARGE'
   | 'UNSUPPORTED_FORMAT'
   | 'UNSUPPORTED_EXTENSION'
   | 'MIME_EXTENSION_MISMATCH';
 
-export interface GuestPhotoFileValidationFailure {
+interface GuestPhotoFileValidationFailure {
   ok: false;
   code: GuestPhotoValidationCode;
   filename: string;

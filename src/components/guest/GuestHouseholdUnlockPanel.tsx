@@ -21,7 +21,7 @@ import { GuestSignInLinkRecovery } from '@/components/guest/GuestSignInLinkRecov
 import { useTheme } from '@/components/ThemeProvider';
 import type { GuestSessionType } from '@/hooks/useGuestAddressPortal';
 
-export interface GuestHouseholdUnlockDescriptionContext {
+interface GuestHouseholdUnlockDescriptionContext {
   canUseNameLookup: boolean;
   isPasscodeVisitor: boolean;
 }

@@ -449,7 +449,7 @@ export function is3DTokenKey(key: string): boolean {
   return key.startsWith('--3d-');
 }
 
-export function is3DAppearanceTokenKey(key: string): boolean {
+function is3DAppearanceTokenKey(key: string): boolean {
   return Object.prototype.hasOwnProperty.call(SCENE_3D_TOKEN_BOUNDS, key);
 }
 
