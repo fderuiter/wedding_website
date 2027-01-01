@@ -391,11 +391,26 @@ export function getOrLoadRequestAppConfig<T>(
   return pending;
 }
 
+export const SESSION_VERSIONS_REQUEST_DATA_PREFIX = '__session_versions__:';
+
+function clearSessionVersionsFromStore(store: RequestContextStore | undefined): void {
+  if (!store) {
+    return;
+  }
+  for (const key of store.requestDataByKey.keys()) {
+    if (key.startsWith(SESSION_VERSIONS_REQUEST_DATA_PREFIX)) {
+      store.requestDataByKey.delete(key);
+    }
+  }
+}
+
 export function clearRequestAppConfigCache(): void {
   const activeStore = requestAsyncLocalStorage.getStore();
   if (activeStore) {
     activeStore.appConfigByKey.clear();
+    clearSessionVersionsFromStore(activeStore);
   }
+  clearSessionVersionsFromStore(getServerRenderContextStore());
 }
 
 export function getOrLoadRequestData<T>(

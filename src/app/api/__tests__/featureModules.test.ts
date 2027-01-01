@@ -3,7 +3,11 @@ import { GET as mediaGET } from '@/app/api/media/route';
 import { DELETE as mediaItemDELETE } from '@/app/api/media/[id]/route';
 import { registryGetItemsGET as registryGET, registryContributePOST as contributePOST } from '@/features/registry';
 import { ADMIN_COOKIE, signAdminToken } from '@/core/auth/auth.server';
-import { getAppConfig, getAuthoritativeAppConfig } from '@/lib/config';
+import {
+  getAppConfig,
+  getAuthoritativeAppConfig,
+  getAuthoritativeSessionVersions,
+} from '@/lib/config';
 import { NextRequest } from 'next/server';
 
 jest.mock('@/lib/config');
@@ -13,6 +17,10 @@ describe('API Route Behavior for Disabled Feature Modules', () => {
   const mockGetAuthoritativeAppConfig = getAuthoritativeAppConfig as jest.MockedFunction<
     typeof getAuthoritativeAppConfig
   >;
+  const mockGetAuthoritativeSessionVersions =
+    getAuthoritativeSessionVersions as jest.MockedFunction<
+      typeof getAuthoritativeSessionVersions
+    >;
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -21,6 +29,12 @@ describe('API Route Behavior for Disabled Feature Modules', () => {
       adminSessionVersion: 1,
       guestSessionVersion: 1,
     } as any);
+    mockGetAuthoritativeSessionVersions.mockResolvedValue({
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
+      guestPhotoQrTokenVersion: 1,
+    });
   });
 
   describe('Weather API (/api/weather)', () => {
