@@ -391,11 +391,26 @@ export function getOrLoadRequestAppConfig<T>(
   return pending;
 }
 
+export const SESSION_VERSIONS_REQUEST_DATA_PREFIX = '__session_versions__:';
+
+function clearSessionVersionsFromStore(store: RequestContextStore | undefined): void {
+  if (!store) {
+    return;
+  }
+  for (const key of store.requestDataByKey.keys()) {
+    if (key.startsWith(SESSION_VERSIONS_REQUEST_DATA_PREFIX)) {
+      store.requestDataByKey.delete(key);
+    }
+  }
+}
+
 export function clearRequestAppConfigCache(): void {
   const activeStore = requestAsyncLocalStorage.getStore();
   if (activeStore) {
     activeStore.appConfigByKey.clear();
+    clearSessionVersionsFromStore(activeStore);
   }
+  clearSessionVersionsFromStore(getServerRenderContextStore());
 }
 
 export function getOrLoadRequestData<T>(
@@ -425,4 +440,12 @@ export function peekRequestData<T>(
 ): Promise<T> | undefined {
   const store = resolveRequestContextStore(req);
   return store.requestDataByKey.get(cacheKey) as Promise<T> | undefined;
+}
+
+export function seedActiveRequestData<T>(cacheKey: string, value: T): void {
+  const activeStore = requestAsyncLocalStorage.getStore();
+  if (!activeStore || activeStore.requestDataByKey.has(cacheKey)) {
+    return;
+  }
+  activeStore.requestDataByKey.set(cacheKey, Promise.resolve(value));
 }

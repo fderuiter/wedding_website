@@ -1,4 +1,8 @@
-import { getAuthoritativeAppConfig, invalidateAppConfigCache } from '@/lib/config';
+import {
+  getAuthoritativeAppConfig,
+  getAuthoritativeSessionVersions,
+  invalidateAppConfigCache,
+} from '@/lib/config';
 import { prisma } from '@/lib/prisma';
 
 export type TenantSessionKind = 'admin' | 'guest';
@@ -9,28 +13,34 @@ export function isValidSessionVersion(value: unknown): value is number {
 
 /**
  * Resolves the authoritative database-backed session version counter for a tenant
- * (`adminSessionVersion` or `guestSessionVersion`). Fails closed (`null`) when
- * `getAuthoritativeAppConfig` returns `null` (DB error or static export) or when
- * the persisted value is invalid.
+ * (`adminSessionVersion` or `guestSessionVersion`) via the projected session-version
+ * reader. Fails closed (`null`) when the lookup returns `null` (DB error or static
+ * export) or when the persisted value is invalid.
  */
 export async function resolveActiveTenantSessionVersion(
   kind: TenantSessionKind,
   siteId?: string
 ): Promise<number | null> {
-  if (typeof getAuthoritativeAppConfig !== 'function') {
+  const versionReader =
+    typeof getAuthoritativeSessionVersions === 'function'
+      ? getAuthoritativeSessionVersions
+      : typeof getAuthoritativeAppConfig === 'function'
+        ? getAuthoritativeAppConfig
+        : null;
+  if (!versionReader) {
     return null;
   }
 
   try {
     const targetConfigId =
       typeof siteId === 'string' && siteId.trim() ? siteId.trim() : undefined;
-    const config = await getAuthoritativeAppConfig(targetConfigId);
-    if (!config) {
+    const versions = await versionReader(targetConfigId);
+    if (!versions) {
       return null;
     }
 
     const rawVersion =
-      kind === 'admin' ? config.adminSessionVersion : config.guestSessionVersion;
+      kind === 'admin' ? versions.adminSessionVersion : versions.guestSessionVersion;
     if (isValidSessionVersion(rawVersion)) {
       return rawVersion;
     }

@@ -2,7 +2,10 @@ import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
 import { NextRequest, NextResponse, after } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { getAuthoritativeAppConfig } from '@/lib/config';
+import {
+  getAuthoritativeAppConfig,
+  getAuthoritativeSessionVersions,
+} from '@/lib/config';
 import {
   buildHydratedGuestInvitation,
   getOrLoadGuestSession,
@@ -509,12 +512,29 @@ async function resolveActivePhotoTokenVersion(
     return expectedVersion;
   }
 
+  const versionReader =
+    typeof getAuthoritativeSessionVersions === 'function'
+      ? getAuthoritativeSessionVersions
+      : typeof getAuthoritativeAppConfig === 'function'
+        ? getAuthoritativeAppConfig
+        : null;
+  if (!versionReader) {
+    return null;
+  }
+
   try {
     const targetConfigId = siteId && siteId.trim() ? siteId.trim() : undefined;
-    const config = await getAuthoritativeAppConfig(targetConfigId);
-    const version = config?.guestPhotoQrTokenVersion;
+    const versions = await versionReader(targetConfigId);
+    if (!versions) {
+      return null;
+    }
+
+    const version = versions.guestPhotoQrTokenVersion;
     if (typeof version === 'number' && Number.isInteger(version) && version >= 1) {
       return version;
+    }
+    if (version === undefined) {
+      return 1;
     }
     return null;
   } catch {

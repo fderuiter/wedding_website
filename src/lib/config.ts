@@ -1,6 +1,12 @@
 import { cache } from 'react';
 import { prisma } from './prisma';
-import { getActiveContextRequest, getOrLoadRequestAppConfig } from './requestContext';
+import {
+  getActiveContextRequest,
+  getOrLoadRequestAppConfig,
+  getOrLoadRequestData,
+  seedActiveRequestData,
+  SESSION_VERSIONS_REQUEST_DATA_PREFIX,
+} from './requestContext';
 import {
   AppConfigSchema,
   FeatureSchema,
@@ -1171,11 +1177,38 @@ function seedAuthoritativeRequestAppConfig(
   }
 }
 
+function seedAuthoritativeRequestSessionVersions(
+  canonicalKey: string,
+  config: AppConfigDTO,
+): void {
+  if (isStaticExportBuild()) {
+    return;
+  }
+  const snapshot: AuthoritativeSessionVersions = {
+    id: config.id || 'global',
+    adminSessionVersion: config.adminSessionVersion,
+    guestSessionVersion: config.guestSessionVersion,
+    guestPhotoQrTokenVersion: config.guestPhotoQrTokenVersion,
+  };
+  seedActiveRequestData<AuthoritativeSessionVersions | null>(
+    `${SESSION_VERSIONS_REQUEST_DATA_PREFIX}${canonicalKey}`,
+    snapshot,
+  );
+  if (!isMultisiteEnabled() && canonicalKey !== 'global') {
+    seedActiveRequestData<AuthoritativeSessionVersions | null>(
+      `${SESSION_VERSIONS_REQUEST_DATA_PREFIX}global`,
+      snapshot,
+    );
+  }
+}
+
 async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfigDTO> {
   if (!isAppConfigCacheEnabled()) {
     const { config, dbLoadFailed } = await resolveAppConfigInternal(idOrSubdomain);
     if (!dbLoadFailed) {
       seedAuthoritativeRequestAppConfig(idOrSubdomain, config);
+      const { canonicalKey } = await resolveCanonicalAppConfigCacheKey(idOrSubdomain);
+      seedAuthoritativeRequestSessionVersions(canonicalKey, config);
     }
     return config;
   }
@@ -1202,6 +1235,7 @@ async function loadAppConfigWithCache(idOrSubdomain?: string): Promise<AppConfig
     );
     if (!dbLoadFailed) {
       seedAuthoritativeRequestAppConfig(idOrSubdomain, config);
+      seedAuthoritativeRequestSessionVersions(canonicalKey, config);
     }
     if (cacheable && loadEpoch === getAppConfigCacheEpoch()) {
       const publicBase = computePublicAppConfigUncached(config);
@@ -1294,6 +1328,128 @@ export async function getAuthoritativeAppConfig(
   }
 
   return loadAuthoritativeAppConfigUncached(idOrSubdomain);
+}
+
+interface AuthoritativeSessionVersions {
+  id: string;
+  adminSessionVersion?: number;
+  guestSessionVersion?: number;
+  guestPhotoQrTokenVersion?: number;
+}
+
+const SESSION_VERSION_SELECT = {
+  id: true,
+  adminSessionVersion: true,
+  guestSessionVersion: true,
+  guestPhotoQrTokenVersion: true,
+} as const;
+
+async function loadAuthoritativeSessionVersionsUncached(
+  idOrSubdomain?: string,
+  preResolvedSubdomain?: string | null,
+): Promise<AuthoritativeSessionVersions | null> {
+  if (isStaticExportBuild()) {
+    return null;
+  }
+
+  try {
+    const appConfigDelegate = prisma?.appConfig;
+    if (!appConfigDelegate) {
+      return null;
+    }
+
+    const multisite = isMultisiteEnabled();
+    const explicitKey = typeof idOrSubdomain === 'string' ? idOrSubdomain.trim() : '';
+    let row: Record<string, unknown> | null = null;
+
+    if (multisite && explicitKey && explicitKey !== 'global') {
+      if (typeof appConfigDelegate.findUnique === 'function') {
+        row = (await appConfigDelegate.findUnique({
+          where: { id: explicitKey },
+          select: SESSION_VERSION_SELECT,
+        })) as Record<string, unknown> | null;
+      }
+      if (!row && typeof appConfigDelegate.findFirst === 'function') {
+        row = (await appConfigDelegate.findFirst({
+          where: { subdomain: explicitKey },
+          select: SESSION_VERSION_SELECT,
+        })) as Record<string, unknown> | null;
+      }
+    } else if (multisite) {
+      const subdomain =
+        preResolvedSubdomain !== undefined
+          ? preResolvedSubdomain
+          : await getSubdomainFromHeaders();
+      if (subdomain && typeof appConfigDelegate.findFirst === 'function') {
+        row = (await appConfigDelegate.findFirst({
+          where: { subdomain },
+          select: SESSION_VERSION_SELECT,
+        })) as Record<string, unknown> | null;
+      }
+    }
+
+    if (!row) {
+      if (typeof appConfigDelegate.findUnique === 'function') {
+        row = (await appConfigDelegate.findUnique({
+          where: { id: 'global' },
+          select: SESSION_VERSION_SELECT,
+        })) as Record<string, unknown> | null;
+      } else if (typeof appConfigDelegate.findFirst === 'function') {
+        row = (await appConfigDelegate.findFirst({
+          select: SESSION_VERSION_SELECT,
+        })) as Record<string, unknown> | null;
+      } else {
+        return null;
+      }
+    }
+
+    if (!row) {
+      return {
+        id: 'global',
+        adminSessionVersion: 1,
+        guestSessionVersion: 1,
+        guestPhotoQrTokenVersion: 1,
+      };
+    }
+
+    if (typeof row !== 'object') {
+      return null;
+    }
+
+    return {
+      id: typeof row.id === 'string' && row.id.trim() ? row.id : 'global',
+      adminSessionVersion: row.adminSessionVersion as number | undefined,
+      guestSessionVersion: row.guestSessionVersion as number | undefined,
+      guestPhotoQrTokenVersion: row.guestPhotoQrTokenVersion as number | undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Queries PostgreSQL directly with a narrow 4-column projection (`id`,
+ * `adminSessionVersion`, `guestSessionVersion`, `guestPhotoQrTokenVersion`) without
+ * reading from `appConfigCache`, parsing JSON blobs, or running `AppConfigSchema.parse`.
+ *
+ * Deduplicated per HTTP request via `getOrLoadRequestData` and cleared whenever
+ * `invalidateAppConfigCache` runs. Fails closed (`null`) in static export mode,
+ * when no row exists, or when PostgreSQL throws an error.
+ */
+export async function getAuthoritativeSessionVersions(
+  idOrSubdomain?: string,
+): Promise<AuthoritativeSessionVersions | null> {
+  if (isStaticExportBuild()) {
+    return null;
+  }
+
+  const { canonicalKey, resolvedSubdomain } =
+    await resolveCanonicalAppConfigCacheKey(idOrSubdomain);
+
+  return getOrLoadRequestData(
+    `${SESSION_VERSIONS_REQUEST_DATA_PREFIX}${canonicalKey}`,
+    () => loadAuthoritativeSessionVersionsUncached(idOrSubdomain, resolvedSubdomain),
+  );
 }
 
 const getReactCachedAppConfig = cache(loadAppConfigWithCache);

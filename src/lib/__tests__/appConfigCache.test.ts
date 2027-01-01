@@ -6,6 +6,7 @@ import {
   clearAppConfigCache,
   getAppConfig,
   getAuthoritativeAppConfig,
+  getAuthoritativeSessionVersions,
   invalidateAppConfigCache,
   toPublicAppConfig,
   toUnauthenticatedAppConfig,
@@ -13,6 +14,7 @@ import {
 import { prisma } from '@/lib/prisma';
 import { AppConfigSchema, PublicAppConfigSchema, contentRepository, contentService } from '@/features/content';
 import { getActivePhotoUploadSession } from '@/core/auth/guestInviteSession';
+import { resolveActiveTenantSessionVersion } from '@/core/auth/sessionVersion.node';
 import { runWithRequestContext } from '@/lib/requestContext';
 import {
   GUEST_PHOTO_COOKIE,
@@ -497,7 +499,7 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
     expect(resolved.partner1Name).toBe('EnvOverridePartner');
   });
 
-  it('executes zero extra prisma.appConfig queries on warm cache hits for GET /api/photos and getActivePhotoUploadSession, and immediately rejects rotated QR tokens after invalidation', async () => {
+  it('executes zero extra prisma.appConfig queries on warm cache hits for GET /api/photos, deduplicates projected version reads in getActivePhotoUploadSession per request, and immediately rejects rotated QR tokens', async () => {
     enableProductionCacheMode();
     const getPublicPhotosSpy = jest
       .spyOn(contentService, 'getPublicPhotos')
@@ -514,21 +516,34 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
       expect((await photosRes1.json()).tokenVersion).toBe(1);
       expect(mockFindUnique).toHaveBeenCalledTimes(1);
 
-      // Second GET /api/photos + multiple getActivePhotoUploadSession calls execute 0 extra DB queries
+      // Second GET /api/photos hits warm appConfigCache -> 0 extra DB queries
       const photosRes2 = await getPhotos(new NextRequest('http://localhost:3000/api/photos'));
       expect(photosRes2.status).toBe(200);
       expect((await photosRes2.json()).tokenVersion).toBe(1);
+      expect(mockFindUnique).toHaveBeenCalledTimes(1);
 
       const v1Cookie = await signPhotoUploadSessionToken({ v: 1 });
       const photoReq = new NextRequest('http://localhost:3000/photos', {
         headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v1Cookie}` },
       });
 
-      const activeSession1 = await getActivePhotoUploadSession(photoReq);
-      const activeSession2 = await getActivePhotoUploadSession(photoReq);
-      expect(activeSession1?.v).toBe(1);
-      expect(activeSession2?.v).toBe(1);
-      expect(mockFindUnique).toHaveBeenCalledTimes(1);
+      // Multiple getActivePhotoUploadSession calls in one request share 1 projected DB lookup
+      await runWithRequestContext(photoReq, async () => {
+        const activeSession1 = await getActivePhotoUploadSession(photoReq);
+        const activeSession2 = await getActivePhotoUploadSession(photoReq);
+        expect(activeSession1?.v).toBe(1);
+        expect(activeSession2?.v).toBe(1);
+      });
+      expect(mockFindUnique).toHaveBeenCalledTimes(2);
+      expect(mockFindUnique).toHaveBeenLastCalledWith({
+        where: { id: 'global' },
+        select: {
+          id: true,
+          adminSessionVersion: true,
+          guestSessionVersion: true,
+          guestPhotoQrTokenVersion: true,
+        },
+      });
       expect(mockFindFirst).not.toHaveBeenCalled();
 
       // Rotate QR token via POST /api/admin/photos/qr -> invalidates cache immediately
@@ -548,13 +563,16 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
       expect(rotateRes.status).toBe(200);
       expect((await rotateRes.json()).tokenVersion).toBe(2);
 
-      // Next read re-fetches from DB and immediately rejects the rotated v1 session cookie
-      mockFindUnique.mockResolvedValueOnce(
-        makeDbConfig({ guestPhotoQrTokenVersion: 2, modules: { gallery: true } }),
-      );
+      // Next read queries DB directly and immediately rejects the rotated v1 session cookie
+      mockFindUnique.mockResolvedValueOnce({
+        id: 'global',
+        adminSessionVersion: 1,
+        guestSessionVersion: 1,
+        guestPhotoQrTokenVersion: 2,
+      });
       const rejectedSession = await getActivePhotoUploadSession(photoReq);
       expect(rejectedSession).toBeNull();
-      expect(mockFindUnique).toHaveBeenCalledTimes(2);
+      expect(mockFindUnique).toHaveBeenCalledTimes(3);
     } finally {
       getPublicPhotosSpy.mockRestore();
     }
@@ -768,7 +786,7 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
     await expect(getAuthoritativeAppConfig()).resolves.toBeNull();
   });
 
-  it('reuses warm appConfigCache hits with zero extra prisma.appConfig queries in getAuthoritativeAppConfig and fails closed after invalidation if DB rejects', async () => {
+  it('reuses warm appConfigCache hits with zero extra prisma.appConfig queries in getAuthoritativeAppConfig while getActivePhotoUploadSession reads projected DB versions directly and fails closed if DB rejects', async () => {
     enableProductionCacheMode();
     mockFindUnique.mockResolvedValueOnce(
       makeDbConfig({ guestPhotoQrTokenVersion: 2, modules: { gallery: true } }),
@@ -779,17 +797,25 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
     expect(warmed.guestPhotoQrTokenVersion).toBe(2);
     expect(mockFindUnique).toHaveBeenCalledTimes(1);
 
-    // Warm cache hits for getAuthoritativeAppConfig and getActivePhotoUploadSession run 0 extra DB queries
+    // Warm cache hits for getAuthoritativeAppConfig run 0 extra DB queries
     const authoritative = await getAuthoritativeAppConfig();
     expect(authoritative?.guestPhotoQrTokenVersion).toBe(2);
+    expect(mockFindUnique).toHaveBeenCalledTimes(1);
 
+    // getActivePhotoUploadSession bypasses appConfigCache and runs a projected query
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'global',
+      adminSessionVersion: 1,
+      guestSessionVersion: 1,
+      guestPhotoQrTokenVersion: 2,
+    });
     const v2Cookie = await signPhotoUploadSessionToken({ v: 2 });
     const v2Req = new NextRequest('http://localhost:3000/photos', {
       headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v2Cookie}` },
     });
     const activeSession = await getActivePhotoUploadSession(v2Req);
     expect(activeSession?.v).toBe(2);
-    expect(mockFindUnique).toHaveBeenCalledTimes(1);
+    expect(mockFindUnique).toHaveBeenCalledTimes(2);
     expect(mockFindFirst).not.toHaveBeenCalled();
 
     // After cache invalidation, DB outage fails closed for both getAuthoritativeAppConfig and v1 cookies
@@ -803,5 +829,227 @@ describe('AppConfig bounded in-process LRU TTL cache', () => {
       headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v1Cookie}` },
     });
     await expect(getActivePhotoUploadSession(v1Req)).resolves.toBeNull();
+  });
+
+  it('bypasses warm appConfigCache so resolveActiveTenantSessionVersion and getActivePhotoUploadSession immediately see DB version 2 without local invalidation or AppConfigSchema.parse', async () => {
+    enableProductionCacheMode();
+
+    // Warm appConfigCache with version 1
+    mockFindUnique.mockResolvedValueOnce(
+      makeDbConfig({
+        adminSessionVersion: 1,
+        guestSessionVersion: 1,
+        guestPhotoQrTokenVersion: 1,
+      }),
+    );
+    const warmed = await getAppConfig();
+    expect(warmed.guestPhotoQrTokenVersion).toBe(1);
+    expect(mockFindUnique).toHaveBeenCalledTimes(1);
+
+    // Simulate another server instance updating PostgreSQL directly to version 2 (NO local invalidateAppConfigCache)
+    mockFindUnique.mockResolvedValue({
+      id: 'global',
+      adminSessionVersion: 2,
+      guestSessionVersion: 2,
+      guestPhotoQrTokenVersion: 2,
+    });
+
+    const parseSpy = jest.spyOn(AppConfigSchema, 'parse');
+    try {
+      const v1Cookie = await signPhotoUploadSessionToken({ v: 1 });
+      const v2Cookie = await signPhotoUploadSessionToken({ v: 2 });
+      const v1Req = new NextRequest('http://localhost:3000/photos', {
+        headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v1Cookie}` },
+      });
+      const v2Req = new NextRequest('http://localhost:3000/photos', {
+        headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v2Cookie}` },
+      });
+
+      expect(await resolveActiveTenantSessionVersion('admin')).toBe(2);
+      expect(await resolveActiveTenantSessionVersion('guest')).toBe(2);
+      expect(await getActivePhotoUploadSession(v1Req)).toBeNull();
+      expect((await getActivePhotoUploadSession(v2Req))?.v).toBe(2);
+
+      // Narrow 4-column projection only; never parses full AppConfigSchema
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(mockFindUnique).toHaveBeenLastCalledWith({
+        where: { id: 'global' },
+        select: {
+          id: true,
+          adminSessionVersion: true,
+          guestSessionVersion: true,
+          guestPhotoQrTokenVersion: true,
+        },
+      });
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('deduplicates projected version queries across resolveActiveTenantSessionVersion and getActivePhotoUploadSession within one runWithRequestContext and clears on invalidateAppConfigCache', async () => {
+    enableProductionCacheMode();
+
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'global',
+      adminSessionVersion: 3,
+      guestSessionVersion: 4,
+      guestPhotoQrTokenVersion: 5,
+    });
+
+    const v5Cookie = await signPhotoUploadSessionToken({ v: 5 });
+    const v6Cookie = await signPhotoUploadSessionToken({ v: 6 });
+    const req = new NextRequest('http://localhost:3000/photos', {
+      headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v5Cookie}` },
+    });
+
+    await runWithRequestContext(req, async () => {
+      const [adminV1, guestV1, photo1] = await Promise.all([
+        resolveActiveTenantSessionVersion('admin'),
+        resolveActiveTenantSessionVersion('guest'),
+        getActivePhotoUploadSession(req),
+      ]);
+      const adminV2 = await resolveActiveTenantSessionVersion('admin', 'global');
+      const photo2 = await getActivePhotoUploadSession(req);
+
+      expect(adminV1).toBe(3);
+      expect(adminV2).toBe(3);
+      expect(guestV1).toBe(4);
+      expect(photo1?.v).toBe(5);
+      expect(photo2?.v).toBe(5);
+      expect(mockFindUnique).toHaveBeenCalledTimes(1);
+
+      // Same-request invalidation clears the per-request version cache entry
+      invalidateAppConfigCache('global');
+      mockFindUnique.mockResolvedValueOnce({
+        id: 'global',
+        adminSessionVersion: 6,
+        guestSessionVersion: 6,
+        guestPhotoQrTokenVersion: 6,
+      });
+
+      expect(await resolveActiveTenantSessionVersion('admin')).toBe(6);
+      expect(await getActivePhotoUploadSession(req)).toBeNull();
+      const v6Req = new NextRequest('http://localhost:3000/photos', {
+        headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v6Cookie}` },
+      });
+      expect((await getActivePhotoUploadSession(v6Req))?.v).toBe(6);
+      expect(mockFindUnique).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('fails closed in resolveActiveTenantSessionVersion and getActivePhotoUploadSession on DB errors, invalid persisted versions, or STATIC_EXPORT=true even after getAppConfig fallback in the same request', async () => {
+    const v1Cookie = await signPhotoUploadSessionToken({ v: 1 });
+    const photoReq = new NextRequest('http://localhost:3000/photos', {
+      headers: { cookie: `${GUEST_PHOTO_COOKIE}=${v1Cookie}` },
+    });
+
+    // 1. PostgreSQL error after getAppConfig returned APP_DEFAULTS fallback in the same request
+    mockFindUnique.mockRejectedValue(new Error('PostgreSQL connection refused'));
+    await runWithRequestContext(photoReq, async () => {
+      const fallbackConfig = await getAppConfig();
+      expect(fallbackConfig.guestPhotoQrTokenVersion).toBe(1);
+
+      await expect(resolveActiveTenantSessionVersion('admin')).resolves.toBeNull();
+      await expect(resolveActiveTenantSessionVersion('guest')).resolves.toBeNull();
+      await expect(getActivePhotoUploadSession(photoReq)).resolves.toBeNull();
+    });
+
+    // 2. Invalid persisted versions fail closed with null
+    mockFindUnique.mockReset();
+    mockFindUnique.mockResolvedValue({
+      id: 'global',
+      adminSessionVersion: 0,
+      guestSessionVersion: -1,
+      guestPhotoQrTokenVersion: 0,
+    });
+    await expect(resolveActiveTenantSessionVersion('admin')).resolves.toBeNull();
+    await expect(resolveActiveTenantSessionVersion('guest')).resolves.toBeNull();
+    await expect(getActivePhotoUploadSession(photoReq)).resolves.toBeNull();
+
+    // 3. STATIC_EXPORT=true fails closed even if getAppConfig returned static mock config earlier in the request
+    mockFindUnique.mockReset();
+    process.env.STATIC_EXPORT = 'true';
+    await runWithRequestContext(photoReq, async () => {
+      const staticConfig = await getAppConfig();
+      expect(staticConfig.guestPhotoQrTokenVersion).toBe(1);
+
+      await expect(resolveActiveTenantSessionVersion('admin')).resolves.toBeNull();
+      await expect(resolveActiveTenantSessionVersion('guest')).resolves.toBeNull();
+      await expect(getActivePhotoUploadSession(photoReq)).resolves.toBeNull();
+    });
+    expect(mockFindUnique).not.toHaveBeenCalled();
+  });
+
+  it('supports multisite id and subdomain resolution with narrow column projection without reading appConfigCache', async () => {
+    enableProductionCacheMode();
+    process.env.MULTISITE_ENABLED = 'true';
+
+    const expectedSelect = {
+      id: true,
+      adminSessionVersion: true,
+      guestSessionVersion: true,
+      guestPhotoQrTokenVersion: true,
+    };
+
+    // 1. Lookup by explicit profile id
+    mockFindUnique.mockResolvedValueOnce({
+      id: 'site-alpha',
+      adminSessionVersion: 4,
+      guestSessionVersion: 2,
+      guestPhotoQrTokenVersion: 3,
+    });
+    const byId = await getAuthoritativeSessionVersions('site-alpha');
+    expect(byId).toEqual({
+      id: 'site-alpha',
+      adminSessionVersion: 4,
+      guestSessionVersion: 2,
+      guestPhotoQrTokenVersion: 3,
+    });
+    expect(mockFindUnique).toHaveBeenCalledWith({
+      where: { id: 'site-alpha' },
+      select: expectedSelect,
+    });
+
+    // 2. Lookup by explicit subdomain when id lookup misses
+    mockFindUnique.mockResolvedValueOnce(null);
+    mockFindFirst.mockResolvedValueOnce({
+      id: 'site-beta',
+      adminSessionVersion: 7,
+      guestSessionVersion: 5,
+      guestPhotoQrTokenVersion: 8,
+    });
+    const bySubdomain = await getAuthoritativeSessionVersions('beta');
+    expect(bySubdomain).toEqual({
+      id: 'site-beta',
+      adminSessionVersion: 7,
+      guestSessionVersion: 5,
+      guestPhotoQrTokenVersion: 8,
+    });
+    expect(mockFindFirst).toHaveBeenCalledWith({
+      where: { subdomain: 'beta' },
+      select: expectedSelect,
+    });
+
+    // 3. Lookup via request Host header subdomain
+    mockHeaders.mockResolvedValue({
+      get: (name: string) => (name.toLowerCase() === 'host' ? 'gamma.example.com' : null),
+    });
+    mockFindFirst.mockResolvedValueOnce({
+      id: 'site-gamma',
+      adminSessionVersion: 9,
+      guestSessionVersion: 10,
+      guestPhotoQrTokenVersion: 11,
+    });
+    const byHeader = await getAuthoritativeSessionVersions();
+    expect(byHeader).toEqual({
+      id: 'site-gamma',
+      adminSessionVersion: 9,
+      guestSessionVersion: 10,
+      guestPhotoQrTokenVersion: 11,
+    });
+    expect(mockFindFirst).toHaveBeenLastCalledWith({
+      where: { subdomain: 'gamma' },
+      select: expectedSelect,
+    });
   });
 });
