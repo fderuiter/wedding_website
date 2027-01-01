@@ -26,7 +26,7 @@ Release entries distinguish between:
 
 ### 🗄️ Schema Changes
 
-- Added additive N-1 compatible Prisma migration `20261215000000_add_broadcast_message_site_id` adding `BroadcastMessage.siteId` (`TEXT NOT NULL DEFAULT 'global'`) and dedicated single-statement concurrent index migration `20261215000100_add_broadcast_message_site_id_created_at_index` (`BroadcastMessage_siteId_createdAt_idx`).
+- Added additive N-1 compatible Prisma migration `20261214000400_add_broadcast_message_site_id` adding `BroadcastMessage.siteId` (`TEXT NOT NULL DEFAULT 'global'`) and dedicated single-statement concurrent index migration `20261214000500_add_broadcast_message_site_id_created_at_index` (`BroadcastMessage_siteId_createdAt_idx`).
 - Added additive N-1 compatible Prisma migration `20261214000300_add_session_version_counters` adding `AppConfig.adminSessionVersion`, `AppConfig.guestSessionVersion`, and `InvitationCode.sessionVersion` integer columns (default `1`).
 
 ### 🐳 Deployment & Infrastructure Changes

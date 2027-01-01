@@ -116,7 +116,6 @@ const LEGACY_EXPLICIT_ANY_BASELINE_FILES = [
   'src/app/api/admin/[entity]/[id]/route.ts',
   'src/app/api/admin/[entity]/batch/route.ts',
   'src/app/api/admin/[entity]/route.ts',
-  'src/app/api/admin/broadcast/schedule/[id]/route.ts',
   'src/app/api/admin/invitation-codes/batch/route.ts',
   'src/app/api/admin/invitation-codes/export/route.ts',
   'src/app/api/admin/invitation-codes/validate/route.ts',
