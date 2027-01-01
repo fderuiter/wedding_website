@@ -58,6 +58,17 @@ export function setAdminAuthCookie(
   return response;
 }
 
+/**
+ * Clears the admin authentication cookie (`__Host-admin_auth` over HTTPS in production,
+ * plus any stale unprefixed `admin_auth` counterpart cookie present on the request).
+ */
+export function clearAdminAuthCookie(
+  response: NextResponse,
+  req?: NextRequest | Request
+): NextResponse {
+  return clearSessionCookie(response, ADMIN_COOKIE, req);
+}
+
 async function getSecret(): Promise<string> {
   return deriveAdminSigningKey(env.ADMIN_PASSWORD, env.ADMIN_SESSION_SECRET);
 }
