@@ -659,16 +659,28 @@ function MediaDashboardContent({
   const editorOriginRef = useRef<{ type: 'add' } | { type: 'edit'; mediaId: string } | null>(null);
   const prevPageButtonRef = useRef<HTMLButtonElement>(null);
   const nextPageButtonRef = useRef<HTMLButtonElement>(null);
-  const pendingBoundaryHandoffRef = useRef<'prev' | 'next' | null>(null);
+  const pendingBoundaryHandoffRef = useRef<{
+    direction: 'prev' | 'next';
+    targetPage: number;
+    hasStartedLoading: boolean;
+  } | null>(null);
 
   useEffect(() => {
-    if (loading) return;
     const handoff = pendingBoundaryHandoffRef.current;
     if (!handoff) return;
+    if (loading) {
+      handoff.hasStartedLoading = true;
+      return;
+    }
+    // Ignore a stale passive effect from the pre-click page flushing before
+    // the new page's loading/page state commits.
+    if (!handoff.hasStartedLoading && page !== handoff.targetPage) {
+      return;
+    }
     pendingBoundaryHandoffRef.current = null;
-    if (handoff === 'prev' && page >= totalPages && page > 1) {
+    if (handoff.direction === 'prev' && page >= totalPages && page > 1) {
       requestFocusHandoff(() => prevPageButtonRef.current);
-    } else if (handoff === 'next' && page <= 1 && totalPages > 1) {
+    } else if (handoff.direction === 'next' && page <= 1 && totalPages > 1) {
       requestFocusHandoff(() => nextPageButtonRef.current);
     }
   }, [loading, page, totalPages, requestFocusHandoff]);
@@ -2173,7 +2185,11 @@ function MediaDashboardContent({
             if (loading || page <= 1) return;
             const targetPage = Math.max(1, page - 1);
             if (targetPage <= 1 && document.activeElement === prevPageButtonRef.current) {
-              pendingBoundaryHandoffRef.current = 'next';
+              pendingBoundaryHandoffRef.current = {
+                direction: 'next',
+                targetPage,
+                hasStartedLoading: false,
+              };
             }
             setPage(targetPage);
           }}
@@ -2193,7 +2209,11 @@ function MediaDashboardContent({
             if (loading || page >= totalPages || totalPages === 0) return;
             const targetPage = Math.min(totalPages, page + 1);
             if (targetPage >= totalPages && document.activeElement === nextPageButtonRef.current) {
-              pendingBoundaryHandoffRef.current = 'prev';
+              pendingBoundaryHandoffRef.current = {
+                direction: 'prev',
+                targetPage,
+                hasStartedLoading: false,
+              };
             }
             setPage(targetPage);
           }}

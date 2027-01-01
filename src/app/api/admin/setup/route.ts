@@ -8,6 +8,7 @@ import {
   sanitizeAppConfigForBackup,
   isSiteInitialized,
   isSetupCompleted,
+  isMultisiteEnabled,
 } from '@/lib/config';
 import { prisma } from '@/lib/prisma';
 import { revalidatePath } from 'next/cache';
@@ -32,10 +33,11 @@ import { resolveModuleConfig } from '@/lib/modules';
 import { AdminSetupSchema, formatZodError } from '@/utils/validation';
 import { normalizeVenueWeddingDate } from '@/utils/venueDateTime';
 import {
-  isAdminRequest,
+  getVerifiedAdminSession,
   setAdminAuthCookie,
   signAdminToken,
 } from '@/core/auth/auth.server';
+import { normalizeTenantSubdomain } from '@/utils/hostValidation';
 import { getSigningTenantSessionVersion } from '@/core/auth/sessionVersion.node';
 import { resolveTenantClaimsForSigning } from '@/core/auth/tenantClaims.node';
 import { MAX_PASSWORD_LENGTH, hashPassword, verifyPassword } from '@/utils/password';
@@ -180,7 +182,8 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
   const targetId = config.id || 'global';
   let initialized = isSiteInitialized(config);
   let setupCompleted = isSetupCompleted(config);
-  const isAdmin = await isAdminRequest(req);
+  const adminSession = await getVerifiedAdminSession(req);
+  const isAdmin = adminSession !== null;
 
   const rawBody: unknown = await parseJsonRequestBody(req, { allowEmpty: true });
   const bodyRecord =
@@ -209,6 +212,15 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       effectiveAdminPasswordHash = null;
     }
   }
+
+  const multisite = isMultisiteEnabled();
+  const existingSubdomain = freshConfigRow?.subdomain ?? config.subdomain;
+  const currentSubdomain = normalizeTenantSubdomain(
+    existingSubdomain ?? adminSession?.subdomain ?? null,
+  );
+  const isGlobalCaller = adminSession
+    ? adminSession.isGlobalAdmin
+    : targetId === 'global' && currentSubdomain === null;
 
   // Replay protection: once adminPasswordHash is persisted and setupCompleted is true (or adminPasswordHash is already set),
   // strictly reject ADMIN_SETUP_TOKEN on /api/admin/setup even if the caller has a cookie or omits it.
@@ -529,6 +541,24 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
     venueState: cleanedVenueState,
   });
 
+  if (
+    multisite &&
+    !isGlobalCaller &&
+    bodyRecord &&
+    'subdomain' in bodyRecord &&
+    bodyRecord.subdomain !== undefined
+  ) {
+    const requestedSubdomain = normalizeTenantSubdomain(
+      typeof bodyRecord.subdomain === 'string' ? bodyRecord.subdomain : null,
+    );
+    if (requestedSubdomain !== currentSubdomain) {
+      throw new ApiError(
+        403,
+        'Forbidden: Tenant admins cannot change site subdomain',
+      );
+    }
+  }
+
   // Validate setup configuration payload
   const normalizedSetupConfig = {
     partner1Name: normalizeOptionalName(body.partner1Name),
@@ -595,7 +625,10 @@ export const POST = withApiMiddleware(async (req: NextRequest) => {
       body.showAddToCalendar ?? config.showAddToCalendar ?? true,
     setupCompleted: requestedSetupCompleted,
     modules: body.modules ?? config.modules,
-    subdomain: body.subdomain || null,
+    subdomain:
+      multisite && !isGlobalCaller
+        ? currentSubdomain
+        : body.subdomain || null,
   };
   const parseResult = UpdateAppConfigSchema.safeParse(normalizedSetupConfig);
 
