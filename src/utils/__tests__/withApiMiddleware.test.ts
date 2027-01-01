@@ -8,6 +8,7 @@ import { GUEST_INVITE_COOKIE, getGuestInviteSession, signGuestInviteSessionToken
 import { GUEST_COOKIE, signGuestToken } from '@/core/auth/guest.server';
 import { ADMIN_COOKIE, signAdminToken } from '@/core/auth/auth.server';
 import { prisma } from '@/lib/prisma';
+import { invalidateAppConfigCache } from '@/lib/config';
 import { createVerifiedSocketIpHeaders } from '@/lib/socket-ip-boundary.js';
 
 describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
@@ -1525,6 +1526,397 @@ describe('withApiMiddleware - Targeted Catch-Block Logging', () => {
 
       expect(handler).toHaveBeenCalledTimes(2);
       expect(mockFindUnique).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Admin Session Revocation Enforcement on Non-Admin Routes', () => {
+    const prismaWithMocks = prisma as unknown as {
+      appConfig?: {
+        findUnique?: jest.Mock;
+        findFirst?: jest.Mock;
+      };
+      invitationCode?: {
+        findUnique?: jest.Mock;
+      };
+    };
+    let originalAppConfig: typeof prismaWithMocks.appConfig;
+    let originalInvitationCode: typeof prismaWithMocks.invitationCode;
+    let mockAppConfigFindUnique: jest.Mock;
+    let mockInvitationFindUnique: jest.Mock;
+
+    beforeEach(() => {
+      resetRateLimitsForTesting();
+      invalidateAppConfigCache();
+      originalAppConfig = prismaWithMocks.appConfig;
+      originalInvitationCode = prismaWithMocks.invitationCode;
+      mockAppConfigFindUnique = jest.fn().mockResolvedValue({
+        id: 'global',
+        subdomain: null,
+        adminSessionVersion: 2,
+        guestSessionVersion: 1,
+      });
+      mockInvitationFindUnique = jest.fn().mockResolvedValue(null);
+      prismaWithMocks.appConfig = {
+        findUnique: mockAppConfigFindUnique,
+        findFirst: mockAppConfigFindUnique,
+      };
+      prismaWithMocks.invitationCode = {
+        findUnique: mockInvitationFindUnique,
+      };
+    });
+
+    afterEach(() => {
+      prismaWithMocks.appConfig = originalAppConfig;
+      prismaWithMocks.invitationCode = originalInvitationCode;
+      invalidateAppConfigCache();
+    });
+
+    test('rejects revoked admin_auth with HTTP 401, x-api-version: v2, and Max-Age=0 across guest-gated API routes without calling handler', async () => {
+      const revokedAdminToken = await signAdminToken({
+        isAdmin: true,
+        sv: 1,
+        iat: Date.now(),
+      });
+
+      const routes: Array<{ url: string; method: string }> = [
+        { url: 'http://localhost/api/photos', method: 'GET' },
+        { url: 'http://localhost/api/guest/photos/upload', method: 'POST' },
+        { url: 'http://localhost/api/schedule', method: 'GET' },
+      ];
+
+      for (const route of routes) {
+        const handler = jest.fn().mockResolvedValue(NextResponse.json({ ok: true }));
+        const middleware = withApiMiddleware(handler);
+        const req = new NextRequest(route.url, {
+          method: route.method,
+          headers: {
+            cookie: `${ADMIN_COOKIE}=${revokedAdminToken}`,
+          },
+        });
+
+        const res = await middleware(req, {});
+        expect(res.status).toBe(401);
+        expect(res.headers.get('x-api-version')).toBe('v2');
+        expect(handler).not.toHaveBeenCalled();
+
+        const body = await res.json();
+        expect(body).toEqual({
+          success: false,
+          error: 'Unauthorized',
+        });
+
+        const setCookie = res.headers.get('set-cookie') || '';
+        expect(setCookie).toContain(`${ADMIN_COOKIE}=`);
+        expect(setCookie).toContain('Max-Age=0');
+      }
+    });
+
+    test('rejects HEAD requests carrying only a revoked admin_auth cookie with HTTP 401, empty body, and Max-Age=0', async () => {
+      const revokedAdminToken = await signAdminToken({
+        isAdmin: true,
+        sv: 1,
+        iat: Date.now(),
+      });
+      const handler = jest.fn().mockResolvedValue(new NextResponse(null, { status: 200 }));
+      const middleware = withApiMiddleware(handler);
+
+      const req = new NextRequest('http://localhost/api/photos', {
+        method: 'HEAD',
+        headers: {
+          cookie: `${ADMIN_COOKIE}=${revokedAdminToken}`,
+        },
+      });
+
+      const res = await middleware(req, {});
+      expect(res.status).toBe(401);
+      expect(res.headers.get('x-api-version')).toBe('v2');
+      expect(res.body ?? null).toBeNull();
+      expect((await res.arrayBuffer()).byteLength).toBe(0);
+      expect(handler).not.toHaveBeenCalled();
+
+      const setCookie = res.headers.get('set-cookie') || '';
+      expect(setCookie).toContain(`${ADMIN_COOKIE}=`);
+      expect(setCookie).toContain('Max-Age=0');
+    });
+
+    test('expires __Host-admin_auth (and legacy unprefixed admin_auth when present) on HTTPS production 401 rejections', async () => {
+      const handler = jest.fn().mockResolvedValue(NextResponse.json({ ok: true }));
+      const middleware = withApiMiddleware(handler);
+
+      const prevNodeEnv = process.env.NODE_ENV;
+      const prevAdminSecret = process.env.ADMIN_SESSION_SECRET;
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      process.env.ADMIN_SESSION_SECRET = 'prod-test-admin-session-secret-at-least-32-chars';
+      try {
+        const revokedAdminToken = await signAdminToken({
+          isAdmin: true,
+          sv: 1,
+          iat: Date.now(),
+        });
+
+        const hostOnlyRes = await middleware(
+          new NextRequest('https://wedding.example.com/api/photos', {
+            headers: {
+              cookie: `__Host-${ADMIN_COOKIE}=${revokedAdminToken}`,
+            },
+          }),
+          {}
+        );
+        expect(hostOnlyRes.status).toBe(401);
+        expect(handler).not.toHaveBeenCalled();
+        const hostSetCookies =
+          typeof hostOnlyRes.headers.getSetCookie === 'function'
+            ? hostOnlyRes.headers.getSetCookie()
+            : [hostOnlyRes.headers.get('set-cookie') || ''];
+        expect(
+          hostSetCookies.some(
+            (header) => header.includes(`__Host-${ADMIN_COOKIE}=`) && header.includes('Max-Age=0')
+          )
+        ).toBe(true);
+
+        const bothCookiesRes = await middleware(
+          new NextRequest('https://wedding.example.com/api/schedule', {
+            headers: {
+              cookie: `__Host-${ADMIN_COOKIE}=${revokedAdminToken}; ${ADMIN_COOKIE}=${revokedAdminToken}`,
+            },
+          }),
+          {}
+        );
+        expect(bothCookiesRes.status).toBe(401);
+        const bothSetCookies =
+          typeof bothCookiesRes.headers.getSetCookie === 'function'
+            ? bothCookiesRes.headers.getSetCookie()
+            : [bothCookiesRes.headers.get('set-cookie') || ''];
+        expect(
+          bothSetCookies.some(
+            (header) => header.includes(`__Host-${ADMIN_COOKIE}=`) && header.includes('Max-Age=0')
+          )
+        ).toBe(true);
+        expect(
+          bothSetCookies.some(
+            (header) =>
+              header.startsWith(`${ADMIN_COOKIE}=`) && header.includes('Max-Age=0')
+          )
+        ).toBe(true);
+      } finally {
+        (process.env as Record<string, string | undefined>).NODE_ENV = prevNodeEnv;
+        if (prevAdminSecret === undefined) {
+          delete process.env.ADMIN_SESSION_SECRET;
+        } else {
+          process.env.ADMIN_SESSION_SECRET = prevAdminSecret;
+        }
+      }
+    });
+
+    test('allows revoked admin_auth to coexist with valid guest_auth or active guest_invite_session while expiring revoked admin_auth across JSON, apiJson, non-JSON, HEAD, and error responses', async () => {
+      const revokedAdminToken = await signAdminToken({
+        isAdmin: true,
+        sv: 1,
+        iat: Date.now(),
+      });
+      const validGuestToken = await signGuestToken({
+        guest: true,
+        sv: 1,
+        exp: Date.now() + 60_000,
+      });
+      const validInviteToken = await signGuestInviteSessionToken({
+        code: 'ACTIVE2026',
+        guestName: 'Active Guest',
+      });
+      mockInvitationFindUnique.mockResolvedValue({
+        id: 'inv-active-1',
+        code: 'ACTIVE2026',
+        guestName: 'Active Guest',
+        isSample: false,
+        sessionVersion: 1,
+      });
+
+      const guestCookieHeader = `${ADMIN_COOKIE}=${revokedAdminToken}; ${GUEST_COOKIE}=${validGuestToken}`;
+      const inviteCookieHeader = `${ADMIN_COOKIE}=${revokedAdminToken}; ${GUEST_INVITE_COOKIE}=${validInviteToken}`;
+
+      // 1. Standard JSON response with valid guest_auth fallback
+      const jsonHandler = jest.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+      const jsonRes = await withApiMiddleware(jsonHandler)(
+        new NextRequest('http://localhost/api/photos', {
+          headers: { cookie: guestCookieHeader },
+        }),
+        {}
+      );
+      expect(jsonRes.status).toBe(200);
+      expect(jsonHandler).toHaveBeenCalledTimes(1);
+      expect(jsonRes.headers.get('set-cookie') || '').toContain(`${ADMIN_COOKIE}=`);
+      expect(jsonRes.headers.get('set-cookie') || '').toContain('Max-Age=0');
+
+      // 2. Tagged apiJson response with active guest_invite_session fallback
+      const apiJsonRes = await withApiMiddleware(async () =>
+        apiJson({ success: true, items: [] })
+      )(
+        new NextRequest('http://localhost/api/schedule', {
+          headers: { cookie: inviteCookieHeader },
+        }),
+        {}
+      );
+      expect(apiJsonRes.status).toBe(200);
+      expect(apiJsonRes.headers.get('set-cookie') || '').toContain(`${ADMIN_COOKIE}=`);
+      expect(apiJsonRes.headers.get('set-cookie') || '').toContain('Max-Age=0');
+
+      // 3. Non-JSON pass-through response
+      const csvRes = await withApiMiddleware(async () =>
+        new Response('id,name\n1,Guest', {
+          status: 200,
+          headers: { 'content-type': 'text/csv' },
+        })
+      )(
+        new NextRequest('http://localhost/api/rsvp/export', {
+          headers: { cookie: guestCookieHeader },
+        }),
+        {}
+      );
+      expect(csvRes.status).toBe(200);
+      expect(csvRes.headers.get('set-cookie') || '').toContain(`${ADMIN_COOKIE}=`);
+      expect(csvRes.headers.get('set-cookie') || '').toContain('Max-Age=0');
+
+      // 4. HEAD pass-through response
+      const headRes = await withApiMiddleware(async () =>
+        new NextResponse(null, { status: 200 })
+      )(
+        new NextRequest('http://localhost/api/photos', {
+          method: 'HEAD',
+          headers: { cookie: guestCookieHeader },
+        }),
+        {}
+      );
+      expect(headRes.status).toBe(200);
+      expect(headRes.body ?? null).toBeNull();
+      expect(headRes.headers.get('set-cookie') || '').toContain(`${ADMIN_COOKIE}=`);
+      expect(headRes.headers.get('set-cookie') || '').toContain('Max-Age=0');
+
+      // 5. Operational 4xx ApiError response
+      const apiErrRes = await withApiMiddleware(async () => {
+        throw new ApiError(403, 'Forbidden action');
+      })(
+        new NextRequest('http://localhost/api/photos', {
+          headers: { cookie: guestCookieHeader },
+        }),
+        {}
+      );
+      expect(apiErrRes.status).toBe(403);
+      expect(apiErrRes.headers.get('set-cookie') || '').toContain(`${ADMIN_COOKIE}=`);
+      expect(apiErrRes.headers.get('set-cookie') || '').toContain('Max-Age=0');
+
+      // 6. Unhandled 500 error response
+      const err500Res = await withApiMiddleware(async () => {
+        throw new Error('Unexpected failure');
+      })(
+        new NextRequest('http://localhost/api/photos', {
+          headers: { cookie: guestCookieHeader },
+        }),
+        {}
+      );
+      expect(err500Res.status).toBe(500);
+      expect(err500Res.headers.get('set-cookie') || '').toContain(`${ADMIN_COOKIE}=`);
+      expect(err500Res.headers.get('set-cookie') || '').toContain('Max-Age=0');
+    });
+
+    test('allows active non-revoked admin_auth cookie on guest-gated APIs without clearing the cookie', async () => {
+      const activeAdminToken = await signAdminToken({
+        isAdmin: true,
+        sv: 2,
+        iat: Date.now(),
+      });
+      const handler = jest.fn().mockResolvedValue(
+        apiJson({ success: true, photos: [] })
+      );
+      const middleware = withApiMiddleware(handler);
+
+      const res = await middleware(
+        new NextRequest('http://localhost/api/photos', {
+          headers: {
+            cookie: `${ADMIN_COOKIE}=${activeAdminToken}`,
+          },
+        }),
+        {}
+      );
+
+      expect(res.status).toBe(200);
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(res.headers.get('set-cookie')).toBeNull();
+    });
+
+    test('avoids database lookups for anonymous requests and preserves excluded API path exemptions', async () => {
+      const handler = jest.fn().mockResolvedValue(apiJson({ success: true }));
+      const middleware = withApiMiddleware(handler);
+
+      const anonRes = await middleware(new NextRequest('http://localhost/api/photos'), {});
+      expect(anonRes.status).toBe(200);
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(mockAppConfigFindUnique).not.toHaveBeenCalled();
+
+      const revokedAdminToken = await signAdminToken({
+        isAdmin: true,
+        sv: 1,
+        iat: Date.now(),
+      });
+      const excludedRes = await middleware(
+        new NextRequest('http://localhost/api/admin/me', {
+          headers: { cookie: `${ADMIN_COOKIE}=${revokedAdminToken}` },
+        }),
+        {}
+      );
+      expect(excludedRes.status).toBe(200);
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect(mockAppConfigFindUnique).not.toHaveBeenCalled();
+    });
+
+    test('remains compatible with partial Jest mocks of @/core/auth/auth.server omitting getRawSignedAdminSession and clearAdminAuthCookie', async () => {
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('@/core/auth/auth.server', () => ({
+          isAdminRequest: jest.fn().mockResolvedValue(false),
+        }));
+
+        const { withApiMiddleware: isolatedMiddleware } = await import('../withApiMiddleware');
+        const handler = jest.fn().mockResolvedValue(NextResponse.json({ ok: true }));
+        const wrapped = isolatedMiddleware(handler);
+
+        const res = await wrapped(
+          new NextRequest('http://localhost/api/photos', {
+            headers: { cookie: `${ADMIN_COOKIE}=any-token` },
+          }),
+          {}
+        );
+
+        expect(res.status).toBe(200);
+        expect(handler).toHaveBeenCalledTimes(1);
+      });
+
+      await jest.isolateModulesAsync(async () => {
+        jest.doMock('@/core/auth/auth.server', () => ({
+          isAdminRequest: jest.fn().mockResolvedValue(false),
+          getRawSignedAdminSession: jest.fn().mockResolvedValue({ isAdmin: true, sv: 1 }),
+        }));
+
+        const { withApiMiddleware: isolatedMiddleware } = await import('../withApiMiddleware');
+        const handler = jest.fn().mockResolvedValue(NextResponse.json({ ok: true }));
+        const wrapped = isolatedMiddleware(handler);
+
+        const res = await wrapped(
+          new NextRequest('http://localhost/api/photos', {
+            headers: { cookie: `${ADMIN_COOKIE}=revoked-token` },
+          }),
+          {}
+        );
+
+        expect(res.status).toBe(401);
+        expect(handler).not.toHaveBeenCalled();
+        const setCookie = res.headers.get('set-cookie') || '';
+        expect(setCookie).toContain(`${ADMIN_COOKIE}=`);
+        expect(setCookie).toContain('Max-Age=0');
+      });
     });
   });
 });

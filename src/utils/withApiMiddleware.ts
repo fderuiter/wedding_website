@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getVerifiedAdminSession, isAdminRequest } from '@/core/auth/auth.server';
+import {
+  clearAdminAuthCookie,
+  getRawSignedAdminSession,
+  getVerifiedAdminSession,
+  isAdminRequest,
+} from '@/core/auth/auth.server';
 import {
   clearGuestAuthCookie,
   getRawSignedGuestSession,
@@ -348,10 +353,42 @@ export function withApiMiddleware(
     let authWindowMs = 15 * 60 * 1000;
     let prechecksCompleted = false;
     let shouldClearRevokedInviteCookie = false;
+    let shouldClearRevokedAdminCookie = false;
 
-    const expireRevokedInviteCookie = (res: NextResponse) => {
-      if (!shouldClearRevokedInviteCookie) return;
-      clearGuestInviteSessionCookie(res, req);
+    const applyRevokedCookieClearsToNextResponse = (res: NextResponse) => {
+      if (shouldClearRevokedInviteCookie) {
+        clearGuestInviteSessionCookie(res, req);
+      }
+      if (shouldClearRevokedAdminCookie) {
+        if (typeof clearAdminAuthCookie === 'function') {
+          clearAdminAuthCookie(res, req);
+        } else if (typeof clearSessionCookie === 'function') {
+          clearSessionCookie(res, 'admin_auth', req);
+        }
+      }
+    };
+
+    const expireRevokedSessionCookies = (res: NextResponse | Response) => {
+      if (!shouldClearRevokedInviteCookie && !shouldClearRevokedAdminCookie) return;
+      if ('cookies' in res && typeof (res as NextResponse).cookies?.set === 'function') {
+        applyRevokedCookieClearsToNextResponse(res as NextResponse);
+        return;
+      }
+      const tempCookieCarrier = NextResponse.json({});
+      applyRevokedCookieClearsToNextResponse(tempCookieCarrier);
+      const clearCookieHeaders =
+        typeof tempCookieCarrier.headers.getSetCookie === 'function'
+          ? tempCookieCarrier.headers.getSetCookie()
+          : [tempCookieCarrier.headers.get('set-cookie')].filter(
+            (header): header is string => Boolean(header)
+          );
+      if (clearCookieHeaders.length > 0 && typeof res.headers?.append === 'function') {
+        clearCookieHeaders.forEach((header) => {
+          res.headers.append('set-cookie', header);
+        });
+      } else if (clearCookieHeaders[0] && typeof res.headers?.set === 'function') {
+        res.headers.set('set-cookie', clearCookieHeaders[0]);
+      }
     };
 
     const finalizeResponse = (res: NextResponse | Response): NextResponse =>
@@ -522,13 +559,27 @@ export function withApiMiddleware(
           typeof getRawSignedGuestSession === 'function'
             ? await getRawSignedGuestSession(req)
             : null;
-        if (signedInvite || signedPhoto || signedGuest) {
-          const [hasFallbackAuth, activeInvite] = await Promise.all([
-            isAdminRequest(req).then((isAdmin) => (isAdmin ? true : isGuestRequest(req))),
+        const signedAdmin =
+          typeof getRawSignedAdminSession === 'function'
+            ? await getRawSignedAdminSession(req)
+            : null;
+        if (signedInvite || signedPhoto || signedGuest || signedAdmin) {
+          const [authFallback, activeInvite] = await Promise.all([
+            isAdminRequest(req).then(async (isAdmin) => {
+              const isValidAdmin = Boolean(isAdmin);
+              return {
+                isValidAdmin,
+                isValidGuest: isValidAdmin ? false : Boolean(await isGuestRequest(req)),
+              };
+            }),
             signedInvite ? getGuestInviteSession(req) : Promise.resolve(null),
           ]);
+          const hasFallbackAuth = authFallback.isValidAdmin || authFallback.isValidGuest;
           if (signedInvite && !activeInvite) {
             shouldClearRevokedInviteCookie = true;
+          }
+          if (signedAdmin && !authFallback.isValidAdmin) {
+            shouldClearRevokedAdminCookie = true;
           }
           if (!hasFallbackAuth && !activeInvite) {
             const photoRouteAllowed = isPhotoScopedApiRoute(normalizedPathname, method);
@@ -544,9 +595,7 @@ export function withApiMiddleware(
                   { status: 401 }
                 );
               unauthorizedResponse.headers.set('x-api-version', 'v2');
-              if (signedInvite) {
-                expireRevokedInviteCookie(unauthorizedResponse);
-              }
+              expireRevokedSessionCookies(unauthorizedResponse);
               if (signedGuest && typeof clearGuestAuthCookie === 'function') {
                 clearGuestAuthCookie(unauthorizedResponse, req);
               }
@@ -590,30 +639,7 @@ export function withApiMiddleware(
         if (typeof response.headers?.set === 'function') {
           response.headers.set('x-api-version', 'v2');
         }
-        if (shouldClearRevokedInviteCookie) {
-          if (
-            'cookies' in response &&
-            typeof (response as NextResponse).cookies?.set === 'function'
-          ) {
-            expireRevokedInviteCookie(response as NextResponse);
-          } else {
-            const tempCookieCarrier = NextResponse.json({});
-            expireRevokedInviteCookie(tempCookieCarrier);
-            const clearCookieHeaders =
-              typeof tempCookieCarrier.headers.getSetCookie === 'function'
-                ? tempCookieCarrier.headers.getSetCookie()
-                : [tempCookieCarrier.headers.get('set-cookie')].filter(
-                  (header): header is string => Boolean(header)
-                );
-            if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
-              clearCookieHeaders.forEach((header) => {
-                response.headers.append('set-cookie', header);
-              });
-            } else if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
-              response.headers.set('set-cookie', clearCookieHeaders[0]);
-            }
-          }
-        }
+        expireRevokedSessionCookies(response);
         return finalizeResponse(response);
       }
 
@@ -628,30 +654,7 @@ export function withApiMiddleware(
       // We assume it's JSON unless it's explicitly something else, to handle test mocks
       if ((contentType && !contentType.includes('application/json')) || isAttachment || isRedirect) {
         await recordLockoutIfNeeded();
-        if (shouldClearRevokedInviteCookie) {
-          if (
-            'cookies' in response &&
-            typeof (response as NextResponse).cookies?.set === 'function'
-          ) {
-            expireRevokedInviteCookie(response as NextResponse);
-          } else {
-            const tempCookieCarrier = NextResponse.json({});
-            expireRevokedInviteCookie(tempCookieCarrier);
-            const clearCookieHeaders =
-              typeof tempCookieCarrier.headers.getSetCookie === 'function'
-                ? tempCookieCarrier.headers.getSetCookie()
-                : [tempCookieCarrier.headers.get('set-cookie')].filter(
-                  (header): header is string => Boolean(header)
-                );
-            if (clearCookieHeaders.length > 0 && typeof response.headers?.append === 'function') {
-              clearCookieHeaders.forEach((header) => {
-                response.headers.append('set-cookie', header);
-              });
-            } else if (clearCookieHeaders[0] && typeof response.headers?.set === 'function') {
-              response.headers.set('set-cookie', clearCookieHeaders[0]);
-            }
-          }
-        }
+        expireRevokedSessionCookies(response);
         return finalizeResponse(response);
       }
 
@@ -659,7 +662,7 @@ export function withApiMiddleware(
       if (apiResponseMeta && response.status < 400) {
         await recordLockoutIfNeeded(undefined, apiResponseMeta.skipAuthLockout);
         response.headers.set('x-api-version', 'v2');
-        expireRevokedInviteCookie(response as NextResponse);
+        expireRevokedSessionCookies(response);
         return finalizeResponse(response);
       }
 
@@ -782,7 +785,7 @@ export function withApiMiddleware(
         });
       }
 
-      expireRevokedInviteCookie(finalResponse);
+      expireRevokedSessionCookies(finalResponse);
 
       return finalizeResponse(finalResponse);
       
@@ -818,7 +821,7 @@ export function withApiMiddleware(
           },
           { status: error.statusCode }
         );
-        expireRevokedInviteCookie(operationalErrorResponse);
+        expireRevokedSessionCookies(operationalErrorResponse);
         return finalizeResponse(operationalErrorResponse);
       }
 
@@ -850,28 +853,28 @@ export function withApiMiddleware(
         const referenceId = generateSecureUUID();
         logger.error('Unhandled API Error:', error, { apiVersion, route, referenceId });
 
-        return finalizeResponse(
-          NextResponse.json(
-            { 
-              success: false, 
-              error: 'An unexpected error occurred. Please try again later.',
-              referenceId 
-            },
-            { status: 500 }
-          )
+        const prodErrorResponse = NextResponse.json(
+          { 
+            success: false, 
+            error: 'An unexpected error occurred. Please try again later.',
+            referenceId 
+          },
+          { status: 500 }
         );
+        expireRevokedSessionCookies(prodErrorResponse);
+        return finalizeResponse(prodErrorResponse);
       }
 
       logger.error('Unhandled API Error:', error, { apiVersion, route });
       
       const errorMessage = error instanceof Error ? error.message : 'Internal Server Error';
       
-      return finalizeResponse(
-        NextResponse.json(
-          { success: false, error: errorMessage },
-          { status: 500 }
-        )
+      const unhandledErrorResponse = NextResponse.json(
+        { success: false, error: errorMessage },
+        { status: 500 }
       );
+      expireRevokedSessionCookies(unhandledErrorResponse);
+      return finalizeResponse(unhandledErrorResponse);
     } finally {
       if (releaseAuthIpLock) {
         releaseAuthIpLock();
