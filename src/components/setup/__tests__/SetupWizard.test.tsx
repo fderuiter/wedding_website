@@ -354,9 +354,10 @@ describe('SetupWizard focus shifting and ARIA error linking', () => {
     const partner2Input = screen.getByLabelText(/Partner 2/i) as HTMLInputElement;
 
     // Whitespace-only partner name should be rejected client-side without calling save endpoint
+    const upcomingWeddingDate = `${new Date().getUTCFullYear() + 1}-12-31`;
     fireEvent.change(partner1Input, { target: { value: '   ' } });
     fireEvent.change(partner2Input, { target: { value: '  Sam  ' } });
-    fireEvent.change(screen.getByLabelText(/Wedding Date/i), { target: { value: '2026-12-31' } });
+    fireEvent.change(screen.getByLabelText(/Wedding Date/i), { target: { value: upcomingWeddingDate } });
     fireEvent.change(screen.getByLabelText(/Site URL/i), { target: { value: 'https://alexandsam.com' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Next Step' }));

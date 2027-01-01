@@ -38,7 +38,7 @@ const MAX_PLUS_ONE_NAME_LENGTH = 120;
 
 const DISALLOWED_COMPANION_TEXT_PATTERN = /[<>]|\p{Cc}/u;
 
-export const RealCompanionFullNameSchema = z
+const RealCompanionFullNameSchema = z
   .string({ message: 'Please enter a full name for your plus-one guest.' })
   .refine((val) => !DISALLOWED_COMPANION_TEXT_PATTERN.test(val), {
     message: 'Companion name cannot contain HTML brackets or control characters.',
@@ -83,14 +83,14 @@ export const CustomRsvpQuestionSchema = z
     }
   });
 
-export const RsvpDraftMemberItemSchema = z.object({
+const RsvpDraftMemberItemSchema = z.object({
   householdMemberId: z.string().trim().min(1).max(100),
   status: z.enum(['attending', 'declined', 'pending']),
   mealOptionId: z.string().trim().max(100).nullable().optional(),
   dietaryNotes: z.string().max(500).nullable().optional(),
 });
 
-export const RsvpDraftEventItemSchema = z.object({
+const RsvpDraftEventItemSchema = z.object({
   status: z.enum(['attending', 'declined', 'pending']).optional(),
   plusOneCount: z.number().int().min(0).max(MAX_RSVP_PLUS_ONE_COUNT).optional(),
   dietaryNotes: z.string().max(500).optional(),
@@ -100,7 +100,7 @@ export const RsvpDraftEventItemSchema = z.object({
   memberRsvps: z.array(RsvpDraftMemberItemSchema).max(MAX_RSVP_PLUS_ONE_COUNT + 1).optional(),
 });
 
-export const RsvpDraftPartyMemberSchema = z.object({
+const RsvpDraftPartyMemberSchema = z.object({
   id: z.string().trim().min(1).max(100),
   fullName: z.string().max(120),
   email: z.string().max(254).optional(),
@@ -108,7 +108,7 @@ export const RsvpDraftPartyMemberSchema = z.object({
   dietaryNotes: z.string().max(500).optional(),
 });
 
-export const RsvpDraftAddressSchema = z.object({
+const RsvpDraftAddressSchema = z.object({
   addressLine1: z.string().max(150).optional(),
   addressLine2: z.string().max(150).optional(),
   city: z.string().max(100).optional(),

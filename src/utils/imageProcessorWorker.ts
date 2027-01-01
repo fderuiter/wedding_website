@@ -813,35 +813,4 @@ if (parentPort && isPoolWorker) {
 
   const readyMessage: WorkerReadyMessage = { type: 'ready' };
   port.postMessage(readyMessage);
-} else if (
-  parentPort &&
-  typeof workerData === 'object' &&
-  workerData !== null &&
-  'buffer' in workerData
-) {
-  // Legacy single-shot workerData fallback
-  (async () => {
-    try {
-      const legacyData = workerData as {
-        buffer: Uint8Array;
-        expectHeic?: boolean;
-        expectIco?: boolean;
-        expectedFormat?: AllowedRasterFormat;
-        maxBytes?: number;
-      };
-      const sanitized = await processImageWorkerBuffer(legacyData.buffer, {
-        expectHeic: Boolean(legacyData.expectHeic),
-        expectIco: Boolean(legacyData.expectIco),
-        expectedFormat: legacyData.expectedFormat,
-        maxBytes: typeof legacyData.maxBytes === 'number' ? legacyData.maxBytes : undefined,
-      });
-      parentPort?.postMessage(
-        { success: true, buffer: sanitized, heicDecoderLoaded } satisfies WorkerSuccessResult,
-        getTransferList(sanitized)
-      );
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      parentPort?.postMessage({ success: false, error: errorMessage } satisfies WorkerErrorResult);
-    }
-  })();
 }

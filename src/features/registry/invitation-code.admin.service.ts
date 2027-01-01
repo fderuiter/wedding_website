@@ -1378,7 +1378,7 @@ interface ReconcileSubEventRsvpTxClient {
   };
 }
 
-export interface LegacyCompanionSyncHint {
+interface LegacyCompanionSyncHint {
   oldCompanion0: string;
   nextCompanion0: string;
 }

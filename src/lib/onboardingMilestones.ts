@@ -23,7 +23,7 @@ export interface OnboardingMilestonesResponse {
   milestones: OnboardingMilestone[];
 }
 
-export interface OnboardingContentNodeInput {
+interface OnboardingContentNodeInput {
   type?: unknown;
   tags?: unknown;
   data?: unknown;
