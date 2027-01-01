@@ -5,7 +5,7 @@ import { NextRequest } from 'next/server';
 import { GET, POST } from '../setup/route';
 import { signAdminToken } from '@/core/auth/auth.server';
 import { prisma } from '@/lib/prisma';
-import { isSiteInitialized } from '@/lib/config';
+import { clearAppConfigCache, isSiteInitialized } from '@/lib/config';
 import {
   APP_CONFIG_BACKUP_KEYS,
   APP_CONFIG_SECRET_KEYS,
@@ -1607,6 +1607,336 @@ describe('Setup API Route (/api/admin/setup)', () => {
       const replayAfterCompleteRes = await POST(replayAfterCompleteReq);
       expect(replayAfterCompleteRes.status).toBe(403);
       expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Multi-site tenant subdomain immutability', () => {
+    const savedMultisiteEnabled = process.env.MULTISITE_ENABLED;
+    const savedAllowedHosts = process.env.ALLOWED_HOSTS;
+    const savedAdminPassword = process.env.ADMIN_PASSWORD;
+    const savedSetupToken = process.env.ADMIN_SETUP_TOKEN;
+    const savedSessionSecret = process.env.ADMIN_SESSION_SECRET;
+
+    const uninitializedTenantConfig = {
+      ...uninitializedConfig,
+      id: 'site-alice',
+      subdomain: 'alice',
+      setupCompleted: false,
+      adminSessionVersion: 1,
+      adminPasswordHash: null,
+    };
+
+    const validTenantPayload = {
+      partner1Name: 'Alice',
+      partner2Name: 'Alex',
+      weddingDate: '2027-06-20T16:00:00.000Z',
+      baseUrl: 'https://alice.ourwedding.com',
+      venueName: 'The Glasshouse',
+      venueCity: 'Seattle',
+      venueState: 'WA',
+    };
+
+    beforeEach(() => {
+      clearAppConfigCache();
+      process.env.MULTISITE_ENABLED = 'true';
+      process.env.ALLOWED_HOSTS = 'wedding.example,*.wedding.example';
+      process.env.ADMIN_SESSION_SECRET = 'multisite-setup-session-secret-32-chars-min!';
+      (mockPrisma.appConfig.findFirst as jest.Mock).mockResolvedValue(
+        uninitializedTenantConfig,
+      );
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue(
+        uninitializedTenantConfig,
+      );
+      (mockPrisma.appConfig.upsert as jest.Mock).mockImplementation(
+        async ({ create, update }: { create: Record<string, unknown>; update: Record<string, unknown> }) => ({
+          ...uninitializedTenantConfig,
+          ...create,
+          ...update,
+          features: '[]',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }),
+      );
+    });
+
+    afterEach(() => {
+      clearAppConfigCache();
+      if (savedMultisiteEnabled === undefined) {
+        delete process.env.MULTISITE_ENABLED;
+      } else {
+        process.env.MULTISITE_ENABLED = savedMultisiteEnabled;
+      }
+      if (savedAllowedHosts === undefined) {
+        delete process.env.ALLOWED_HOSTS;
+      } else {
+        process.env.ALLOWED_HOSTS = savedAllowedHosts;
+      }
+      if (savedAdminPassword === undefined) {
+        delete process.env.ADMIN_PASSWORD;
+      } else {
+        process.env.ADMIN_PASSWORD = savedAdminPassword;
+      }
+      if (savedSetupToken === undefined) {
+        delete process.env.ADMIN_SETUP_TOKEN;
+      } else {
+        process.env.ADMIN_SETUP_TOKEN = savedSetupToken;
+      }
+      if (savedSessionSecret === undefined) {
+        delete process.env.ADMIN_SESSION_SECRET;
+      } else {
+        process.env.ADMIN_SESSION_SECRET = savedSessionSecret;
+      }
+    });
+
+    test.each([
+      { label: 'different subdomain', subdomain: 'bob' },
+      { label: 'null subdomain', subdomain: null },
+      { label: 'empty string subdomain', subdomain: '' },
+    ])(
+      'rejects non-global tenant admin submitting $label with 403',
+      async ({ subdomain }) => {
+        const tenantToken = await signAdminToken({
+          isAdmin: true,
+          sv: 1,
+          siteId: 'site-alice',
+          subdomain: 'alice',
+          iat: Date.now(),
+        });
+
+        const req = new NextRequest('http://alice.wedding.example/api/admin/setup', {
+          method: 'POST',
+          headers: {
+            host: 'alice.wedding.example',
+            'Content-Type': 'application/json',
+            cookie: `admin_auth=${tenantToken}`,
+          },
+          body: JSON.stringify({
+            ...validTenantPayload,
+            subdomain,
+          }),
+        });
+
+        const res = await POST(req);
+        expect(res.status).toBe(403);
+        const json = await res.json();
+        expect(json.error).toBe('Forbidden: Tenant admins cannot change site subdomain');
+        expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+      },
+    );
+
+    test.each([
+      { label: 'different subdomain', subdomain: 'bob' },
+      { label: 'null subdomain', subdomain: null },
+      { label: 'empty string subdomain', subdomain: '' },
+    ])(
+      'rejects uninitialized tenant password bootstrap caller submitting $label with 403',
+      async ({ subdomain }) => {
+        const req = new NextRequest('http://alice.wedding.example/api/admin/setup', {
+          method: 'POST',
+          headers: {
+            host: 'alice.wedding.example',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            password: 'secret',
+            ...validTenantPayload,
+            subdomain,
+          }),
+        });
+
+        const res = await POST(req);
+        expect(res.status).toBe(403);
+        const json = await res.json();
+        expect(json.error).toBe('Forbidden: Tenant admins cannot change site subdomain');
+        expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+      },
+    );
+
+    test('rejects tenant setupToken bootstrap caller against committed freshConfigRow.subdomain with 403', async () => {
+      delete process.env.ADMIN_PASSWORD;
+      process.env.ADMIN_SETUP_TOKEN = 'bootstrap-setup-token-16-chars-min';
+
+      // Initial cached/loaded config has stale subdomain: null, while direct DB read returns committed subdomain: 'alice'
+      (mockPrisma.appConfig.findFirst as jest.Mock).mockResolvedValueOnce({
+        ...uninitializedTenantConfig,
+        subdomain: null,
+      });
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValueOnce({
+        ...uninitializedTenantConfig,
+        subdomain: 'alice',
+      });
+
+      const req = new NextRequest('http://alice.wedding.example/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          host: 'alice.wedding.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          setupToken: 'bootstrap-setup-token-16-chars-min',
+          newPassword: 'MyStrongAdminPassword2026!',
+          ...validTenantPayload,
+          subdomain: 'bob',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(403);
+      const json = await res.json();
+      expect(json.error).toBe('Forbidden: Tenant admins cannot change site subdomain');
+      expect(mockPrisma.appConfig.updateMany).not.toHaveBeenCalled();
+      expect(mockPrisma.appConfig.upsert).not.toHaveBeenCalled();
+    });
+
+    test('allows case/whitespace-normalized submission of the tenant own subdomain and persists normalized value', async () => {
+      const tenantToken = await signAdminToken({
+        isAdmin: true,
+        sv: 1,
+        siteId: 'site-alice',
+        subdomain: 'alice',
+        iat: Date.now(),
+      });
+
+      const req = new NextRequest('http://alice.wedding.example/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          host: 'alice.wedding.example',
+          'Content-Type': 'application/json',
+          cookie: `admin_auth=${tenantToken}`,
+        },
+        body: JSON.stringify({
+          ...validTenantPayload,
+          subdomain: '  ALICE  ',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'site-alice' },
+          update: expect.objectContaining({
+            subdomain: 'alice',
+          }),
+          create: expect.objectContaining({
+            id: 'site-alice',
+            subdomain: 'alice',
+          }),
+        }),
+      );
+    });
+
+    test('preserves existing.subdomain when subdomain is omitted by a non-global tenant caller in multi-site mode', async () => {
+      const req = new NextRequest('http://alice.wedding.example/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          host: 'alice.wedding.example',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          password: 'secret',
+          ...validTenantPayload,
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'site-alice' },
+          update: expect.objectContaining({
+            subdomain: 'alice',
+          }),
+          create: expect.objectContaining({
+            id: 'site-alice',
+            subdomain: 'alice',
+          }),
+        }),
+      );
+    });
+
+    test('allows global admin in multi-site mode to set subdomain', async () => {
+      const globalUninitialized = {
+        ...uninitializedConfig,
+        id: 'global',
+        subdomain: null,
+        setupCompleted: false,
+        adminSessionVersion: 1,
+      };
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue(
+        globalUninitialized,
+      );
+      (mockPrisma.appConfig.findFirst as jest.Mock).mockResolvedValue(
+        globalUninitialized,
+      );
+
+      const globalToken = await signAdminToken({
+        isAdmin: true,
+        sv: 1,
+        siteId: 'global',
+        subdomain: null,
+        iat: Date.now(),
+      });
+
+      const req = new NextRequest('http://wedding.example/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          host: 'wedding.example',
+          'Content-Type': 'application/json',
+          cookie: `admin_auth=${globalToken}`,
+        },
+        body: JSON.stringify({
+          ...validTenantPayload,
+          subdomain: 'custom-sub',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'global' },
+          update: expect.objectContaining({
+            subdomain: 'custom-sub',
+          }),
+        }),
+      );
+    });
+
+    test('keeps single-site mode unchanged when MULTISITE_ENABLED is false', async () => {
+      process.env.MULTISITE_ENABLED = 'false';
+      const singleSiteConfig = {
+        ...uninitializedConfig,
+        id: 'global',
+        subdomain: 'legacy',
+        setupCompleted: false,
+      };
+      (mockPrisma.appConfig.findUnique as jest.Mock).mockResolvedValue(
+        singleSiteConfig,
+      );
+
+      const req = new NextRequest('http://localhost/api/admin/setup', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          password: 'secret',
+          ...validTenantPayload,
+          subdomain: 'new-subdomain',
+        }),
+      });
+
+      const res = await POST(req);
+      expect(res.status).toBe(200);
+      expect(mockPrisma.appConfig.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'global' },
+          update: expect.objectContaining({
+            subdomain: 'new-subdomain',
+          }),
+        }),
+      );
     });
   });
 });
