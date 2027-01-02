@@ -172,11 +172,20 @@ test(
         expect(box!.height).toBeGreaterThanOrEqual(24);
       }
 
-      // Verify both visible Inspector chip and print layout resolve unnumbered guest onto Seat 1
+      // Verify visible Inspector chip resolves unnumbered guest onto Seat 1 while print DOM stays unmounted on screen
       await expect(
         page.getByTestId('inspector-guest-chip').filter({ hasText: `Seat 1: Nora Unnumbered ${runTag}` })
       ).toBeVisible();
-      await expect(page.getByText(new RegExp(`Seat 1: Nora Unnumbered ${runTag}`))).toHaveCount(2);
+      await expect(page.getByText(new RegExp(`Seat 1: Nora Unnumbered ${runTag}`))).toHaveCount(1);
+
+      // Verify print layout dynamically mounts in print media, resolves unnumbered guest onto Seat 1, and unmounts on screen
+      await page.emulateMedia({ media: 'print' });
+      try {
+        await expect(page.getByText(new RegExp(`Seat 1: Nora Unnumbered ${runTag}`))).toHaveCount(2);
+      } finally {
+        await page.emulateMedia({ media: 'screen' });
+      }
+      await expect(page.getByText(new RegExp(`Seat 1: Nora Unnumbered ${runTag}`))).toHaveCount(1);
 
       // Capture Screenshot 1: Desktop unified 4-edge rectangular & 1-sided head seating + enlarged rotation/inspector controls
       await page.screenshot({
