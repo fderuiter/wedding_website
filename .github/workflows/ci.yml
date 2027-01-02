@@ -196,6 +196,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      doc_drift_sums_sha256: ${{ steps.doc-drift-checksums.outputs.doc_drift_sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -349,15 +351,25 @@ jobs:
           fi
 
       - name: Package Documentation Drift Status
+        id: doc-drift-checksums
         if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.verify-docs.outcome != 'skipped'
         env:
           VERIFY_DOCS_OUTCOME: ${{ steps.verify-docs.outcome }}
         run: |
+          rm -rf /tmp/doc-drift
           mkdir -p /tmp/doc-drift
           printf '%s\n' "$VERIFY_DOCS_OUTCOME" > /tmp/doc-drift/outcome.txt
           if [ -f "drift_files.txt" ]; then
             cp drift_files.txt /tmp/doc-drift/drift_files.txt
           fi
+          bash scripts/release-integrity.sh generate-tree-sums /tmp/doc-drift
+          bash scripts/release-integrity.sh verify-tree-sums /tmp/doc-drift
+          DOC_DRIFT_SUMS_SHA256=$(sha256sum /tmp/doc-drift/SHA256SUMS | awk '{print $1}')
+          if [[ ! "$DOC_DRIFT_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for /tmp/doc-drift/SHA256SUMS."
+            exit 1
+          fi
+          echo "doc_drift_sums_sha256=${DOC_DRIFT_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Documentation Drift Status Artifact
         if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.verify-docs.outcome != 'skipped'
@@ -466,6 +478,52 @@ jobs:
           name: doc-drift-status
           path: /tmp/doc-drift
 
+      - name: Verify Documentation Drift Status Checksums
+        timeout-minutes: 2
+        env:
+          EXPECTED_DOC_DRIFT_SUMS_SHA256: ${{ needs.verify.outputs.doc_drift_sums_sha256 }}
+        run: |
+          bundle_dir="/tmp/doc-drift"
+          if [ -z "${EXPECTED_DOC_DRIFT_SUMS_SHA256:-}" ]; then
+            if [ -L "$bundle_dir" ] || { [ -e "$bundle_dir" ] && [ ! -d "$bundle_dir" ]; } || { [ -d "$bundle_dir" ] && [ -n "$(find "$bundle_dir" -mindepth 1 -print -quit 2>/dev/null || true)" ]; }; then
+              echo "::error::Unexpected doc-drift-status artifact present without expected SHA256SUMS digest."
+              exit 1
+            fi
+            echo "::notice::No doc-drift-status checksum output exported; skipping verification."
+            exit 0
+          fi
+          if [[ ! "${EXPECTED_DOC_DRIFT_SUMS_SHA256}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid expected doc-drift-status SHA256SUMS digest '${EXPECTED_DOC_DRIFT_SUMS_SHA256}'."
+            exit 1
+          fi
+          if [ -L "$bundle_dir" ] || [ ! -d "$bundle_dir" ]; then
+            echo "::error::Missing or symlinked doc-drift-status directory '${bundle_dir}'."
+            exit 1
+          fi
+          if [ -n "$(find "$bundle_dir" -type l -print -quit 2>/dev/null || true)" ]; then
+            echo "::error::Symbolic links are forbidden inside '${bundle_dir}'."
+            exit 1
+          fi
+          if [ -L "${bundle_dir}/SHA256SUMS" ] || [ ! -f "${bundle_dir}/SHA256SUMS" ] || [ ! -s "${bundle_dir}/SHA256SUMS" ]; then
+            echo "::error::Missing, empty, or symlinked '${bundle_dir}/SHA256SUMS'."
+            exit 1
+          fi
+          ACTUAL_SUMS_SHA256=$(sha256sum "${bundle_dir}/SHA256SUMS" | awk '{print $1}')
+          if [ "$ACTUAL_SUMS_SHA256" != "$EXPECTED_DOC_DRIFT_SUMS_SHA256" ]; then
+            echo "::error::SHA256SUMS digest mismatch for '${bundle_dir}' (expected '${EXPECTED_DOC_DRIFT_SUMS_SHA256}', got '${ACTUAL_SUMS_SHA256}')."
+            exit 1
+          fi
+          (
+            cd "$bundle_dir"
+            sha256sum --check --strict SHA256SUMS
+          )
+          ACTUAL_FILES=$(cd "$bundle_dir" && find . -type f ! -path './SHA256SUMS' -print | sed 's|^\./||' | LC_ALL=C sort)
+          MANIFEST_FILES=$(sed 's/^[a-f0-9]\{64\}  //' "${bundle_dir}/SHA256SUMS" | LC_ALL=C sort)
+          if [ "$ACTUAL_FILES" != "$MANIFEST_FILES" ]; then
+            echo "::error::Unindexed or mismatched files detected in '${bundle_dir}'."
+            exit 1
+          fi
+
       - name: Report Documentation Drift
         timeout-minutes: 2
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -476,6 +534,11 @@ jobs:
             const outcomePath = '/tmp/doc-drift/outcome.txt';
             const driftFilesPath = '/tmp/doc-drift/drift_files.txt';
             if (!fs.existsSync(outcomePath)) {
+              return;
+            }
+            const outcomeStat = fs.lstatSync(outcomePath);
+            if (!outcomeStat.isFile() || outcomeStat.isSymbolicLink() || outcomeStat.size > 65536) {
+              console.warn('Skipping invalid or oversized outcome.txt artifact.');
               return;
             }
             const outcome = fs.readFileSync(outcomePath, 'utf8').trim();
@@ -492,6 +555,11 @@ jobs:
               if (outcome === 'failure') {
                 let commentBody = '';
                 if (fs.existsSync(driftFilesPath)) {
+                  const driftStat = fs.lstatSync(driftFilesPath);
+                  if (!driftStat.isFile() || driftStat.isSymbolicLink() || driftStat.size > 65536) {
+                    console.warn('Skipping invalid or oversized drift_files.txt artifact.');
+                    return;
+                  }
                   const filesList = fs
                     .readFileSync(driftFilesPath, 'utf8')
                     .split(/\r?\n/)
@@ -684,6 +752,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      next_build_sums_sha256: ${{ steps.next-build-checksums.outputs.next_build_sums_sha256 }}
     services:
       db:
         image: ${{ needs.changes.outputs.db_image }}
@@ -725,18 +795,30 @@ jobs:
         env:
           DATABASE_URL: postgresql://wedding:wedding123@127.0.0.1:5432/wedding_test?schema=public
         run: npm run test:standalone
+      - name: Stage and Checksum Next.js Build Artifact
+        id: next-build-checksums
+        timeout-minutes: 3
+        run: |
+          rm -rf /tmp/next-build-bundle
+          mkdir -p /tmp/next-build-bundle/node_modules
+          cp -RL .next public prisma /tmp/next-build-bundle/
+          cp -RL node_modules/.prisma node_modules/@prisma /tmp/next-build-bundle/node_modules/
+          bash scripts/release-integrity.sh generate-tree-sums /tmp/next-build-bundle
+          bash scripts/release-integrity.sh verify-tree-sums /tmp/next-build-bundle
+          NEXT_BUILD_SUMS_SHA256=$(sha256sum /tmp/next-build-bundle/SHA256SUMS | awk '{print $1}')
+          if [[ ! "$NEXT_BUILD_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for /tmp/next-build-bundle/SHA256SUMS."
+            exit 1
+          fi
+          echo "next_build_sums_sha256=${NEXT_BUILD_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
       - name: Upload Next.js Build Artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: next-build-artifact
-          retention-days: 7
+          path: /tmp/next-build-bundle/
           include-hidden-files: true
-          path: |
-            .next/
-            public/
-            prisma/
-            node_modules/.prisma
-            node_modules/@prisma
+          if-no-files-found: error
+          retention-days: 7
 
   build:
     needs: [changes]
@@ -1191,6 +1273,17 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: next-build-artifact
+          path: /tmp/next-build-bundle
+      - name: Verify and Restore Next.js Build Artifact
+        timeout-minutes: 3
+        env:
+          EXPECTED_NEXT_BUILD_SUMS_SHA256: ${{ needs.next-build.outputs.next_build_sums_sha256 }}
+        run: |
+          bash scripts/release-integrity.sh verify-tree-sums /tmp/next-build-bundle --expected-sha256 "${EXPECTED_NEXT_BUILD_SUMS_SHA256:-}"
+          rm -rf .next public prisma node_modules/.prisma node_modules/@prisma
+          mkdir -p node_modules
+          cp -R /tmp/next-build-bundle/.next /tmp/next-build-bundle/public /tmp/next-build-bundle/prisma .
+          cp -R /tmp/next-build-bundle/node_modules/.prisma /tmp/next-build-bundle/node_modules/@prisma node_modules/
       - name: Verify restored Prisma Client from build artifact
         run: |
           test -d node_modules/.prisma/client
@@ -1239,6 +1332,8 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      a11y_summary_sums_sha256: ${{ steps.a11y-summary-checksums.outputs.a11y_summary_sums_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1299,12 +1394,31 @@ jobs:
           path: test-results
       - name: Generate A11y Report
         run: node scripts/a11y-report.mjs --include-static --include-storybook --require-complete
+      - name: Stage and Checksum A11y Summary Artifact
+        id: a11y-summary-checksums
+        if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          rm -rf /tmp/a11y-summary
+          if [ ! -f "test-results/a11y-summary.md" ]; then
+            echo "::notice::No test-results/a11y-summary.md generated; skipping checksum manifest."
+            exit 0
+          fi
+          mkdir -p /tmp/a11y-summary
+          cp test-results/a11y-summary.md /tmp/a11y-summary/a11y-summary.md
+          bash scripts/release-integrity.sh generate-tree-sums /tmp/a11y-summary
+          bash scripts/release-integrity.sh verify-tree-sums /tmp/a11y-summary
+          A11Y_SUMMARY_SUMS_SHA256=$(sha256sum /tmp/a11y-summary/SHA256SUMS | awk '{print $1}')
+          if [[ ! "$A11Y_SUMMARY_SUMS_SHA256" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Failed to compute valid SHA-256 digest for /tmp/a11y-summary/SHA256SUMS."
+            exit 1
+          fi
+          echo "a11y_summary_sums_sha256=${A11Y_SUMMARY_SUMS_SHA256}" >> "$GITHUB_OUTPUT"
       - name: Upload A11y Summary Artifact
         if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: a11y-summary
-          path: test-results/a11y-summary.md
+          path: /tmp/a11y-summary/
           retention-days: 1
           if-no-files-found: ignore
       - name: Write A11y Report to Job Summary
@@ -1360,6 +1474,52 @@ jobs:
         with:
           name: a11y-summary
           path: /tmp/a11y-summary
+
+      - name: Verify A11y Summary Checksums
+        timeout-minutes: 2
+        env:
+          EXPECTED_A11Y_SUMMARY_SUMS_SHA256: ${{ needs.a11y-report.outputs.a11y_summary_sums_sha256 }}
+        run: |
+          bundle_dir="/tmp/a11y-summary"
+          if [ -z "${EXPECTED_A11Y_SUMMARY_SUMS_SHA256:-}" ]; then
+            if [ -L "$bundle_dir" ] || { [ -e "$bundle_dir" ] && [ ! -d "$bundle_dir" ]; } || { [ -d "$bundle_dir" ] && [ -n "$(find "$bundle_dir" -mindepth 1 -print -quit 2>/dev/null || true)" ]; }; then
+              echo "::error::Unexpected a11y-summary artifact present without expected SHA256SUMS digest."
+              exit 1
+            fi
+            echo "::notice::No a11y-summary checksum output exported; skipping verification."
+            exit 0
+          fi
+          if [[ ! "${EXPECTED_A11Y_SUMMARY_SUMS_SHA256}" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "::error::Invalid expected a11y-summary SHA256SUMS digest '${EXPECTED_A11Y_SUMMARY_SUMS_SHA256}'."
+            exit 1
+          fi
+          if [ -L "$bundle_dir" ] || [ ! -d "$bundle_dir" ]; then
+            echo "::error::Missing or symlinked a11y-summary directory '${bundle_dir}'."
+            exit 1
+          fi
+          if [ -n "$(find "$bundle_dir" -type l -print -quit 2>/dev/null || true)" ]; then
+            echo "::error::Symbolic links are forbidden inside '${bundle_dir}'."
+            exit 1
+          fi
+          if [ -L "${bundle_dir}/SHA256SUMS" ] || [ ! -f "${bundle_dir}/SHA256SUMS" ] || [ ! -s "${bundle_dir}/SHA256SUMS" ]; then
+            echo "::error::Missing, empty, or symlinked '${bundle_dir}/SHA256SUMS'."
+            exit 1
+          fi
+          ACTUAL_SUMS_SHA256=$(sha256sum "${bundle_dir}/SHA256SUMS" | awk '{print $1}')
+          if [ "$ACTUAL_SUMS_SHA256" != "$EXPECTED_A11Y_SUMMARY_SUMS_SHA256" ]; then
+            echo "::error::SHA256SUMS digest mismatch for '${bundle_dir}' (expected '${EXPECTED_A11Y_SUMMARY_SUMS_SHA256}', got '${ACTUAL_SUMS_SHA256}')."
+            exit 1
+          fi
+          (
+            cd "$bundle_dir"
+            sha256sum --check --strict SHA256SUMS
+          )
+          ACTUAL_FILES=$(cd "$bundle_dir" && find . -type f ! -path './SHA256SUMS' -print | sed 's|^\./||' | LC_ALL=C sort)
+          MANIFEST_FILES=$(sed 's/^[a-f0-9]\{64\}  //' "${bundle_dir}/SHA256SUMS" | LC_ALL=C sort)
+          if [ "$ACTUAL_FILES" != "$MANIFEST_FILES" ]; then
+            echo "::error::Unindexed or mismatched files detected in '${bundle_dir}'."
+            exit 1
+          fi
 
       - name: Post A11y Report to PR
         timeout-minutes: 2
