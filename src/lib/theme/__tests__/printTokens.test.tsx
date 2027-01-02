@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { THEME_PRESETS, THEME_PRESET_KEYS, getPresetTokens } from '../presets';
 import { generateThemeStylesheet } from '@/lib/theme/stylesheet';
-import { PrintableFloorplan } from '@/features/seating';
+import { PrintableFloorplan } from '@/features/seating/components/PrintableFloorplan';
 
 describe('Print Token Theme Preset Integration', () => {
   test('all 5 presets have print tokens populated in light mode', () => {

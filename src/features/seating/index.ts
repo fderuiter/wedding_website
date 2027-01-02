@@ -19,7 +19,6 @@ export { getSeatingShapeLabel } from './utils/seatingHelpers';
 export { getTableOccupiedChairCount } from './utils/seatingHelpers';
 export { isGuestEligibleForSeating } from './utils/seatingHelpers';
 export { isLandmarkTable } from './utils/seatingHelpers';
-export { PrintableFloorplan } from './components/PrintableFloorplan';
 export { resolveDetailedSeatAssignments } from './seatLayout';
 export { resolveSeatAssignments } from './seatLayout';
 export { SeatingTableAdminService } from './admin.service';

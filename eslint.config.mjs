@@ -264,6 +264,10 @@ const eslintConfig = [
                 '!@/features/content/faqRuntime',
                 // Zod-free client leaf imported by GuestClaimClient.tsx to keep features/registry/index.ts (schemas/services/API handlers) out of /guest/claim.
                 '!@/features/registry/guestClaimClient',
+                // Print-only component dynamically imported by SeatingChartClient.tsx to keep it out of the initial seating chart bundle.
+                '!@/features/seating/components/',
+                '@/features/seating/components/*',
+                '!@/features/seating/components/PrintableFloorplan',
                 '../features/*/*',
                 '../../features/*/*',
                 '../../../features/*/*',

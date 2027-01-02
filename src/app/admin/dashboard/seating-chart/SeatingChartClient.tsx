@@ -1,6 +1,7 @@
 'use client';
 
-import { memo, useState, useMemo, useCallback, useRef, useLayoutEffect } from 'react';
+import { memo, useState, useMemo, useCallback, useRef, useLayoutEffect, useEffect } from 'react';
+import { flushSync } from 'react-dom';
 import {
   SeatingTableDTO,
   ResolvedSeatOccupant,
@@ -8,7 +9,6 @@ import {
   FloorplanCanvas,
   UnassignedGuestPanel,
   TableModal,
-  PrintableFloorplan,
   useSeatingState,
   resolveDetailedSeatAssignments,
   resolveSeatAssignments,
@@ -41,6 +41,11 @@ import {
 } from '@/features/registry';
 import { withBasePath } from '@/lib/basePath';
 import { downloadExportBlob } from '@/utils/exportDownload';
+import {
+  getCachedPrintableFloorplan,
+  loadPrintableFloorplan,
+  type PrintableFloorplanComponent,
+} from './printableFloorplanLoader';
 
 interface SelectedTableInspectorProps {
   table: SeatingTableDTO;
@@ -991,6 +996,158 @@ function SeatingChartAdminContent() {
   const [editingTable, setEditingTable] = useState<SeatingTableDTO | null>(null);
   const [assignSeatTarget, setAssignSeatTarget] = useState<{ tableId: string; seatNumber: number } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [printableComponent, setPrintableComponent] = useState<PrintableFloorplanComponent | null>(null);
+  const [isPrintMounted, setIsPrintMounted] = useState(false);
+  const [isPreparingPrint, setIsPreparingPrint] = useState(false);
+
+  const isMountedRef = useRef(true);
+  const isPreparingPrintRef = useRef(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const preloadPrintableFloorplan = useCallback(() => {
+    void loadPrintableFloorplan().catch(() => {
+      // Preload failures are non-fatal; an explicit Print click retries and surfaces a toast.
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || getCachedPrintableFloorplan()) {
+      return;
+    }
+
+    const win = window as Window & {
+      requestIdleCallback?: (
+        callback: IdleRequestCallback,
+        options?: IdleRequestOptions
+      ) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(
+        () => {
+          preloadPrintableFloorplan();
+        },
+        { timeout: 2000 }
+      );
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(idleId);
+        }
+      };
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      preloadPrintableFloorplan();
+    }, 1500);
+    return () => {
+      window.clearTimeout(timeoutId);
+    };
+  }, [preloadPrintableFloorplan]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+
+    const mountForPrintIfCached = () => {
+      if (!isMountedRef.current) return;
+      const cached = getCachedPrintableFloorplan();
+      if (cached) {
+        flushSync(() => {
+          setPrintableComponent(() => cached);
+          setIsPrintMounted(true);
+        });
+        return;
+      }
+
+      void loadPrintableFloorplan()
+        .then((Component) => {
+          if (!isMountedRef.current) return;
+          setPrintableComponent(() => Component);
+          setIsPrintMounted(true);
+        })
+        .catch(() => {
+          // Non-fatal on browser-initiated print if chunk cannot be fetched.
+        });
+    };
+
+    const unmountAfterPrint = () => {
+      if (!isMountedRef.current) return;
+      setIsPrintMounted(false);
+    };
+
+    const handlePrintMediaChange = (event: MediaQueryListEvent) => {
+      if (event.matches) {
+        mountForPrintIfCached();
+      } else {
+        unmountAfterPrint();
+      }
+    };
+
+    window.addEventListener('beforeprint', mountForPrintIfCached);
+    window.addEventListener('afterprint', unmountAfterPrint);
+
+    const printMediaQuery =
+      typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+    if (printMediaQuery) {
+      if (typeof printMediaQuery.addEventListener === 'function') {
+        printMediaQuery.addEventListener('change', handlePrintMediaChange);
+      } else if (typeof printMediaQuery.addListener === 'function') {
+        printMediaQuery.addListener(handlePrintMediaChange);
+      }
+    }
+
+    return () => {
+      window.removeEventListener('beforeprint', mountForPrintIfCached);
+      window.removeEventListener('afterprint', unmountAfterPrint);
+      if (printMediaQuery) {
+        if (typeof printMediaQuery.removeEventListener === 'function') {
+          printMediaQuery.removeEventListener('change', handlePrintMediaChange);
+        } else if (typeof printMediaQuery.removeListener === 'function') {
+          printMediaQuery.removeListener(handlePrintMediaChange);
+        }
+      }
+    };
+  }, []);
+
+  const handlePrintFloorplan = useCallback(async () => {
+    if (isPreparingPrintRef.current) return;
+    isPreparingPrintRef.current = true;
+    setIsPreparingPrint(true);
+
+    let Component: PrintableFloorplanComponent;
+    try {
+      Component = await loadPrintableFloorplan();
+    } catch {
+      isPreparingPrintRef.current = false;
+      if (isMountedRef.current) {
+        setIsPreparingPrint(false);
+        addToast('Failed to load printable floorplan. Please try again.', 'error');
+      }
+      return;
+    }
+
+    try {
+      if (!isMountedRef.current) return;
+      flushSync(() => {
+        setPrintableComponent(() => Component);
+        setIsPrintMounted(true);
+      });
+      window.print();
+    } finally {
+      isPreparingPrintRef.current = false;
+      if (isMountedRef.current) {
+        setIsPreparingPrint(false);
+      }
+    }
+  }, [addToast]);
 
   const selectedTableIdRef = useRef(selectedTableId);
   useLayoutEffect(() => {
@@ -1189,11 +1346,14 @@ function SeatingChartAdminContent() {
   );
 
   const selectedTable = tables.find((t) => t.id === selectedTableId) || null;
+  const LoadedPrintableFloorplan = isPrintMounted ? printableComponent : null;
 
   return (
     <div className="space-y-6">
-      {/* Printable view (visible only during print) */}
-      <PrintableFloorplan tables={tables} unassignedGuests={unassignedGuests} />
+      {/* Printable view (loaded and mounted only during active print sessions) */}
+      {LoadedPrintableFloorplan ? (
+        <LoadedPrintableFloorplan tables={tables} unassignedGuests={unassignedGuests} />
+      ) : null}
 
       {/* Screen Dashboard View */}
       <div className="print:hidden space-y-6">
@@ -1362,8 +1522,14 @@ function SeatingChartAdminContent() {
 
             <button
               type="button"
-              onClick={() => window.print()}
-              className="px-3.5 py-2 text-xs font-semibold bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors shadow-xs flex items-center gap-1.5"
+              onClick={() => {
+                void handlePrintFloorplan();
+              }}
+              onMouseEnter={preloadPrintableFloorplan}
+              onFocus={preloadPrintableFloorplan}
+              disabled={isPreparingPrint}
+              aria-busy={isPreparingPrint || undefined}
+              className="px-3.5 py-2 text-xs font-semibold bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-200 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors shadow-xs flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <svg aria-hidden="true" focusable="false" className="w-4 h-4 text-sky-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
