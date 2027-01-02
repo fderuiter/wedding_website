@@ -3108,8 +3108,13 @@ process.exit(1);
     expect(checkStandaloneIdx).toBeGreaterThan(-1);
     expect(testStandaloneIdx).toBeGreaterThan(checkStandaloneIdx);
     expect(uploadNextArtifactIdx).toBeGreaterThan(testStandaloneIdx);
-    expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/.prisma');
-    expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('node_modules/@prisma');
+    expect(nextBuildSection.slice(testStandaloneIdx, uploadNextArtifactIdx)).toContain(
+      'node_modules/.prisma'
+    );
+    expect(nextBuildSection.slice(testStandaloneIdx, uploadNextArtifactIdx)).toContain(
+      'node_modules/@prisma'
+    );
+    expect(nextBuildSection.slice(uploadNextArtifactIdx)).toContain('path: /tmp/next-build-bundle/');
 
     const buildSection = extractJobSection(ciWorkflow, 'build');
     expect(buildSection).toContain(
@@ -6991,6 +6996,520 @@ process.exit(1);
         'Missing value for --expected-sha256'
       );
     } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces out-of-band SHA256SUMS verification, symlink rejection, staging-before-extract, and fs.lstatSync guards across doc-drift-status, a11y-summary, and next-build-artifact handoffs', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+
+    // 1. verify -> doc-drift-comment (doc-drift-status)
+    const verifyJob = ciJobs.verify;
+    expect(verifyJob?.permissions).toEqual({ contents: 'read' });
+    expect(verifyJob?.outputs).toEqual({
+      doc_drift_sums_sha256: '${{ steps.doc-drift-checksums.outputs.doc_drift_sums_sha256 }}',
+    });
+    const verifySteps = verifyJob?.steps ?? [];
+    const verifyDocsIdx = verifySteps.findIndex((step) => step.id === 'verify-docs');
+    const docDriftChecksumIdx = verifySteps.findIndex(
+      (step) => step.id === 'doc-drift-checksums'
+    );
+    const docDriftUploadIdx = verifySteps.findIndex(
+      (step) => step.with?.name === 'doc-drift-status'
+    );
+    expect(verifyDocsIdx).toBeGreaterThan(-1);
+    expect(docDriftChecksumIdx).toBeGreaterThan(verifyDocsIdx);
+    expect(docDriftUploadIdx).toBeGreaterThan(docDriftChecksumIdx);
+    const docDriftProdRun = verifySteps[docDriftChecksumIdx]?.run ?? '';
+    expect(docDriftProdRun).toContain(
+      'bash scripts/release-integrity.sh generate-tree-sums /tmp/doc-drift'
+    );
+    expect(docDriftProdRun).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums /tmp/doc-drift'
+    );
+    expect(docDriftProdRun).toContain('doc_drift_sums_sha256=${DOC_DRIFT_SUMS_SHA256}');
+
+    const docDriftCommentJob = ciJobs['doc-drift-comment'];
+    expect(docDriftCommentJob?.permissions).toEqual({
+      contents: 'read',
+      'pull-requests': 'write',
+      issues: 'write',
+    });
+    const docDriftCommentSteps = docDriftCommentJob?.steps ?? [];
+    expect(docDriftCommentSteps.some((step) => step.uses?.includes('actions/checkout'))).toBe(
+      false
+    );
+    const ddDownloadIdx = docDriftCommentSteps.findIndex(
+      (step) => step.with?.name === 'doc-drift-status'
+    );
+    const ddVerifyIdx = docDriftCommentSteps.findIndex(
+      (step) => step.name === 'Verify Documentation Drift Status Checksums'
+    );
+    const ddReportIdx = docDriftCommentSteps.findIndex(
+      (step) => step.name === 'Report Documentation Drift'
+    );
+    expect(ddDownloadIdx).toBeGreaterThan(-1);
+    expect(ddVerifyIdx).toBeGreaterThan(ddDownloadIdx);
+    expect(ddReportIdx).toBeGreaterThan(ddVerifyIdx);
+    expect(docDriftCommentSteps[ddVerifyIdx]?.env?.EXPECTED_DOC_DRIFT_SUMS_SHA256).toBe(
+      '${{ needs.verify.outputs.doc_drift_sums_sha256 }}'
+    );
+    const ddVerifyRun = docDriftCommentSteps[ddVerifyIdx]?.run ?? '';
+    expect(ddVerifyRun).toContain('-type l');
+    expect(ddVerifyRun).toContain('sha256sum --check --strict SHA256SUMS');
+    expect(ddVerifyRun).toContain('ACTUAL_FILES');
+    expect(ddVerifyRun).toContain('MANIFEST_FILES');
+    const ddReportScript = String(docDriftCommentSteps[ddReportIdx]?.with?.script ?? '');
+    expect(ddReportScript).toContain('fs.lstatSync(outcomePath)');
+    expect(ddReportScript).toContain('outcomeStat.isFile()');
+    expect(ddReportScript).toContain('outcomeStat.isSymbolicLink()');
+    expect(ddReportScript).toContain('outcomeStat.size > 65536');
+    expect(ddReportScript).toContain('fs.lstatSync(driftFilesPath)');
+    expect(ddReportScript).toContain('driftStat.isFile()');
+    expect(ddReportScript).toContain('driftStat.isSymbolicLink()');
+    expect(ddReportScript).toContain('driftStat.size > 65536');
+
+    // 2. a11y-report -> a11y-report-comment (a11y-summary)
+    const a11yReportJob = ciJobs['a11y-report'];
+    expect(a11yReportJob?.permissions).toEqual({ contents: 'read' });
+    expect(a11yReportJob?.outputs).toEqual({
+      a11y_summary_sums_sha256:
+        '${{ steps.a11y-summary-checksums.outputs.a11y_summary_sums_sha256 }}',
+    });
+    const a11yReportSteps = a11yReportJob?.steps ?? [];
+    const a11yGenIdx = a11yReportSteps.findIndex((step) => step.name === 'Generate A11y Report');
+    const a11yChecksumIdx = a11yReportSteps.findIndex(
+      (step) => step.id === 'a11y-summary-checksums'
+    );
+    const a11yUploadIdx = a11yReportSteps.findIndex((step) => step.with?.name === 'a11y-summary');
+    expect(a11yGenIdx).toBeGreaterThan(-1);
+    expect(a11yChecksumIdx).toBeGreaterThan(a11yGenIdx);
+    expect(a11yUploadIdx).toBeGreaterThan(a11yChecksumIdx);
+    expect(a11yReportSteps[a11yUploadIdx]?.with?.path).toBe('/tmp/a11y-summary/');
+    const a11yProdRun = a11yReportSteps[a11yChecksumIdx]?.run ?? '';
+    expect(a11yProdRun).toContain(
+      'bash scripts/release-integrity.sh generate-tree-sums /tmp/a11y-summary'
+    );
+    expect(a11yProdRun).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums /tmp/a11y-summary'
+    );
+    expect(a11yProdRun).toContain('a11y_summary_sums_sha256=${A11Y_SUMMARY_SUMS_SHA256}');
+
+    const a11yCommentJob = ciJobs['a11y-report-comment'];
+    expect(a11yCommentJob?.permissions).toEqual({
+      contents: 'read',
+      'pull-requests': 'write',
+      issues: 'write',
+    });
+    const a11yCommentSteps = a11yCommentJob?.steps ?? [];
+    expect(a11yCommentSteps.some((step) => step.uses?.includes('actions/checkout'))).toBe(false);
+    const acDownloadIdx = a11yCommentSteps.findIndex((step) => step.with?.name === 'a11y-summary');
+    const acVerifyIdx = a11yCommentSteps.findIndex(
+      (step) => step.name === 'Verify A11y Summary Checksums'
+    );
+    const acPostIdx = a11yCommentSteps.findIndex(
+      (step) => step.name === 'Post A11y Report to PR'
+    );
+    expect(acDownloadIdx).toBeGreaterThan(-1);
+    expect(acVerifyIdx).toBeGreaterThan(acDownloadIdx);
+    expect(acPostIdx).toBeGreaterThan(acVerifyIdx);
+    expect(a11yCommentSteps[acVerifyIdx]?.env?.EXPECTED_A11Y_SUMMARY_SUMS_SHA256).toBe(
+      '${{ needs.a11y-report.outputs.a11y_summary_sums_sha256 }}'
+    );
+    const acVerifyRun = a11yCommentSteps[acVerifyIdx]?.run ?? '';
+    expect(acVerifyRun).toContain('-type l');
+    expect(acVerifyRun).toContain('sha256sum --check --strict SHA256SUMS');
+    expect(acVerifyRun).toContain('ACTUAL_FILES');
+    expect(acVerifyRun).toContain('MANIFEST_FILES');
+
+    // 3. next-build -> e2e-test (next-build-artifact)
+    const nextBuildJob = ciJobs['next-build'];
+    expect(nextBuildJob?.permissions).toEqual({ contents: 'read' });
+    expect(nextBuildJob?.outputs).toEqual({
+      next_build_sums_sha256: '${{ steps.next-build-checksums.outputs.next_build_sums_sha256 }}',
+    });
+    const nextBuildSteps = nextBuildJob?.steps ?? [];
+    const nbSmokeIdx = nextBuildSteps.findIndex(
+      (step) => step.name === 'Run Standalone Execution Smoke Test'
+    );
+    const nbChecksumIdx = nextBuildSteps.findIndex((step) => step.id === 'next-build-checksums');
+    const nbUploadIdx = nextBuildSteps.findIndex(
+      (step) => step.with?.name === 'next-build-artifact'
+    );
+    expect(nbSmokeIdx).toBeGreaterThan(-1);
+    expect(nbChecksumIdx).toBeGreaterThan(nbSmokeIdx);
+    expect(nbUploadIdx).toBeGreaterThan(nbChecksumIdx);
+    const nbProdRun = nextBuildSteps[nbChecksumIdx]?.run ?? '';
+    expect(nbProdRun).toContain(
+      'bash scripts/release-integrity.sh generate-tree-sums /tmp/next-build-bundle'
+    );
+    expect(nbProdRun).toContain(
+      'bash scripts/release-integrity.sh verify-tree-sums /tmp/next-build-bundle'
+    );
+    expect(nbProdRun).toContain('next_build_sums_sha256=${NEXT_BUILD_SUMS_SHA256}');
+    expect(nextBuildSteps[nbUploadIdx]?.with?.path).toBe('/tmp/next-build-bundle/');
+    expect(nextBuildSteps[nbUploadIdx]?.with?.['include-hidden-files']).toBe(true);
+
+    const e2eJob = ciJobs['e2e-test'];
+    expect(e2eJob?.permissions).toEqual({ contents: 'read' });
+    const e2eSteps = e2eJob?.steps ?? [];
+    const e2eDownloadIdx = e2eSteps.findIndex(
+      (step) => step.with?.name === 'next-build-artifact'
+    );
+    const e2eVerifyRestoreIdx = e2eSteps.findIndex(
+      (step) => step.name === 'Verify and Restore Next.js Build Artifact'
+    );
+    const e2ePrismaCheckIdx = e2eSteps.findIndex(
+      (step) => step.name === 'Verify restored Prisma Client from build artifact'
+    );
+    expect(e2eDownloadIdx).toBeGreaterThan(-1);
+    expect(e2eSteps[e2eDownloadIdx]?.with?.path).toBe('/tmp/next-build-bundle');
+    expect(e2eVerifyRestoreIdx).toBeGreaterThan(e2eDownloadIdx);
+    expect(e2ePrismaCheckIdx).toBeGreaterThan(e2eVerifyRestoreIdx);
+    expect(e2eSteps[e2eVerifyRestoreIdx]?.env?.EXPECTED_NEXT_BUILD_SUMS_SHA256).toBe(
+      '${{ needs.next-build.outputs.next_build_sums_sha256 }}'
+    );
+    const e2eVerifyRun = e2eSteps[e2eVerifyRestoreIdx]?.run ?? '';
+    const verifyCmdIdx = e2eVerifyRun.indexOf(
+      'bash scripts/release-integrity.sh verify-tree-sums /tmp/next-build-bundle --expected-sha256 "${EXPECTED_NEXT_BUILD_SUMS_SHA256:-}"'
+    );
+    const copyCmdIdx = e2eVerifyRun.indexOf('cp -R /tmp/next-build-bundle/.next');
+    expect(verifyCmdIdx).toBeGreaterThan(-1);
+    expect(copyCmdIdx).toBeGreaterThan(verifyCmdIdx);
+  });
+
+  it('executes doc-drift-status, a11y-summary, and next-build-artifact verification steps fail-closed on tampering, symlinks, extra files, and digest mismatches while handling skipped runs cleanly', () => {
+    const ciJobs = parseWorkflowJobs(ciWorkflow);
+    const docDriftProdRun = ciJobs.verify?.steps?.find(
+      (step) => step.id === 'doc-drift-checksums'
+    )?.run;
+    const docDriftVerifyRun = ciJobs['doc-drift-comment']?.steps?.find(
+      (step) => step.name === 'Verify Documentation Drift Status Checksums'
+    )?.run;
+    const a11yProdRun = ciJobs['a11y-report']?.steps?.find(
+      (step) => step.id === 'a11y-summary-checksums'
+    )?.run;
+    const a11yVerifyRun = ciJobs['a11y-report-comment']?.steps?.find(
+      (step) => step.name === 'Verify A11y Summary Checksums'
+    )?.run;
+    const nextBuildProdRun = ciJobs['next-build']?.steps?.find(
+      (step) => step.id === 'next-build-checksums'
+    )?.run;
+    const e2eVerifyRestoreRun = ciJobs['e2e-test']?.steps?.find(
+      (step) => step.name === 'Verify and Restore Next.js Build Artifact'
+    )?.run;
+
+    expect(docDriftProdRun).toBeDefined();
+    expect(docDriftVerifyRun).toBeDefined();
+    expect(a11yProdRun).toBeDefined();
+    expect(a11yVerifyRun).toBeDefined();
+    expect(nextBuildProdRun).toBeDefined();
+    expect(e2eVerifyRestoreRun).toBeDefined();
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-handoffs-integrity-test-'));
+    const parseGithubOutputs = (filePath: string): Record<string, string> =>
+      Object.fromEntries(
+        fs
+          .readFileSync(filePath, 'utf8')
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => {
+            const idx = line.indexOf('=');
+            return [line.slice(0, idx), line.slice(idx + 1)];
+          })
+      );
+
+    try {
+      const producerWork = path.join(tempDir, 'producer');
+      const consumerWork = path.join(tempDir, 'consumer');
+      const githubOutput = path.join(tempDir, 'github_output.txt');
+
+      fs.mkdirSync(path.join(producerWork, 'test-results'), { recursive: true });
+      fs.mkdirSync(path.join(producerWork, '.next', 'standalone'), { recursive: true });
+      fs.mkdirSync(path.join(producerWork, 'public'), { recursive: true });
+      fs.mkdirSync(path.join(producerWork, 'prisma'), { recursive: true });
+      fs.mkdirSync(path.join(producerWork, 'node_modules', '.prisma', 'client'), {
+        recursive: true,
+      });
+      fs.mkdirSync(
+        path.join(
+          producerWork,
+          'node_modules',
+          '@prisma',
+          'dev',
+          'node_modules',
+          '@electric-sql',
+          'pglite-socket',
+          'dist',
+          'scripts'
+        ),
+        { recursive: true }
+      );
+      fs.mkdirSync(path.join(producerWork, 'node_modules', '@prisma', 'dev', 'node_modules', '.bin'), {
+        recursive: true,
+      });
+      fs.mkdirSync(path.join(producerWork, 'node_modules', '@prisma', 'client'), {
+        recursive: true,
+      });
+      fs.mkdirSync(consumerWork, { recursive: true });
+      fs.symlinkSync(path.join(process.cwd(), 'scripts'), path.join(producerWork, 'scripts'));
+      fs.symlinkSync(path.join(process.cwd(), 'scripts'), path.join(consumerWork, 'scripts'));
+      fs.writeFileSync(githubOutput, '');
+
+      // Clean any pre-existing /tmp staging paths
+      for (const p of ['/tmp/doc-drift', '/tmp/a11y-summary', '/tmp/next-build-bundle']) {
+        fs.rmSync(p, { recursive: true, force: true });
+      }
+
+      // --- 1. doc-drift-status ---
+      // Skipped verify-docs run: empty digest & no /tmp/doc-drift exits 0 cleanly
+      const ddSkipRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: { ...process.env, EXPECTED_DOC_DRIFT_SUMS_SHA256: '' },
+      });
+      expect(ddSkipRes.status).toBe(0);
+
+      fs.writeFileSync(path.join(producerWork, 'drift_files.txt'), 'docs/openapi.json\n');
+      const ddProdRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftProdRun!], {
+        cwd: producerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          VERIFY_DOCS_OUTCOME: 'failure',
+          GITHUB_OUTPUT: githubOutput,
+        },
+      });
+      expect(ddProdRes.status).toBe(0);
+
+      const ddOutputs = parseGithubOutputs(githubOutput);
+      expect(ddOutputs.doc_drift_sums_sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      // Valid doc-drift-status passes
+      const ddValidRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOC_DRIFT_SUMS_SHA256: ddOutputs.doc_drift_sums_sha256,
+        },
+      });
+      expect(ddValidRes.status).toBe(0);
+
+      // Unexpected artifact with empty digest fails closed
+      const ddUnexpectedRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: { ...process.env, EXPECTED_DOC_DRIFT_SUMS_SHA256: '' },
+      });
+      expect(ddUnexpectedRes.status).not.toBe(0);
+      expect(ddUnexpectedRes.stdout + ddUnexpectedRes.stderr).toContain(
+        'Unexpected doc-drift-status artifact'
+      );
+
+      // Mismatched digest fails closed
+      const ddMismatchRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: { ...process.env, EXPECTED_DOC_DRIFT_SUMS_SHA256: '0'.repeat(64) },
+      });
+      expect(ddMismatchRes.status).not.toBe(0);
+      expect(ddMismatchRes.stdout + ddMismatchRes.stderr).toContain('SHA256SUMS digest mismatch');
+
+      // Tampered outcome.txt fails closed
+      fs.writeFileSync('/tmp/doc-drift/outcome.txt', 'success\n');
+      const ddTamperedRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOC_DRIFT_SUMS_SHA256: ddOutputs.doc_drift_sums_sha256,
+        },
+      });
+      expect(ddTamperedRes.status).not.toBe(0);
+      fs.writeFileSync('/tmp/doc-drift/outcome.txt', 'failure\n');
+
+      // Extra unindexed file fails closed
+      fs.writeFileSync('/tmp/doc-drift/injected.txt', 'evil\n');
+      const ddExtraRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOC_DRIFT_SUMS_SHA256: ddOutputs.doc_drift_sums_sha256,
+        },
+      });
+      expect(ddExtraRes.status).not.toBe(0);
+      expect(ddExtraRes.stdout + ddExtraRes.stderr).toContain('Unindexed or mismatched files');
+      fs.unlinkSync('/tmp/doc-drift/injected.txt');
+
+      // Symlink fails closed
+      fs.symlinkSync('/etc/passwd', '/tmp/doc-drift/evil-link');
+      const ddSymlinkRes = spawnSync('bash', ['-eo', 'pipefail', '-c', docDriftVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_DOC_DRIFT_SUMS_SHA256: ddOutputs.doc_drift_sums_sha256,
+        },
+      });
+      expect(ddSymlinkRes.status).not.toBe(0);
+      expect(ddSymlinkRes.stdout + ddSymlinkRes.stderr).toContain('Symbolic links are forbidden');
+      fs.unlinkSync('/tmp/doc-drift/evil-link');
+
+      // --- 2. a11y-summary ---
+      // Legitimate missing summary: empty digest & no /tmp/a11y-summary exits 0 cleanly
+      const a11ySkipRes = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: { ...process.env, EXPECTED_A11Y_SUMMARY_SUMS_SHA256: '' },
+      });
+      expect(a11ySkipRes.status).toBe(0);
+
+      fs.writeFileSync(
+        path.join(producerWork, 'test-results', 'a11y-summary.md'),
+        '## Accessibility Health Summary\n**Total Accessibility Violations:** 0\n'
+      );
+      const a11yProdRes = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yProdRun!], {
+        cwd: producerWork,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_OUTPUT: githubOutput },
+      });
+      expect(a11yProdRes.status).toBe(0);
+
+      const a11yOutputs = parseGithubOutputs(githubOutput);
+      expect(a11yOutputs.a11y_summary_sums_sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      // Valid a11y-summary passes
+      const a11yValidRes = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_A11Y_SUMMARY_SUMS_SHA256: a11yOutputs.a11y_summary_sums_sha256,
+        },
+      });
+      expect(a11yValidRes.status).toBe(0);
+
+      // Tampered a11y-summary.md fails closed
+      fs.writeFileSync('/tmp/a11y-summary/a11y-summary.md', 'tampered\n');
+      const a11yTamperedRes = spawnSync('bash', ['-eo', 'pipefail', '-c', a11yVerifyRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_A11Y_SUMMARY_SUMS_SHA256: a11yOutputs.a11y_summary_sums_sha256,
+        },
+      });
+      expect(a11yTamperedRes.status).not.toBe(0);
+
+      // --- 3. next-build-artifact ---
+      fs.writeFileSync(
+        path.join(producerWork, '.next', 'standalone', 'server.js'),
+        'console.log("ok");\n'
+      );
+      fs.writeFileSync(path.join(producerWork, 'public', 'favicon.ico'), 'ico');
+      fs.writeFileSync(path.join(producerWork, 'prisma', 'schema.prisma'), 'datasource db {}\n');
+      fs.writeFileSync(
+        path.join(producerWork, 'node_modules', '.prisma', 'client', 'index.js'),
+        'module.exports = {};\n'
+      );
+      fs.writeFileSync(
+        path.join(producerWork, 'node_modules', '@prisma', 'client', 'index.js'),
+        'module.exports = {};\n'
+      );
+      fs.writeFileSync(
+        path.join(
+          producerWork,
+          'node_modules',
+          '@prisma',
+          'dev',
+          'node_modules',
+          '@electric-sql',
+          'pglite-socket',
+          'dist',
+          'scripts',
+          'server.js'
+        ),
+        'console.log("pglite");\n'
+      );
+      // Include the real npm .bin symlink pattern present in node_modules/@prisma
+      fs.symlinkSync(
+        '../@electric-sql/pglite-socket/dist/scripts/server.js',
+        path.join(
+          producerWork,
+          'node_modules',
+          '@prisma',
+          'dev',
+          'node_modules',
+          '.bin',
+          'pglite-server'
+        )
+      );
+
+      const nbProdRes = spawnSync('bash', ['-eo', 'pipefail', '-c', nextBuildProdRun!], {
+        cwd: producerWork,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_OUTPUT: githubOutput },
+      });
+      expect(nbProdRes.status).toBe(0);
+
+      const nbOutputs = parseGithubOutputs(githubOutput);
+      expect(nbOutputs.next_build_sums_sha256).toMatch(/^[a-f0-9]{64}$/);
+
+      // Tampered file in /tmp/next-build-bundle fails BEFORE copying into consumerWork
+      fs.writeFileSync('/tmp/next-build-bundle/.next/standalone/server.js', 'console.log("pwn");\n');
+      const nbTamperedRes = spawnSync('bash', ['-eo', 'pipefail', '-c', e2eVerifyRestoreRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_NEXT_BUILD_SUMS_SHA256: nbOutputs.next_build_sums_sha256,
+        },
+      });
+      expect(nbTamperedRes.status).not.toBe(0);
+      expect(fs.existsSync(path.join(consumerWork, '.next'))).toBe(false);
+      fs.writeFileSync('/tmp/next-build-bundle/.next/standalone/server.js', 'console.log("ok");\n');
+
+      // Symlink in /tmp/next-build-bundle fails BEFORE copying into consumerWork
+      fs.symlinkSync('/etc/passwd', '/tmp/next-build-bundle/evil-link');
+      const nbSymlinkRes = spawnSync('bash', ['-eo', 'pipefail', '-c', e2eVerifyRestoreRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_NEXT_BUILD_SUMS_SHA256: nbOutputs.next_build_sums_sha256,
+        },
+      });
+      expect(nbSymlinkRes.status).not.toBe(0);
+      expect(nbSymlinkRes.stdout + nbSymlinkRes.stderr).toContain('Symbolic link');
+      expect(fs.existsSync(path.join(consumerWork, '.next'))).toBe(false);
+      fs.unlinkSync('/tmp/next-build-bundle/evil-link');
+
+      // Valid next-build-artifact passes and restores verified directories into consumerWork
+      const nbValidRes = spawnSync('bash', ['-eo', 'pipefail', '-c', e2eVerifyRestoreRun!], {
+        cwd: consumerWork,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          EXPECTED_NEXT_BUILD_SUMS_SHA256: nbOutputs.next_build_sums_sha256,
+        },
+      });
+      expect(nbValidRes.status).toBe(0);
+      expect(fs.existsSync(path.join(consumerWork, '.next', 'standalone', 'server.js'))).toBe(true);
+      expect(fs.existsSync(path.join(consumerWork, 'public', 'favicon.ico'))).toBe(true);
+      expect(fs.existsSync(path.join(consumerWork, 'prisma', 'schema.prisma'))).toBe(true);
+      expect(fs.existsSync(path.join(consumerWork, 'node_modules', '.prisma', 'client'))).toBe(
+        true
+      );
+      expect(fs.existsSync(path.join(consumerWork, 'node_modules', '@prisma', 'client'))).toBe(
+        true
+      );
+    } finally {
+      for (const p of ['/tmp/doc-drift', '/tmp/a11y-summary', '/tmp/next-build-bundle']) {
+        fs.rmSync(p, { recursive: true, force: true });
+      }
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
   });
