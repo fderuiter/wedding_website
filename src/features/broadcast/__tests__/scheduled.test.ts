@@ -5,7 +5,14 @@ import { prisma } from '@/lib/prisma';
 import { getAppConfig } from '@/lib/config';
 import { GET as cronGET, POST as cronPOST } from '@/app/api/cron/broadcasts/route';
 import { DELETE as scheduleDELETE } from '@/app/api/admin/broadcast/schedule/[id]/route';
+import { getVerifiedAdminSession } from '@/core/auth/auth.server';
+import { isMultisiteAuthEnabled } from '@/core/auth/tenantClaims';
 import { NextRequest } from 'next/server';
+
+jest.mock('@/core/auth/tenantClaims', () => ({
+  ...jest.requireActual('@/core/auth/tenantClaims'),
+  isMultisiteAuthEnabled: jest.fn(() => false),
+}));
 
 jest.mock('@/lib/prisma', () => ({
   prisma: {
@@ -41,6 +48,11 @@ jest.mock('@/lib/config', () => ({
 jest.mock('@/core/auth/auth.server', () => ({
   isAdminRequest: jest.fn().mockResolvedValue(true),
   checkAdminAuth: jest.fn().mockResolvedValue(true),
+  getVerifiedAdminSession: jest.fn().mockResolvedValue({
+    siteId: 'global',
+    subdomain: null,
+    isGlobalAdmin: true,
+  }),
 }));
 
 describe('Scheduled Broadcast Dispatch Suite', () => {
@@ -594,38 +606,232 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
       }
     });
 
-    it('starts getAppConfig and due broadcastMessage.findMany concurrently in processScheduledBroadcasts', async () => {
-      let resolveConfig!: (value: unknown) => void;
-      let resolveFindMany!: (value: unknown) => void;
-
-      (getAppConfig as jest.Mock).mockImplementationOnce(
-        () => new Promise((resolve) => {
-          resolveConfig = resolve;
+    it('persists verified tenant siteId on scheduled and immediate BroadcastMessage rows', async () => {
+      const futureTime = new Date(Date.now() + 3600000).toISOString();
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue([
+        { id: 'guest1', guestName: 'Alice', code: 'A1', email: 'alice@example.com' },
+      ]);
+      (prisma.broadcastMessage.create as jest.Mock)
+        .mockResolvedValueOnce({
+          id: 'msg-tenant-sched',
+          siteId: 'tenant-a',
+          status: 'SCHEDULED',
+          scheduledFor: new Date(futureTime),
+          totalRecipients: 1,
         })
-      );
-      (prisma.broadcastMessage.findMany as jest.Mock).mockImplementationOnce(
-        () => new Promise((resolve) => {
-          resolveFindMany = resolve;
-        })
-      );
+        .mockResolvedValueOnce({
+          id: 'msg-tenant-imm',
+          siteId: 'tenant-a',
+          status: 'SENDING',
+        });
+      (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValue({
+        id: 'rec-tenant-imm',
+        status: 'PENDING',
+      });
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'msg-tenant-imm',
+        siteId: 'tenant-a',
+        status: 'SENT',
+        sentCount: 1,
+        failedCount: 0,
+      });
 
-      const pending = BroadcastService.processScheduledBroadcasts();
+      await BroadcastService.sendBroadcast({
+        channel: 'EMAIL',
+        subject: 'Tenant Scheduled',
+        body: 'Hi {{guestName}}',
+        scheduledFor: futureTime,
+        siteId: 'tenant-a',
+      });
 
-      // Both startup reads must be initiated before either resolves
-      expect(getAppConfig).toHaveBeenCalledWith('global');
-      expect(prisma.broadcastMessage.findMany).toHaveBeenCalledTimes(1);
+      expect(getAppConfig).toHaveBeenCalledWith('tenant-a');
+      expect(prisma.broadcastMessage.create).toHaveBeenNthCalledWith(1, {
+        data: expect.objectContaining({
+          siteId: 'tenant-a',
+          status: 'SCHEDULED',
+        }),
+      });
 
-      resolveConfig({
+      await BroadcastService.sendBroadcast({
+        channel: 'EMAIL',
+        subject: 'Tenant Immediate',
+        body: 'Hi {{guestName}}',
+        siteId: 'tenant-a',
+      });
+
+      expect(prisma.broadcastMessage.create).toHaveBeenNthCalledWith(2, {
+        data: expect.objectContaining({
+          siteId: 'tenant-a',
+          status: 'SENDING',
+        }),
+      });
+    });
+
+    it('loads and caches AppConfig per unique broadcast siteId during processScheduledBroadcasts without calling getAppConfig("global")', async () => {
+      (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(true);
+      const pastTime = new Date(Date.now() - 60000);
+
+      (getAppConfig as jest.Mock).mockImplementation(async (siteId: string) => ({
         weddingDate: new Date('2026-10-25'),
-        venueName: 'Grand Hall',
-        emailProvider: 'none',
+        venueName: `Venue ${siteId}`,
+        baseUrl: `https://${siteId}.example.com`,
+        emailProvider: 'smtp',
+        smtpFrom: `noreply@${siteId}.example.com`,
         broadcastBatchSize: 50,
         broadcastBatchDelayMs: 0,
-      });
-      resolveFindMany([]);
+      }));
 
-      const processed = await pending;
-      expect(processed).toEqual([]);
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'msg-ta-1',
+          siteId: 'tenant-a',
+          channel: 'EMAIL',
+          subject: 'Tenant A #1',
+          body: 'Visit {{rsvpUrl}}',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+        {
+          id: 'msg-tb-1',
+          siteId: 'tenant-b',
+          channel: 'EMAIL',
+          subject: 'Tenant B #1',
+          body: 'Visit {{rsvpUrl}}',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+        {
+          id: 'msg-ta-2',
+          siteId: 'tenant-a',
+          channel: 'EMAIL',
+          subject: 'Tenant A #2',
+          body: 'Visit {{rsvpUrl}}',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+      ]);
+      (prisma.broadcastMessage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue([
+        { id: 'guest-1', guestName: 'Alice', code: 'CODE1', email: 'alice@example.com' },
+      ]);
+      (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValue({ status: 'PENDING' });
+      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ status: 'SENT' });
+      (prisma.broadcastMessage.update as jest.Mock).mockImplementation(
+        async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          status: 'SENT',
+          sentCount: 1,
+          failedCount: 0,
+        })
+      );
+
+      const sentPayloads: Array<{ subject?: string; body: string }> = [];
+      const sendEmailSpy = jest
+        .spyOn(MultiChannelMessagingProvider.prototype, 'sendEmail')
+        .mockImplementation(async (payload: { to: string; subject: string; body: string }) => {
+          sentPayloads.push({ subject: payload.subject, body: payload.body });
+          return { success: true };
+        });
+
+      try {
+        const processed = await BroadcastService.processScheduledBroadcasts();
+
+        expect(processed).toHaveLength(3);
+        expect(getAppConfig).toHaveBeenCalledTimes(2);
+        expect(getAppConfig).toHaveBeenCalledWith('tenant-a');
+        expect(getAppConfig).toHaveBeenCalledWith('tenant-b');
+        expect(getAppConfig).not.toHaveBeenCalledWith('global');
+
+        const tenantABodies = sentPayloads
+          .filter((p) => p.subject?.startsWith('Tenant A'))
+          .map((p) => p.body);
+        const tenantBBodies = sentPayloads
+          .filter((p) => p.subject?.startsWith('Tenant B'))
+          .map((p) => p.body);
+        expect(tenantABodies).toEqual([
+          'Visit https://tenant-a.example.com/guest?code=CODE1',
+          'Visit https://tenant-a.example.com/guest?code=CODE1',
+        ]);
+        expect(tenantBBodies).toEqual([
+          'Visit https://tenant-b.example.com/guest?code=CODE1',
+        ]);
+      } finally {
+        (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(false);
+        sendEmailSpy.mockRestore();
+        (getAppConfig as jest.Mock).mockReset();
+        (getAppConfig as jest.Mock).mockResolvedValue({
+          weddingDate: new Date('2026-10-25'),
+          venueName: 'Grand Hall',
+          emailProvider: 'none',
+          broadcastBatchSize: 50,
+          broadcastBatchDelayMs: 0,
+        });
+      }
+    });
+
+    it('fails closed in multi-site mode when a due scheduled broadcast has a blank or missing siteId', async () => {
+      (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(true);
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const pastTime = new Date(Date.now() - 60000);
+
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'msg-missing-site',
+          siteId: '   ',
+          channel: 'EMAIL',
+          subject: 'Orphaned',
+          body: 'Should not send',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+        {
+          id: 'msg-valid-tenant',
+          siteId: 'tenant-c',
+          channel: 'EMAIL',
+          subject: 'Valid Tenant',
+          body: 'Hi {{guestName}}',
+          status: 'SCHEDULED',
+          scheduledFor: pastTime,
+          targetFilters: {},
+        },
+      ]);
+      (prisma.broadcastMessage.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValue([
+        { id: 'guest-1', guestName: 'Alice', code: 'CODE1', email: 'alice@example.com' },
+      ]);
+      (prisma.broadcastRecipient.create as jest.Mock).mockResolvedValue({ status: 'PENDING' });
+      (prisma.broadcastRecipient.update as jest.Mock).mockResolvedValue({ status: 'SENT' });
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValue({
+        id: 'msg-valid-tenant',
+        status: 'SENT',
+        sentCount: 1,
+        failedCount: 0,
+      });
+
+      try {
+        const processed = await BroadcastService.processScheduledBroadcasts();
+
+        expect(processed).toHaveLength(1);
+        expect(processed[0].id).toBe('msg-valid-tenant');
+        expect(getAppConfig).toHaveBeenCalledTimes(1);
+        expect(getAppConfig).toHaveBeenCalledWith('tenant-c');
+        expect(getAppConfig).not.toHaveBeenCalledWith('global');
+        expect(prisma.broadcastMessage.updateMany).toHaveBeenCalledWith({
+          where: { id: 'msg-missing-site', status: 'SCHEDULED' },
+          data: { status: 'FAILED' },
+        });
+        expect(errorSpy).toHaveBeenCalledWith(
+          expect.stringContaining('without siteId'),
+          expect.objectContaining({ broadcastId: 'msg-missing-site' })
+        );
+      } finally {
+        (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(false);
+        errorSpy.mockRestore();
+      }
     });
 
     it('streams cursor-paginated guest pages during processScheduledBroadcasts and reuses one provider across pages', async () => {
@@ -730,9 +936,25 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
       const result = await BroadcastService.cancelScheduledBroadcast('msg-sched');
       expect(result.status).toBe('CANCELLED');
       expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
-        where: { id: 'msg-sched' },
+        where: { id: 'msg-sched', siteId: 'global' },
         data: { status: 'CANCELLED' },
       });
+    });
+
+    it('rejects cancelling another tenant broadcast with 404', async () => {
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'msg-tenant-b',
+        siteId: 'tenant-b',
+        status: 'SCHEDULED',
+      });
+
+      await expect(
+        BroadcastService.cancelScheduledBroadcast('msg-tenant-b', 'tenant-a')
+      ).rejects.toMatchObject({
+        statusCode: 404,
+        message: 'Broadcast message not found.',
+      });
+      expect(prisma.broadcastMessage.update).not.toHaveBeenCalled();
     });
 
     it('throws error if broadcast is not in SCHEDULED status', async () => {
@@ -806,6 +1028,47 @@ describe('Scheduled Broadcast Dispatch Suite', () => {
       const json = await response.json();
       const cancelledMsg = json.data || json;
       expect(cancelledMsg.status).toBe('CANCELLED');
+    });
+
+    it('DELETE /api/admin/broadcast/schedule/[id] returns 403 when admin tenant context is missing in multi-site mode and scopes cancellation when present', async () => {
+      (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(true);
+
+      try {
+        (getVerifiedAdminSession as jest.Mock).mockResolvedValueOnce({
+          siteId: '',
+          subdomain: null,
+          isGlobalAdmin: false,
+        });
+        const missingContextReq = new NextRequest(
+          'http://localhost:3000/api/admin/broadcast/schedule/sched-1',
+          { method: 'DELETE' }
+        );
+        const forbiddenRes = await scheduleDELETE(missingContextReq, {
+          params: Promise.resolve({ id: 'sched-1' }),
+        });
+        expect(forbiddenRes.status).toBe(403);
+
+        (getVerifiedAdminSession as jest.Mock).mockResolvedValueOnce({
+          siteId: 'tenant-a',
+          subdomain: 'tenant-a',
+          isGlobalAdmin: false,
+        });
+        (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+          id: 'sched-tenant-b',
+          siteId: 'tenant-b',
+          status: 'SCHEDULED',
+        });
+        const crossTenantReq = new NextRequest(
+          'http://localhost:3000/api/admin/broadcast/schedule/sched-tenant-b',
+          { method: 'DELETE' }
+        );
+        const notFoundRes = await scheduleDELETE(crossTenantReq, {
+          params: Promise.resolve({ id: 'sched-tenant-b' }),
+        });
+        expect(notFoundRes.status).toBe(404);
+      } finally {
+        (isMultisiteAuthEnabled as jest.Mock).mockReturnValue(false);
+      }
     });
   });
 });

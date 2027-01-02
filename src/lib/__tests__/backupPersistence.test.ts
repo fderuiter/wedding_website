@@ -297,4 +297,45 @@ describe('backupPersistence helpers', () => {
     const appConfigJson = JSON.parse(plans[0].params[0]);
     expect(appConfigJson[0].adminPasswordHash).toBe(existingHash);
   });
+
+  it('includes siteId in BroadcastMessage restore queries with global fallback for legacy rows', () => {
+    const now = new Date('2026-09-01T00:00:00.000Z');
+    const plans = buildTieredBackupInsertQueries(
+      {
+        broadcastMessage: [
+          {
+            id: 'bc-legacy',
+            channel: 'EMAIL',
+            body: 'Legacy broadcast without siteId',
+            status: 'SENT',
+            totalRecipients: 1,
+            sentCount: 1,
+            failedCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'bc-tenant',
+            siteId: 'tenant-a',
+            channel: 'SMS',
+            body: 'Tenant broadcast',
+            status: 'SCHEDULED',
+            totalRecipients: 2,
+            sentCount: 0,
+            failedCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      },
+      'postgresql://wedding:secret@localhost:5432/wedding_db?schema=public',
+    );
+
+    expect(plans).toHaveLength(1);
+    const tier1Sql = plans[0].segments.join('$PARAM');
+    expect(tier1Sql).toContain('"siteId"');
+    const broadcastJson = JSON.parse(plans[0].params[0]);
+    expect(broadcastJson[0].siteId).toBe('global');
+    expect(broadcastJson[1].siteId).toBe('tenant-a');
+  });
 });

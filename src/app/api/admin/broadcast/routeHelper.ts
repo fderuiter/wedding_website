@@ -19,6 +19,15 @@ interface AdminBroadcastRouteConfig<TData, TResult> {
   middlewareOptions?: ApiMiddlewareOptions;
 }
 
+export function resolveVerifiedAdminSiteId(req: NextRequest): string {
+  const adminContext = getAdminTenantContext(req);
+  const siteId = adminContext?.siteId?.trim() || (isMultisiteAuthEnabled() ? null : 'global');
+  if (!siteId) {
+    throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
+  }
+  return siteId;
+}
+
 export function createAdminBroadcastRoute<TData, TResult>({
   parse,
   handler,
@@ -33,11 +42,7 @@ export function createAdminBroadcastRoute<TData, TResult>({
       throw new ApiError(400, `Validation Error: ${formatZodError(parseResult.error)}`);
     }
 
-    const adminContext = getAdminTenantContext(req);
-    const siteId = adminContext?.siteId ?? (isMultisiteAuthEnabled() ? null : 'global');
-    if (!siteId) {
-      throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
-    }
+    const siteId = resolveVerifiedAdminSiteId(req);
 
     const requestOrigin = resolveRequestOrigin(req);
 

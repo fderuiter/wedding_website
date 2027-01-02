@@ -772,22 +772,54 @@ describe('Multi-site admin tenant isolation (OWASP A01:2025)', () => {
       sendEmailSpy.mockRestore();
     });
 
-    it('resolves global AppConfig in processScheduledBroadcasts when called by cron without admin session', async () => {
+    it('resolves per-tenant AppConfig in processScheduledBroadcasts without falling back to global in multi-site mode', async () => {
       (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([]);
       await BroadcastService.processScheduledBroadcasts('https://wedding.example');
 
-      expect(prisma.appConfig.findUnique).toHaveBeenCalledWith({
-        where: { id: 'global' },
-      });
+      expect(prisma.appConfig.findUnique).not.toHaveBeenCalled();
 
       (prisma.appConfig.findUnique as jest.Mock).mockClear();
-      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([
+        {
+          id: 'b-sched-alice',
+          siteId: 'site-alice',
+          channel: 'EMAIL',
+          subject: 'Alice Scheduled',
+          body: 'Hello Alice guests',
+          status: 'SCHEDULED',
+          scheduledFor: new Date(Date.now() - 60_000),
+          targetFilters: null,
+        },
+      ]);
+      (prisma.broadcastMessage.updateMany as jest.Mock).mockResolvedValueOnce({ count: 1 });
+      (prisma.invitationCode.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.broadcastMessage.update as jest.Mock).mockResolvedValueOnce({
+        id: 'b-sched-alice',
+        siteId: 'site-alice',
+        status: 'SENT',
+        sentCount: 0,
+        failedCount: 0,
+      });
+
       await BroadcastService.processScheduledBroadcasts('https://alice.wedding.example', {
         siteId: 'site-alice',
       });
+
+      expect(prisma.broadcastMessage.findMany).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            status: 'SCHEDULED',
+            siteId: 'site-alice',
+          }),
+        })
+      );
       expect(prisma.appConfig.findUnique).toHaveBeenCalledWith({
         where: { id: 'site-alice' },
       });
+      const queriedIds = (prisma.appConfig.findUnique as jest.Mock).mock.calls.map(
+        (call: Array<{ where?: { id?: string } }>) => call[0]?.where?.id
+      );
+      expect(queriedIds).not.toContain('global');
     });
   });
 });

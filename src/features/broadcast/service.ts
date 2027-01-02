@@ -1513,10 +1513,7 @@ export class BroadcastService {
     };
   }
 
-  private static resolveBroadcastSiteId(
-    explicitSiteId?: string,
-    options?: { allowGlobalFallbackInMultisite?: boolean }
-  ): string {
+  private static resolveBroadcastSiteId(explicitSiteId?: string): string {
     const normalizedExplicit = explicitSiteId?.trim();
     if (normalizedExplicit) {
       return normalizedExplicit;
@@ -1527,7 +1524,7 @@ export class BroadcastService {
       return adminContext.siteId;
     }
 
-    if (isMultisiteAuthEnabled() && !options?.allowGlobalFallbackInMultisite) {
+    if (isMultisiteAuthEnabled()) {
       throw new ApiError(403, 'Forbidden: Missing verified admin tenant context');
     }
 
@@ -1707,7 +1704,8 @@ export class BroadcastService {
    * Dispatches a broadcast message to target recipients in configurable batches, or schedules it for future dispatch.
    */
   static async sendBroadcast(input: SendBroadcastInput) {
-    const config = await getAppConfig(this.resolveBroadcastSiteId(input.siteId));
+    const siteId = this.resolveBroadcastSiteId(input.siteId);
+    const config = await getAppConfig(siteId);
     const scheduledDate = input.scheduledFor ? new Date(input.scheduledFor) : null;
     const isFutureScheduled =
       scheduledDate && !isNaN(scheduledDate.getTime()) && scheduledDate > new Date();
@@ -1724,6 +1722,7 @@ export class BroadcastService {
       );
       const broadcastMessage = await prisma.broadcastMessage.create({
         data: {
+          siteId,
           channel: input.channel,
           subject: input.subject || null,
           body: input.body,
@@ -1761,7 +1760,8 @@ export class BroadcastService {
       scheduledDate || undefined,
       undefined,
       input.requestOrigin,
-      firstPage.length
+      firstPage.length,
+      siteId
     );
   }
 
@@ -1818,7 +1818,8 @@ export class BroadcastService {
     scheduledFor?: Date,
     existingBroadcast?: string | { id: string; [key: string]: unknown },
     requestOrigin?: string,
-    initialTotalRecipients: number = 0
+    initialTotalRecipients: number = 0,
+    siteId?: string
   ) {
     const { baseUrl, baseUrlWarning } = resolveBroadcastBaseUrl(config?.baseUrl, requestOrigin);
     let broadcastMessage;
@@ -1828,8 +1829,10 @@ export class BroadcastService {
           ? await prisma.broadcastMessage.findUnique({ where: { id: existingBroadcast } })
           : existingBroadcast;
     } else {
+      const resolvedSiteId = siteId?.trim() || this.resolveBroadcastSiteId();
       broadcastMessage = await prisma.broadcastMessage.create({
         data: {
+          siteId: resolvedSiteId,
           channel,
           subject: subject || null,
           body,
@@ -1953,24 +1956,31 @@ export class BroadcastService {
     options?: { concurrency?: number; siteId?: string }
   ) {
     const now = new Date();
-    const siteId = this.resolveBroadcastSiteId(options?.siteId, {
-      allowGlobalFallbackInMultisite: true,
-    });
-    const [config, dueBroadcasts] = await Promise.all([
-      getAppConfig(siteId),
-      prisma.broadcastMessage.findMany({
-        where: {
-          status: 'SCHEDULED',
-          scheduledFor: {
-            lte: now,
-          },
+    const explicitSiteId = options?.siteId?.trim() || undefined;
+    const dueBroadcasts = await prisma.broadcastMessage.findMany({
+      where: {
+        status: 'SCHEDULED',
+        scheduledFor: {
+          lte: now,
         },
-      }),
-    ]);
+        ...(explicitSiteId ? { siteId: explicitSiteId } : {}),
+      },
+    });
 
     if (!Array.isArray(dueBroadcasts) || dueBroadcasts.length === 0) {
       return [];
     }
+
+    const multisiteEnabled = isMultisiteAuthEnabled();
+    const tenantConfigCache = new Map<string, Promise<Awaited<ReturnType<typeof getAppConfig>>>>();
+    const getTenantConfig = (tenantSiteId: string) => {
+      let cached = tenantConfigCache.get(tenantSiteId);
+      if (!cached) {
+        cached = getAppConfig(tenantSiteId);
+        tenantConfigCache.set(tenantSiteId, cached);
+      }
+      return cached;
+    };
 
     const rawConcurrency = options?.concurrency ?? DEFAULT_SCHEDULED_DISPATCH_CONCURRENCY;
     const maxConcurrency = Number.isFinite(rawConcurrency)
@@ -1985,6 +1995,30 @@ export class BroadcastService {
         const currentIndex = nextIndex++;
         const broadcast = dueBroadcasts[currentIndex];
         try {
+          const rawSiteId =
+            typeof (broadcast as { siteId?: unknown }).siteId === 'string'
+              ? (broadcast as { siteId: string }).siteId.trim()
+              : '';
+
+          if (!rawSiteId && multisiteEnabled) {
+            console.error(
+              '[BroadcastService] Refusing to dispatch scheduled broadcast without siteId in multi-site mode',
+              { broadcastId: broadcast.id }
+            );
+            await prisma.broadcastMessage.updateMany({
+              where: {
+                id: broadcast.id,
+                status: 'SCHEDULED',
+              },
+              data: {
+                status: 'FAILED',
+              },
+            });
+            continue;
+          }
+
+          const tenantSiteId = rawSiteId || 'global';
+
           // Atomic state update from SCHEDULED to SENDING
           const updateResult = await prisma.broadcastMessage.updateMany({
             where: {
@@ -2001,6 +2035,8 @@ export class BroadcastService {
             continue;
           }
 
+          const config = await getTenantConfig(tenantSiteId);
+
           // Stream matching guests in bounded pages at execution time
           const guestPages = this.streamTargetGuestPages(
             broadcast.targetFilters as BroadcastTargetFilters
@@ -2015,7 +2051,9 @@ export class BroadcastService {
             guestPages,
             broadcast.scheduledFor || undefined,
             { ...broadcast, status: 'SENDING' },
-            requestOrigin
+            requestOrigin,
+            0,
+            tenantSiteId
           );
 
           processedByIndex[currentIndex] = result;
@@ -2036,21 +2074,26 @@ export class BroadcastService {
   /**
    * Cancels a pending scheduled broadcast.
    */
-  static async cancelScheduledBroadcast(id: string) {
+  static async cancelScheduledBroadcast(id: string, siteId?: string) {
+    const resolvedSiteId = this.resolveBroadcastSiteId(siteId);
     const broadcast = await prisma.broadcastMessage.findUnique({
-      where: { id },
+      where: { id, siteId: resolvedSiteId },
     });
 
-    if (!broadcast) {
-      throw new Error('Broadcast message not found.');
+    if (
+      !broadcast ||
+      (typeof (broadcast as { siteId?: unknown }).siteId === 'string' &&
+        (broadcast as { siteId: string }).siteId !== resolvedSiteId)
+    ) {
+      throw new ApiError(404, 'Broadcast message not found.');
     }
 
     if (broadcast.status !== 'SCHEDULED') {
-      throw new Error('Only pending scheduled broadcasts can be cancelled.');
+      throw new ApiError(400, 'Only pending scheduled broadcasts can be cancelled.');
     }
 
     return prisma.broadcastMessage.update({
-      where: { id },
+      where: { id, siteId: resolvedSiteId },
       data: {
         status: 'CANCELLED',
       },
@@ -2063,6 +2106,7 @@ export class BroadcastService {
   static async getBroadcastHistory(
     options: BroadcastHistoryQueryOptions = {}
   ): Promise<BroadcastHistoryItem[]> {
+    const siteId = this.resolveBroadcastSiteId(options.siteId);
     const rawLimit = options.limit ?? 50;
     const take = Math.min(Math.max(1, Math.trunc(rawLimit)), 100);
     const rawPage = options.page ?? 1;
@@ -2073,6 +2117,7 @@ export class BroadcastService {
         : (page - 1) * take;
 
     const rows = (await prisma.broadcastMessage.findMany({
+      where: { siteId },
       orderBy: { createdAt: 'desc' },
       take,
       skip,
@@ -2117,11 +2162,15 @@ export class BroadcastService {
   /**
    * Counts total broadcast history records for pagination metadata.
    */
-  static async countBroadcastHistory(): Promise<number> {
+  static async countBroadcastHistory(siteId?: string): Promise<number> {
+    const resolvedSiteId = this.resolveBroadcastSiteId(siteId);
     if (typeof prisma.broadcastMessage.count === 'function') {
-      return prisma.broadcastMessage.count();
+      return prisma.broadcastMessage.count({ where: { siteId: resolvedSiteId } });
     }
-    const rows = await prisma.broadcastMessage.findMany({ select: { id: true } });
+    const rows = await prisma.broadcastMessage.findMany({
+      where: { siteId: resolvedSiteId },
+      select: { id: true },
+    });
     return rows.length;
   }
 
@@ -2133,6 +2182,7 @@ export class BroadcastService {
     id: string,
     options: BroadcastDetailQueryOptions = {}
   ): Promise<BroadcastHistoryItem | null> {
+    const siteId = this.resolveBroadcastSiteId(options.siteId);
     const rawLimit = options.limit ?? 50;
     const take = Math.min(Math.max(1, Math.trunc(rawLimit)), 100);
     const rawPage = options.page ?? 1;
@@ -2145,7 +2195,7 @@ export class BroadcastService {
 
     const [broadcast, grouped] = await Promise.all([
       prisma.broadcastMessage.findUnique({
-        where: { id },
+        where: { id, siteId },
         include: {
           recipients: {
             ...(statusFilter ? { where: { status: statusFilter } } : {}),
@@ -2175,7 +2225,10 @@ export class BroadcastService {
         : Promise.resolve(undefined),
     ]);
 
-    if (!broadcast) {
+    if (
+      !broadcast ||
+      (typeof broadcast.siteId === 'string' && broadcast.siteId !== siteId)
+    ) {
       return null;
     }
 
@@ -2324,15 +2377,20 @@ export class BroadcastService {
     requestOrigin?: string,
     siteId?: string
   ) {
+    const resolvedSiteId = this.resolveBroadcastSiteId(siteId);
     const [config, broadcast] = await Promise.all([
-      getAppConfig(this.resolveBroadcastSiteId(siteId)),
+      getAppConfig(resolvedSiteId),
       prisma.broadcastMessage.findUnique({
-        where: { id: broadcastId },
+        where: { id: broadcastId, siteId: resolvedSiteId },
       }),
     ]);
 
-    if (!broadcast) {
-      throw new Error('Broadcast message not found.');
+    if (
+      !broadcast ||
+      (typeof (broadcast as { siteId?: unknown }).siteId === 'string' &&
+        (broadcast as { siteId: string }).siteId !== resolvedSiteId)
+    ) {
+      throw new ApiError(404, 'Broadcast message not found.');
     }
 
     const channel = broadcast.channel as BroadcastChannel;
@@ -2470,7 +2528,7 @@ export class BroadcastService {
     const finalStatus = this.deriveBroadcastStatus(sentCount, failedCount);
 
     const updatedBroadcast = await prisma.broadcastMessage.update({
-      where: { id: broadcastId },
+      where: { id: broadcastId, siteId: resolvedSiteId },
       data: {
         status: finalStatus,
         sentCount,

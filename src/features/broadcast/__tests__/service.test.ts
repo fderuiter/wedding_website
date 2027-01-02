@@ -1233,7 +1233,7 @@ describe('BroadcastService', () => {
       const res = await BroadcastService.retryFailedRecipients('b-empty');
       expect(res).toBe(broadcast);
       expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
-        where: { id: 'b-empty' },
+        where: { id: 'b-empty', siteId: 'global' },
       });
       expect(prisma.broadcastRecipient.updateMany).not.toHaveBeenCalled();
       expect(prisma.broadcastRecipient.update).not.toHaveBeenCalled();
@@ -1401,7 +1401,7 @@ describe('BroadcastService', () => {
       const res = await BroadcastService.retryFailedRecipients('b-mixed');
 
       expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
-        where: { id: 'b-mixed' },
+        where: { id: 'b-mixed', siteId: 'global' },
       });
 
       expect(prisma.broadcastRecipient.findMany).toHaveBeenCalledTimes(1);
@@ -1463,7 +1463,7 @@ describe('BroadcastService', () => {
       });
 
       expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
-        where: { id: 'b-mixed' },
+        where: { id: 'b-mixed', siteId: 'global' },
         data: {
           status: 'PARTIALLY_SENT',
           sentCount: 2,
@@ -1524,7 +1524,7 @@ describe('BroadcastService', () => {
         },
       });
       expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
-        where: { id: 'b-all-fail' },
+        where: { id: 'b-all-fail', siteId: 'global' },
         data: { status: 'FAILED', sentCount: 0, failedCount: 2 },
       });
       expect(res.status).toBe('FAILED');
@@ -1568,7 +1568,7 @@ describe('BroadcastService', () => {
       await BroadcastService.retryFailedRecipients('b-filtered', ['r-1']);
 
       expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
-        where: { id: 'b-filtered' },
+        where: { id: 'b-filtered', siteId: 'global' },
       });
       expect(prisma.broadcastRecipient.findMany).toHaveBeenCalledWith({
         where: {
@@ -2213,7 +2213,7 @@ describe('BroadcastService', () => {
         const res = await BroadcastService.retryFailedRecipients('b-multipage');
 
         expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
-          where: { id: 'b-multipage' },
+          where: { id: 'b-multipage', siteId: 'global' },
         });
         expect(prisma.broadcastRecipient.findMany).toHaveBeenCalledTimes(3);
         expect(prisma.broadcastRecipient.findMany).toHaveBeenNthCalledWith(
@@ -2995,6 +2995,7 @@ describe('BroadcastService', () => {
 
       expect(prisma.broadcastMessage.findMany).toHaveBeenCalledTimes(1);
       expect(prisma.broadcastMessage.findMany).toHaveBeenCalledWith({
+        where: { siteId: 'global' },
         orderBy: { createdAt: 'desc' },
         take: 50,
         skip: 0,
@@ -3010,6 +3011,7 @@ describe('BroadcastService', () => {
       await BroadcastService.getBroadcastHistory({ page: 2, limit: 250 });
 
       expect(prisma.broadcastMessage.findMany).toHaveBeenCalledWith({
+        where: { siteId: 'global' },
         orderBy: { createdAt: 'desc' },
         take: 100,
         skip: 100,
@@ -3062,7 +3064,7 @@ describe('BroadcastService', () => {
       const result = await BroadcastService.getBroadcastById('bc-detail-1');
 
       expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
-        where: { id: 'bc-detail-1' },
+        where: { id: 'bc-detail-1', siteId: 'global' },
         include: {
           recipients: {
             select: {
@@ -3136,7 +3138,7 @@ describe('BroadcastService', () => {
       });
 
       expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
-        where: { id: 'bc-detail-paged' },
+        where: { id: 'bc-detail-paged', siteId: 'global' },
         include: {
           recipients: {
             where: { status: 'FAILED' },
@@ -4030,7 +4032,7 @@ describe('BroadcastService', () => {
         });
         expect(prisma.broadcastRecipient.count).not.toHaveBeenCalled();
         expect(prisma.broadcastMessage.update).toHaveBeenCalledWith({
-          where: { id: 'b-retry-grouped' },
+          where: { id: 'b-retry-grouped', siteId: 'global' },
           data: {
             status: 'PARTIALLY_SENT',
             sentCount: 5,
@@ -4180,6 +4182,73 @@ describe('BroadcastService', () => {
 
       expect(prisma.invitationCode.findMany).toHaveBeenCalledTimes(2);
       expect(prisma.broadcastMessage.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('tenant-scoped broadcast queries and mutations', () => {
+    it('scopes getBroadcastHistory and countBroadcastHistory to the caller siteId', async () => {
+      (prisma.broadcastMessage.findMany as jest.Mock).mockResolvedValueOnce([]);
+      (prisma.broadcastMessage.count as jest.Mock).mockResolvedValueOnce(3);
+
+      await BroadcastService.getBroadcastHistory({ page: 1, limit: 25, siteId: 'tenant-a' });
+      const total = await BroadcastService.countBroadcastHistory('tenant-a');
+
+      expect(prisma.broadcastMessage.findMany).toHaveBeenCalledWith({
+        where: { siteId: 'tenant-a' },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
+        skip: 0,
+      });
+      expect(prisma.broadcastMessage.count).toHaveBeenCalledWith({
+        where: { siteId: 'tenant-a' },
+      });
+      expect(total).toBe(3);
+    });
+
+    it('returns null from getBroadcastById when a broadcast belongs to another tenant', async () => {
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'bc-tenant-b',
+        siteId: 'tenant-b',
+        channel: 'EMAIL',
+        body: 'Private',
+        status: 'SENT',
+        totalRecipients: 1,
+        sentCount: 1,
+        failedCount: 0,
+        createdAt: new Date('2026-06-01T12:00:00Z'),
+        recipients: [],
+      });
+
+      const result = await BroadcastService.getBroadcastById('bc-tenant-b', {
+        siteId: 'tenant-a',
+      });
+
+      expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'bc-tenant-b', siteId: 'tenant-a' },
+        })
+      );
+      expect(result).toBeNull();
+    });
+
+    it('rejects retryFailedRecipients with 404 when a broadcast belongs to another tenant', async () => {
+      (prisma.broadcastMessage.findUnique as jest.Mock).mockResolvedValueOnce({
+        id: 'bc-tenant-b',
+        siteId: 'tenant-b',
+        channel: 'EMAIL',
+        body: 'Private',
+        status: 'FAILED',
+      });
+
+      await expect(
+        BroadcastService.retryFailedRecipients('bc-tenant-b', undefined, undefined, 'tenant-a')
+      ).rejects.toMatchObject({
+        statusCode: 404,
+        message: 'Broadcast message not found.',
+      });
+      expect(prisma.broadcastMessage.findUnique).toHaveBeenCalledWith({
+        where: { id: 'bc-tenant-b', siteId: 'tenant-a' },
+      });
     });
   });
 });

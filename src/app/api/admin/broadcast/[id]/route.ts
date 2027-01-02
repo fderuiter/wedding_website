@@ -7,6 +7,7 @@ import {
   buildAdminPaginationHeaders,
   parseAdminPaginationParams,
 } from '@/utils/adminPagination';
+import { resolveVerifiedAdminSiteId } from '../routeHelper';
 
 const VALID_RECIPIENT_STATUSES = new Set<BroadcastRecipientStatus>([
   'PENDING',
@@ -17,6 +18,7 @@ const VALID_RECIPIENT_STATUSES = new Set<BroadcastRecipientStatus>([
 
 export const GET = withApiMiddleware(
   async (req: NextRequest, context: { params: Promise<{ id: string }> }) => {
+    const siteId = resolveVerifiedAdminSiteId(req);
     const { id } = await context.params;
 
     if (!id || !id.trim()) {
@@ -45,9 +47,13 @@ export const GET = withApiMiddleware(
       broadcast = await BroadcastService.getBroadcastById(id.trim(), {
         page,
         limit,
+        siteId,
         ...(status ? { status } : {}),
       });
     } catch (error: unknown) {
+      if (error instanceof ApiError) {
+        throw error;
+      }
       const message =
         error instanceof Error && error.message
           ? error.message

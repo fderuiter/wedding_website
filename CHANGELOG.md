@@ -20,11 +20,13 @@ Release entries distinguish between:
 
 ### 🚀 Application Changes
 
+- Persisted verified tenant `siteId` on `BroadcastMessage` rows, updated scheduled cron dispatch (`BroadcastService.processScheduledBroadcasts`) to load and cache `AppConfig` per unique broadcast `siteId` (failing closed in multi-site mode when `siteId` is missing), scoped broadcast admin `history`, `[id]`, `schedule/[id]`, and `retry` routes and service queries by verified `siteId`, and added backward-compatible `siteId` (default `'global'`) support to database backup export/import.
 - Implemented server-side session token revocation and login rotation across admin (`admin_auth`), guest passcode (`guest_auth`), and household invitation (`guest_invite_session`) sessions using monotonic session version (`sv`) claims validated in Node runtime while keeping `src/proxy.ts` strictly Edge-safe.
 - Updated `POST /api/admin/login`, `POST /api/guest/login`, and `issueGuestInviteSession` to always mint fresh tokens on re-authentication, `POST /api/admin/logout` and admin password bootstrap/change (`POST /api/admin/setup`) to increment `AppConfig.adminSessionVersion` and invalidate config cache, and `DELETE /api/guest/session` / `DELETE /api/registry/session` to increment `InvitationCode.sessionVersion` (with optional `?scope=all|passcode` or `?revokePasscode=1` on `DELETE /api/guest/session` to revoke `guest_auth` passcode sessions).
 
 ### 🗄️ Schema Changes
 
+- Added additive N-1 compatible Prisma migration `20261214000400_add_broadcast_message_site_id` adding `BroadcastMessage.siteId` (`TEXT NOT NULL DEFAULT 'global'`) and dedicated single-statement concurrent index migration `20261214000500_add_broadcast_message_site_id_created_at_index` (`BroadcastMessage_siteId_createdAt_idx`).
 - Added additive N-1 compatible Prisma migration `20261214000300_add_session_version_counters` adding `AppConfig.adminSessionVersion`, `AppConfig.guestSessionVersion`, and `InvitationCode.sessionVersion` integer columns (default `1`).
 
 ### 🐳 Deployment & Infrastructure Changes

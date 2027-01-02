@@ -989,5 +989,58 @@ describe('DatabaseBackupSchema Validation Tests', () => {
         expect(() => DatabaseBackupSchema.parse(badBackup)).toThrow();
       }
     });
+
+    test('defaults omitted BroadcastMessage.siteId to global for backward-compatible 2.0 backups and preserves explicit siteId', () => {
+      const now = new Date('2026-06-20T12:00:00.000Z');
+      const backup: any = {
+        ...getValidBackup(),
+        broadcastMessage: [
+          {
+            id: 'bc-legacy',
+            channel: 'EMAIL',
+            subject: 'Legacy Backup Broadcast',
+            body: 'Hello guests',
+            status: 'SENT',
+            totalRecipients: 1,
+            sentCount: 1,
+            failedCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+          {
+            id: 'bc-tenant',
+            siteId: 'tenant-a',
+            channel: 'SMS',
+            body: 'Tenant update',
+            status: 'SCHEDULED',
+            totalRecipients: 5,
+            sentCount: 0,
+            failedCount: 0,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      };
+
+      const parsed = DatabaseBackupSchema.parse(backup);
+      expect(parsed.broadcastMessage).toHaveLength(2);
+      expect(parsed.broadcastMessage?.[0]?.siteId).toBe('global');
+      expect(parsed.broadcastMessage?.[1]?.siteId).toBe('tenant-a');
+
+      const blankSiteIdBackup: any = {
+        ...getValidBackup(),
+        broadcastMessage: [
+          {
+            id: 'bc-blank',
+            siteId: '   ',
+            channel: 'EMAIL',
+            body: 'Invalid blank siteId',
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      };
+      expect(() => DatabaseBackupSchema.parse(blankSiteIdBackup)).toThrow();
+    });
   });
 });

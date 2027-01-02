@@ -587,6 +587,7 @@ const BackupSubEventRsvpSchema = z.object({
 // BroadcastMessage database-aligned schema
 const BackupBroadcastMessageSchema = z.object({
   id: z.string().min(1).max(255),
+  siteId: z.string().trim().min(1).max(255).default('global'),
   channel: z.string().min(1).max(100),
   subject: z.string().nullable().optional(),
   body: z.string(),

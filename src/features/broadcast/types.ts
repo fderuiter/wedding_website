@@ -89,12 +89,14 @@ export interface BroadcastHistoryQueryOptions {
   page?: number;
   limit?: number;
   skip?: number;
+  siteId?: string;
 }
 
 export interface BroadcastDetailQueryOptions {
   page?: number;
   limit?: number;
   status?: BroadcastRecipientStatus;
+  siteId?: string;
 }
 
 export interface BroadcastRecipientsPagination {
@@ -113,6 +115,7 @@ export interface BroadcastRetrySummary {
 
 export interface BroadcastHistoryItem {
   id: string;
+  siteId?: string;
   channel: BroadcastChannel;
   subject?: string | null;
   body: string;
