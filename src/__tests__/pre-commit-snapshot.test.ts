@@ -267,6 +267,8 @@ describe('.githooks/pre-commit snapshot isolation and partial staging', () => {
       '{*.md,**/*.md,docs-portal/.vitepress/config.mts}': 'npm run check:links',
       '{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}':
         'npm run check:prose',
+      '{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,.markdownlint-cli2.jsonc}':
+        'npm run lint:markdown',
       '{*.sh,**/*.sh,*.py,**/*.py}': 'node scripts/check-scripts.mjs',
       '{.nvmrc,.node-version,.npmrc}': 'npm run check:setup-guides',
       '{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}':
@@ -296,6 +298,7 @@ describe('.githooks/pre-commit snapshot isolation and partial staging', () => {
         'check:standalone': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-docker-build.ts')}`,
         'check:links': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-doc-links.ts')}`,
         'check:prose': 'python3 scripts/check-doc-prose.py',
+        'lint:markdown': 'markdownlint-cli2 README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md',
         'check:setup-guides': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-setup-guides.ts')}`,
         'check:runtime-eol': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'check-runtime-eol.ts')}`,
         'check:runbooks': `${process.execPath} ${TSX_CLI_PATH} ${path.join(REPO_ROOT, 'scripts', 'verify-deployment-runbooks.ts')}`,
@@ -489,6 +492,10 @@ describe('.githooks/pre-commit snapshot isolation and partial staging', () => {
     fs.copyFileSync(
       path.join(REPO_ROOT, 'scripts', 'check-doc-prose.py'),
       path.join(tempDir, 'scripts', 'check-doc-prose.py')
+    );
+    fs.copyFileSync(
+      path.join(REPO_ROOT, '.markdownlint-cli2.jsonc'),
+      path.join(tempDir, '.markdownlint-cli2.jsonc')
     );
     fs.copyFileSync(
       path.join(REPO_ROOT, 'scripts', 'check-scripts.mjs'),
@@ -794,6 +801,23 @@ describe('.githooks/pre-commit snapshot isolation and partial staging', () => {
     );
     fs.writeFileSync(path.join(tempDir, 'README.md'), '# Project\n\nSee [Guide](docs/guide.md).\n');
     execSync('git add README.md', { cwd: tempDir, stdio: 'ignore' });
+
+    // 7c-2. Staged Markdown lint violation in README.md must fail lint:markdown, and clean README.md must pass
+    fs.writeFileSync(
+      path.join(tempDir, 'README.md'),
+      '# Project\n\n### Skipped Heading Level\n\nSee [Guide](docs/guide.md).\n'
+    );
+    execSync('git add README.md', { cwd: tempDir, stdio: 'ignore' });
+    const markdownLintFail = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+    expect(markdownLintFail.status).not.toBe(0);
+    expect(`${markdownLintFail.stdout}\n${markdownLintFail.stderr}`).toContain(
+      'Pre-commit check failed: ESLint / lint-staged validation failed.'
+    );
+    expect(`${markdownLintFail.stdout}\n${markdownLintFail.stderr}`).toContain('MD001');
+    fs.writeFileSync(path.join(tempDir, 'README.md'), '# Project\n\nSee [Guide](docs/guide.md).\n');
+    execSync('git add README.md', { cwd: tempDir, stdio: 'ignore' });
+    const markdownLintPass = runHook(PRE_COMMIT_PATH, { USE_REAL_LINT_STAGED: '1' });
+    expect(markdownLintPass.status).toBe(0);
 
     // 7d. Staged .sh and .py files with syntax errors must fail check-scripts.mjs without altering unstaged/untracked files or writing __pycache__
     fs.writeFileSync(path.join(tempDir, 'untracked-note.txt'), 'keep me untouched\n');

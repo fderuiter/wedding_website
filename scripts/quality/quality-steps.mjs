@@ -68,6 +68,13 @@ export const staticSteps = [
       'Documentation prose or SVG label quality violation detected.\nRun "npm run check:prose" (or "python3 scripts/check-doc-prose.py") locally and remove any em dashes, en dashes, prose double hyphens, or banned buzzwords in "README.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", and "docs/assets/*.svg".',
   },
   {
+    name: 'Lint Root Markdown Documentation',
+    script: 'lint:markdown',
+    command: 'npm run lint:markdown',
+    remediation:
+      'Markdown lint violation detected in root documentation.\nRun "npm run lint:markdown" locally and fix the reported markdownlint rules (configured in ".markdownlint-cli2.jsonc") across "README.md", "CONTRIBUTING.md", "SECURITY.md", and "CODE_OF_CONDUCT.md".',
+  },
+  {
     name: 'Validate Shell & Python Scripts',
     script: 'check:scripts',
     command: 'npm run check:scripts',

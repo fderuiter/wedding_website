@@ -33,13 +33,14 @@ describe('.githooks/pre-push worktree hydration, audit routing, fail-fast, and s
     expect(hookContent).not.toMatch(/\bgit\s+reset\b|['"]reset['"]/);
     expect(hookContent).not.toMatch(/\bgit\s+checkout\b|['"]checkout['"]/);
 
-    expect(staticSteps).toHaveLength(16);
+    expect(staticSteps).toHaveLength(17);
     for (const step of staticSteps) {
       expect(typeof step.script).toBe('string');
       expect(step.script.length).toBeGreaterThan(0);
       expect(prePushSteps.some((candidate) => candidate.script === step.script)).toBe(true);
     }
     expect(staticSteps.some((step) => step.script === 'check:prose')).toBe(true);
+    expect(staticSteps.some((step) => step.script === 'lint:markdown')).toBe(true);
     expect(staticSteps.some((step) => step.script === 'check:scripts')).toBe(true);
     expect(prePushSteps.some((step) => step.script === 'check:audit')).toBe(true);
   });
@@ -72,6 +73,7 @@ describe('.githooks/pre-push worktree hydration, audit routing, fail-fast, and s
       'npm:check:standalone',
       'npm:check:links',
       'npm:check:prose',
+      'npm:lint:markdown',
       'npm:check:scripts',
       'npm:check:spec-contracts',
       'npm:check:prisma',
