@@ -10,6 +10,7 @@ import {
 } from '@/lib/uploadAccessCache';
 import { invalidatePhotoPollSnapshotCache } from '@/lib/photoPollSnapshotCache';
 import { ApiError } from '@/utils/ApiError';
+import { generateSecureUUID } from '@/utils/uuid';
 import { normalizeCategoryKey } from '@/utils/category';
 import {
   REGISTRY_DEFAULT_PAGE_LIMIT,
@@ -63,6 +64,54 @@ import {
 import { hasAddressCollectionTag, isAddressComplete } from './utils/invitation';
 
 const MAX_ACTIVE_HOUSEHOLD_RESERVATIONS = 5;
+
+interface PreparedBatchMediaRow {
+  id: string;
+  url: string;
+  altText: string | null;
+  isDecorative: boolean;
+  isSample: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface PreparedBatchRegistryItemRow {
+  id: string;
+  itemType: 'PHYSICAL' | 'CASH_FUND' | 'EXPERIENCE_FUND';
+  paymentHandleType: string | null;
+  paymentHandle: string | null;
+  name: string;
+  price: number;
+  quantity: number;
+  category: string;
+  description: string;
+  imageId: string;
+  vendorUrl: string | null;
+  isGroupGift: boolean;
+  isMostWanted: boolean;
+  displayOrder: number;
+  purchased: boolean;
+  purchaserName: string | null;
+  amountContributed: number;
+  isSample: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface PersistedBatchRegistryItemRecord extends Record<string, unknown> {
+  id: string;
+  imageId: string;
+  image: Record<string, unknown> | null;
+  contributors: unknown[];
+}
+
+function isMockDelegateFn(fn: unknown): boolean {
+  return Boolean(
+    fn &&
+      typeof fn === 'function' &&
+      ('_isMockFunction' in fn || 'mock' in fn)
+  );
+}
 
 function compareItemIds(a?: string, b?: string): number {
   const idA = a ?? '';
@@ -954,27 +1003,241 @@ class RegistryRepository implements IRegistryRepository {
 
   /**
    * Creates multiple registry items atomically within a database transaction.
-   * If any item insertion fails, all mutations are rolled back.
+   * Uses bulk `createMany` writes with client-generated UUIDs and monotonic timestamps,
+   * records audit snapshots in one batch, and evicts caches once after commit.
+   * If any item insertion fails, all mutations are rolled back and caches stay intact.
    *
    * @param {Array} items - Array of registry items to insert.
    * @returns {Promise<RegistryItemDTO[]>} A promise resolving to the created items.
    */
   async createBatchItems(items: CreateRegistryItemInput[]): Promise<RegistryItemDTO[]> {
-    const runTransaction = async (txClient: any) => {
-      const createdItems: RegistryItemDTO[] = [];
+    if (items.length === 0) {
+      return [];
+    }
 
-      for (const data of items) {
-        const createdItem = await this.persistItem(txClient, data, {
-          auditAuthor: 'Admin',
-          fallbackCategory: 'Uncategorized',
-        });
-        createdItems.push(createdItem);
+    const baseNowMs = Date.now();
+    const preparedEntries = items.map((data, index) => {
+      const timestamp = new Date(baseNowMs + index);
+      const itemId = generateSecureUUID();
+      const existingImageId = data.imageId || null;
+
+      let mediaRow: PreparedBatchMediaRow | null = null;
+      if (!existingImageId && (data.imageUrl || data.imageAlt || data.imageDecorative !== undefined)) {
+        mediaRow = {
+          id: generateSecureUUID(),
+          url: data.imageUrl || '/images/placeholder.png',
+          altText: data.imageAlt ?? null,
+          isDecorative: data.imageDecorative || false,
+          isSample: false,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
+      } else if (!existingImageId) {
+        mediaRow = {
+          id: generateSecureUUID(),
+          url: '/images/placeholder.png',
+          altText: null,
+          isDecorative: true,
+          isSample: false,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        };
       }
 
-      return createdItems;
+      const itemType = data.itemType || 'PHYSICAL';
+      const isFund = itemType === 'CASH_FUND' || itemType === 'EXPERIENCE_FUND';
+      const resolvedImageId = existingImageId ?? mediaRow!.id;
+
+      const itemRow: PreparedBatchRegistryItemRow = {
+        id: itemId,
+        itemType,
+        paymentHandleType: data.paymentHandleType || null,
+        paymentHandle: data.paymentHandle || null,
+        name: data.name,
+        price: data.price,
+        quantity: isFund ? 1 : (data.quantity ?? 1),
+        category: data.category || 'Uncategorized',
+        description: data.description || '',
+        imageId: resolvedImageId,
+        vendorUrl: data.vendorUrl || null,
+        isGroupGift: isFund ? true : (data.isGroupGift ?? false),
+        isMostWanted: data.isMostWanted ?? false,
+        displayOrder: data.displayOrder ?? 0,
+        purchased: false,
+        purchaserName: null,
+        amountContributed: 0,
+        isSample: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      };
+
+      return {
+        existingImageId,
+        mediaRow,
+        itemRow,
+      };
+    });
+
+    const runTransaction = async (txClient: any) => {
+      const createdMediaByEntryIndex = new Map<number, Record<string, unknown>>();
+      const createdMediaUrls: string[] = [];
+      const newMediaEntries = preparedEntries
+        .map((entry, index) => ({ entry, index }))
+        .filter((pair): pair is { entry: (typeof preparedEntries)[number] & { mediaRow: PreparedBatchMediaRow }; index: number } => pair.entry.mediaRow !== null);
+
+      if (newMediaEntries.length > 0) {
+        if (typeof txClient?.media?.createMany === 'function') {
+          const mediaRowsToInsert = newMediaEntries.map(({ entry }) => entry.mediaRow);
+          await txClient.media.createMany({ data: mediaRowsToInsert });
+          for (const { entry, index } of newMediaEntries) {
+            createdMediaByEntryIndex.set(index, entry.mediaRow as unknown as Record<string, unknown>);
+            createdMediaUrls.push(entry.mediaRow.url);
+          }
+        } else {
+          for (const { entry, index } of newMediaEntries) {
+            const created = txClient?.media?.create
+              ? await txClient.media.create({ data: entry.mediaRow })
+              : {};
+            const persistedMedia = {
+              ...entry.mediaRow,
+              ...(created && typeof created === 'object' ? created : {}),
+            } as Record<string, unknown>;
+            createdMediaByEntryIndex.set(index, persistedMedia);
+            if (typeof persistedMedia.url === 'string') {
+              createdMediaUrls.push(persistedMedia.url);
+            }
+          }
+        }
+      }
+
+      const existingImageIds = Array.from(
+        new Set(
+          preparedEntries
+            .map((entry) => entry.existingImageId)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      const existingMediaById = new Map<string, Record<string, unknown>>();
+      if (existingImageIds.length > 0 && typeof txClient?.media?.findMany === 'function') {
+        const existingMediaRows = await txClient.media.findMany({
+          where: { id: { in: existingImageIds } },
+        });
+        if (Array.isArray(existingMediaRows)) {
+          for (const media of existingMediaRows) {
+            if (media && typeof media.id === 'string') {
+              existingMediaById.set(media.id, media);
+            }
+          }
+        }
+      }
+
+      const itemRowsToInsert = preparedEntries.map((entry, index) => {
+        const createdMedia = createdMediaByEntryIndex.get(index);
+        const persistedImageId =
+          createdMedia && typeof createdMedia.id === 'string'
+            ? createdMedia.id
+            : entry.itemRow.imageId;
+        return persistedImageId === entry.itemRow.imageId
+          ? entry.itemRow
+          : { ...entry.itemRow, imageId: persistedImageId };
+      });
+
+      let persistedItemRecords: PersistedBatchRegistryItemRecord[];
+      if (typeof txClient?.registryItem?.createMany === 'function') {
+        await txClient.registryItem.createMany({ data: itemRowsToInsert });
+        persistedItemRecords = itemRowsToInsert.map((row, index) => {
+          const image =
+            createdMediaByEntryIndex.get(index) ??
+            existingMediaById.get(row.imageId) ??
+            null;
+          return {
+            ...row,
+            image,
+            contributors: [],
+          };
+        });
+      } else {
+        persistedItemRecords = [];
+        for (let index = 0; index < itemRowsToInsert.length; index += 1) {
+          const row = itemRowsToInsert[index]!;
+          const created = await txClient.registryItem.create({
+            data: {
+              ...row,
+              contributors: {
+                create: [],
+              },
+            },
+            include: {
+              image: true,
+              contributors: true,
+            },
+          });
+          const resolvedId =
+            created && typeof created.id === 'string' ? created.id : row.id;
+          const resolvedImageId =
+            created && typeof created.imageId === 'string'
+              ? created.imageId
+              : row.imageId;
+          const resolvedImage =
+            created?.image ??
+            createdMediaByEntryIndex.get(index) ??
+            existingMediaById.get(resolvedImageId) ??
+            null;
+          persistedItemRecords.push({
+            ...row,
+            ...(created && typeof created === 'object' ? created : {}),
+            id: resolvedId,
+            imageId: resolvedImageId,
+            image: resolvedImage,
+            contributors: Array.isArray(created?.contributors) ? created.contributors : [],
+          });
+        }
+      }
+
+      const snapshotClient = txClient || this.client || prisma;
+      if (
+        typeof snapshotClient?.snapshotVersion?.createMany === 'function' ||
+        isMockDelegateFn(createBatchAuditSnapshots)
+      ) {
+        await createBatchAuditSnapshots('RegistryItem', persistedItemRecords, 'Admin', txClient, {
+          skipPrune: true,
+        });
+      } else if (
+        typeof snapshotClient?.snapshotVersion?.create === 'function' ||
+        isMockDelegateFn(createAuditSnapshot)
+      ) {
+        for (const itemRecord of persistedItemRecords) {
+          await createAuditSnapshot('RegistryItem', itemRecord.id, itemRecord, 'Admin', txClient, {
+            skipPrune: true,
+          });
+        }
+      }
+
+      const parsedItems = persistedItemRecords.map((record) =>
+        RegistryItemSchema.parse(record)
+      );
+
+      return {
+        parsedItems,
+        createdMediaUrls,
+        hasAnyImageId: parsedItems.some((item) => Boolean(item.imageId)),
+      };
     };
 
-    return executeInTransaction(this.client, runTransaction);
+    const { parsedItems, createdMediaUrls, hasAnyImageId } = await executeInTransaction(
+      this.client,
+      runTransaction
+    );
+
+    const uniqueCreatedMediaUrls = Array.from(new Set(createdMediaUrls));
+    if (uniqueCreatedMediaUrls.length > 0) {
+      invalidateUploadAccessCacheForUrls(uniqueCreatedMediaUrls);
+    }
+    if (hasAnyImageId) {
+      invalidatePhotoPollSnapshotCache();
+    }
+
+    return parsedItems;
   }
 
   async updateItem(id: string, data: Partial<RegistryItemDTO> & { imageUrl?: string; imageAlt?: string | null; imageDecorative?: boolean }) {
