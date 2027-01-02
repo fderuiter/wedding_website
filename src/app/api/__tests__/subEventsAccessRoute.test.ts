@@ -42,6 +42,9 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyGroup: undefined,
       householdName: undefined,
       includeAllAllowedIds: true,
+      includeFilterOptions: true,
+      includeSubEventMetadata: true,
+      invitationCodeIds: undefined,
     });
   });
 
@@ -71,6 +74,9 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyGroup: undefined,
       householdName: undefined,
       includeAllAllowedIds: true,
+      includeFilterOptions: true,
+      includeSubEventMetadata: true,
+      invitationCodeIds: undefined,
     });
   });
 
@@ -98,7 +104,76 @@ describe('Admin Sub-Event Access Matrix Routes', () => {
       partyGroup: undefined,
       householdName: undefined,
       includeAllAllowedIds: false,
+      includeFilterOptions: true,
+      includeSubEventMetadata: true,
+      invitationCodeIds: undefined,
     });
+  });
+
+  it('GET parses includeFilterOptions=false, includeSubEventMetadata=false, and invitationCodeIds', async () => {
+    mockGetAccessMatrix.mockResolvedValue({
+      invitationCodes: [{ id: 'inv-1', code: 'VIP1', guestName: 'Alice', allowedSubEventIds: ['se-1'] }],
+      submittedRsvpCountsByEvent: {},
+      pagination: { total: 1, page: 1, limit: 25, totalPages: 1 },
+    });
+
+    const res = await GET(
+      new NextRequest(
+        'http://localhost:3000/api/admin/sub-events/access?includeAllAllowedIds=false&includeFilterOptions=false&includeSubEventMetadata=false&invitationCodeIds=inv-1,inv-2'
+      ),
+      {}
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(mockGetAccessMatrix).toHaveBeenCalledWith({
+      page: 1,
+      limit: 25,
+      search: undefined,
+      partyTag: undefined,
+      partyGroup: undefined,
+      householdName: undefined,
+      includeAllAllowedIds: false,
+      includeFilterOptions: false,
+      includeSubEventMetadata: false,
+      invitationCodeIds: ['inv-1', 'inv-2'],
+    });
+  });
+
+  it('GET parses repeated invitationCodeIds query params', async () => {
+    mockGetAccessMatrix.mockResolvedValue({
+      invitationCodes: [],
+      submittedRsvpCountsByEvent: {},
+      pagination: { total: 0, page: 1, limit: 25, totalPages: 1 },
+    });
+
+    const res = await GET(
+      new NextRequest(
+        'http://localhost:3000/api/admin/sub-events/access?invitationCodeIds=inv-1&invitationCodeIds=inv-2'
+      ),
+      {}
+    );
+
+    expect(res.status).toBe(200);
+    expect(mockGetAccessMatrix).toHaveBeenCalledWith(
+      expect.objectContaining({
+        invitationCodeIds: ['inv-1', 'inv-2'],
+      })
+    );
+  });
+
+  it('GET returns status 400 when invitationCodeIds exceeds 100 items', async () => {
+    const tooManyIds = Array.from({ length: 101 }, (_, i) => `inv-${i + 1}`).join(',');
+    const res = await GET(
+      new NextRequest(
+        `http://localhost:3000/api/admin/sub-events/access?invitationCodeIds=${tooManyIds}`
+      ),
+      {}
+    );
+
+    expect(res.status).toBe(400);
+    expect(mockGetAccessMatrix).not.toHaveBeenCalled();
   });
 
   it('PUT updates sub-event access assignments for invitation code', async () => {

@@ -277,6 +277,31 @@ export const BatchUpdateSubEventAccessSchema = z.object({
 
 export type BatchUpdateSubEventAccessDTO = z.infer<typeof BatchUpdateSubEventAccessSchema>;
 
+const queryBooleanFlag = z
+  .preprocess((val) => {
+    if (typeof val === 'string') {
+      const normalized = val.trim().toLowerCase();
+      if (normalized === 'false' || normalized === '0') return false;
+      if (normalized === 'true' || normalized === '1') return true;
+    }
+    return val;
+  }, z.boolean())
+  .default(true);
+
+const queryInvitationCodeIds = z.preprocess((val) => {
+  if (val === undefined || val === null) return undefined;
+  const rawItems = Array.isArray(val) ? val : [val];
+  const parsed: string[] = [];
+  for (const item of rawItems) {
+    if (typeof item !== 'string') return val;
+    for (const part of item.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed) parsed.push(trimmed);
+    }
+  }
+  return parsed.length > 0 ? parsed : undefined;
+}, z.array(z.string().min(1)).max(100).optional());
+
 export const GetAccessMatrixQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(25),
@@ -284,16 +309,10 @@ export const GetAccessMatrixQuerySchema = z.object({
   partyTag: z.string().optional(),
   partyGroup: z.string().optional(),
   householdName: z.string().optional(),
-  includeAllAllowedIds: z
-    .preprocess((val) => {
-      if (typeof val === 'string') {
-        const normalized = val.trim().toLowerCase();
-        if (normalized === 'false' || normalized === '0') return false;
-        if (normalized === 'true' || normalized === '1') return true;
-      }
-      return val;
-    }, z.boolean())
-    .default(true),
+  includeAllAllowedIds: queryBooleanFlag,
+  includeFilterOptions: queryBooleanFlag,
+  includeSubEventMetadata: queryBooleanFlag,
+  invitationCodeIds: queryInvitationCodeIds,
 });
 
 export interface AccessMatrixGuestEventRsvp {

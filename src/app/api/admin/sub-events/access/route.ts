@@ -8,6 +8,7 @@ import { UpdateSubEventAccessSchema, GetAccessMatrixQuerySchema } from '@/featur
 
 export const GET = withApiMiddleware(async (request: NextRequest) => {
   const url = new URL(request.url);
+  const rawInvitationCodeIds = url.searchParams.getAll('invitationCodeIds');
   const rawParams = {
     page: url.searchParams.get('page') || undefined,
     limit: url.searchParams.get('limit') || undefined,
@@ -16,10 +17,19 @@ export const GET = withApiMiddleware(async (request: NextRequest) => {
     partyGroup: url.searchParams.get('partyGroup') || undefined,
     householdName: url.searchParams.get('householdName') || undefined,
     includeAllAllowedIds: url.searchParams.get('includeAllAllowedIds') || undefined,
+    includeFilterOptions: url.searchParams.get('includeFilterOptions') || undefined,
+    includeSubEventMetadata: url.searchParams.get('includeSubEventMetadata') || undefined,
+    invitationCodeIds: rawInvitationCodeIds.length > 0 ? rawInvitationCodeIds : undefined,
   };
 
-  const parsed = GetAccessMatrixQuerySchema.parse(rawParams);
-  const matrix = await subEventService.getAccessMatrix(parsed);
+  const parseResult = GetAccessMatrixQuerySchema.safeParse(rawParams);
+  if (!parseResult.success) {
+    throw new ApiError(
+      400,
+      'Invalid query parameters: ' + parseResult.error.issues.map((i) => i.message).join(', ')
+    );
+  }
+  const matrix = await subEventService.getAccessMatrix(parseResult.data);
   return apiJson({
     success: true,
     data: matrix,
