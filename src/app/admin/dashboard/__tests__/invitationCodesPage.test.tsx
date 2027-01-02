@@ -1383,7 +1383,11 @@ describe('InvitationCodesDashboardPage', () => {
       });
 
       global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
-        if (url === '/api/admin/sub-events/access' && (!options?.method || options.method === 'GET')) {
+        if (
+          (url === '/api/admin/sub-events/access' ||
+            url.startsWith('/api/admin/sub-events/access?')) &&
+          (!options?.method || options.method === 'GET')
+        ) {
           // Simulate backend returning paginated invitationCodes (first 25 only, NOT including code-105),
           // while subEvents carry uncapped allowedInvitationCodeIds including code-105!
           return Promise.resolve({
@@ -1567,7 +1571,11 @@ describe('InvitationCodesDashboardPage', () => {
 
     it('Batch Sub-Event Access modal exposes accessible Dialog semantics, traps Tab focus, passes jest-axe, submits batch update, and supports Escape/backdrop dismissal', async () => {
       global.fetch = jest.fn().mockImplementation((url: string, options?: any) => {
-        if (url === '/api/admin/sub-events/access' && (!options?.method || options.method === 'GET')) {
+        if (
+          (url === '/api/admin/sub-events/access' ||
+            url.startsWith('/api/admin/sub-events/access?')) &&
+          (!options?.method || options.method === 'GET')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () =>
@@ -1685,7 +1693,10 @@ describe('InvitationCodesDashboardPage', () => {
       let previewShouldFail = false;
 
       global.fetch = jest.fn().mockImplementation((url: string, options?: RequestInit) => {
-        if (url === '/api/admin/sub-events/access') {
+        if (
+          url === '/api/admin/sub-events/access' ||
+          url.startsWith('/api/admin/sub-events/access?')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () =>
@@ -4161,7 +4172,10 @@ describe('InvitationCodesDashboardPage', () => {
       let previewShouldFail = false;
 
       global.fetch = jest.fn().mockImplementation((url: string, options?: RequestInit) => {
-        if (url === '/api/admin/sub-events/access') {
+        if (
+          url === '/api/admin/sub-events/access' ||
+          url.startsWith('/api/admin/sub-events/access?')
+        ) {
           return Promise.resolve({
             ok: true,
             json: () =>
@@ -4399,6 +4413,123 @@ describe('InvitationCodesDashboardPage', () => {
       ).toBeInTheDocument();
       expect(mockedDeriveMembers).toHaveBeenCalled();
       expect(mockedComputePreview).toHaveBeenCalled();
+    });
+
+    it('loads subEvents metadata once on mount and fetches page-scoped grants as paginatedCodes changes', async () => {
+      const manyCodes = Array.from({ length: 60 }, (_, idx) => {
+        const num = String(idx + 1).padStart(3, '0');
+        return {
+          id: `code-${num}`,
+          code: `CODE${num}`,
+          guestName: `Guest ${num}`,
+          email: `guest${num}@example.com`,
+          used: false,
+          maxGuests: 2,
+          partyTags: [],
+        };
+      });
+
+      (useAdminInvitationCodes as jest.Mock).mockReturnValue({
+        data: manyCodes,
+        isLoading: false,
+        error: null,
+        create: mockCreate,
+        update: mockUpdate,
+        remove: mockRemove,
+        removeBatch: mockRemoveBatch,
+        updateBatch: mockUpdateBatch,
+        fetchAll: mockFetchAll,
+      });
+
+      const grantsByCodeId: Record<string, string[]> = {
+        'code-001': ['se-rehearsal'],
+        'code-051': ['se-rehearsal'],
+      };
+
+      global.fetch = jest.fn().mockImplementation((url: string, options?: RequestInit) => {
+        if (
+          typeof url === 'string' &&
+          url.startsWith('/api/admin/sub-events/access?') &&
+          (!options?.method || options.method === 'GET')
+        ) {
+          const parsed = new URL(url, 'http://localhost:3000');
+          const includeSubEventMetadata = parsed.searchParams.get('includeSubEventMetadata') !== 'false';
+          const requestedIds = (parsed.searchParams.get('invitationCodeIds') || '')
+            .split(',')
+            .filter(Boolean);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                success: true,
+                data: {
+                  ...(includeSubEventMetadata
+                    ? {
+                      subEvents: [
+                        {
+                          id: 'se-rehearsal',
+                          title: 'Rehearsal Dinner',
+                          isPrivate: true,
+                          allowedInvitationCodeIds: requestedIds.filter((id) =>
+                            (grantsByCodeId[id] || []).includes('se-rehearsal')
+                          ),
+                        },
+                      ],
+                    }
+                    : {}),
+                  invitationCodes: requestedIds.map((id) => ({
+                    id,
+                    allowedSubEventIds: grantsByCodeId[id] || [],
+                  })),
+                },
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ success: true, data: {} }) });
+      }) as typeof fetch;
+
+      renderComponent();
+
+      expect(await screen.findByText('Guest 001')).toBeInTheDocument();
+
+      const getAccessCalls = () =>
+        (global.fetch as jest.Mock).mock.calls
+          .filter(
+            ([url, opts]) =>
+              typeof url === 'string' &&
+              url.startsWith('/api/admin/sub-events/access?') &&
+              (!opts?.method || opts.method === 'GET')
+          )
+          .map(([url]) => url as string);
+
+      await waitFor(() => {
+        expect(getAccessCalls()).toHaveLength(1);
+      });
+
+      const mountUrl = new URL(getAccessCalls()[0], 'http://localhost:3000');
+      expect(mountUrl.searchParams.get('includeAllAllowedIds')).toBe('false');
+      expect(mountUrl.searchParams.get('includeFilterOptions')).toBe('false');
+      expect(mountUrl.searchParams.get('includeSubEventMetadata')).toBe('true');
+      const mountIds = (mountUrl.searchParams.get('invitationCodeIds') || '').split(',');
+      expect(mountIds).toHaveLength(50);
+      expect(mountIds).toContain('code-001');
+      expect(mountIds).not.toContain('code-051');
+
+      // Turn to page 2 -> fetches only page 2 IDs without re-fetching subEvents metadata
+      fireEvent.click(screen.getByRole('button', { name: 'Next page' }));
+      expect(await screen.findByText('Guest 051')).toBeInTheDocument();
+
+      await waitFor(() => {
+        expect(getAccessCalls()).toHaveLength(2);
+      });
+      const page2Url = new URL(getAccessCalls()[1], 'http://localhost:3000');
+      expect(page2Url.searchParams.get('includeAllAllowedIds')).toBe('false');
+      expect(page2Url.searchParams.get('includeFilterOptions')).toBe('false');
+      expect(page2Url.searchParams.get('includeSubEventMetadata')).toBe('false');
+      const page2Ids = (page2Url.searchParams.get('invitationCodeIds') || '').split(',');
+      expect(page2Ids).toHaveLength(10);
+      expect(page2Ids[0]).toBe('code-051');
+      expect(page2Ids[9]).toBe('code-060');
     });
   });
 });

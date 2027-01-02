@@ -1925,10 +1925,13 @@ describe('SubEventService', () => {
       });
 
       expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
+      const scalarSelect = rawClient.invitationCode.findMany.mock.calls[0][0].select;
+      expect(scalarSelect).not.toHaveProperty('extraFields');
       const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
       expect(rawSqlArg.sql).toContain('sa."invitationCodeId" = ANY(');
       expect(rawSqlArg.sql).toContain('sr."invitationCodeId" = ANY(');
-      expect(rawSqlArg.values).toEqual([['inv-1'], ['inv-1']]);
+      expect(rawSqlArg.sql).toContain('page_extra_fields');
+      expect(rawSqlArg.values).toEqual([['inv-1'], ['inv-1'], ['inv-1']]);
       expect(rawMatrix.subEvents[0].allowedInvitationCodeIds).toEqual(['inv-1']);
       expect(rawMatrix.invitationCodes[0].allowedSubEventIds).toEqual(['se-1']);
 
@@ -2042,9 +2045,198 @@ describe('SubEventService', () => {
       expect(rawClient.$queryRaw).toHaveBeenCalledTimes(1);
       const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
       expect(rawSqlArg.sql).not.toContain('sub_event_rsvps');
+      expect(rawSqlArg.sql).not.toContain('page_extra_fields');
       expect(rawSqlArg.values).toEqual([]);
       expect(matrix.invitationCodes).toEqual([]);
       expect(matrix.subEvents[0].allowedInvitationCodeIds).toEqual([]);
+    });
+
+    it('skips code_filters CTE and omits filterOptions and subEvents metadata while still normalizing eventRsvps and legacy extraFields', async () => {
+      const rawClient: any = {
+        invitationCode: {
+          count: jest.fn().mockResolvedValue(2),
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'inv-1',
+              code: 'VIP01',
+              guestName: 'Alice Smith',
+              householdName: 'Smith Family',
+              partyGroup: 'Bridal Party',
+              partyTags: ['VIP'],
+              used: true,
+              plusOneFirstName: null,
+              plusOneLastName: null,
+              dietaryNotes: 'No shellfish',
+            },
+            {
+              id: 'inv-2',
+              code: 'LEG02',
+              guestName: 'Legacy Guest',
+              householdName: 'Legacy Family',
+              partyGroup: 'Family',
+              partyTags: [],
+              used: true,
+              plusOneFirstName: null,
+              plusOneLastName: null,
+              dietaryNotes: 'Vegan',
+            },
+          ]),
+        },
+        subEvent: {
+          findMany: jest.fn(),
+        },
+        $queryRaw: jest.fn().mockResolvedValue([
+          {
+            subEvents: [
+              {
+                id: 'se-1',
+                mealOptions: [{ id: 'm-1', label: 'Salmon', dietaryTags: ['gluten-free'] }],
+                customQuestions: [{ id: 'q-1', prompt: 'Song request?', type: 'text' }],
+                allowedInvitationCodeIds: ['inv-1', 'inv-2'],
+              },
+            ],
+            rsvpsByInvitationCodeId: {
+              'inv-1': [
+                {
+                  subEventId: 'se-1',
+                  status: 'attending',
+                  plusOneCount: 1,
+                  plusOneNames: [],
+                  mealSelections: ['m-1'],
+                  customAnswers: { 'q-1': 'Dancing Queen' },
+                  dietaryNotes: 'No shellfish',
+                },
+              ],
+            },
+            extraFieldsByInvitationCodeId: {
+              'inv-1': {
+                plusOneNames: ['Alex Guest'],
+              },
+              'inv-2': {
+                plusOneNames: ['Jordan Legacy'],
+                eventRsvps: [{ subEventId: 'se-1', status: 'attending', plusOneCount: 1 }],
+                mealSelections: [
+                  {
+                    subEventId: 'se-1',
+                    selections: [
+                      {
+                        attendee: 'Legacy Guest',
+                        optionId: 'm-veg',
+                        label: 'Roasted Veggies',
+                        dietaryTags: ['vegan'],
+                      },
+                    ],
+                  },
+                ],
+                customAnswers: [
+                  {
+                    subEventId: 'se-1',
+                    answers: [{ questionId: 'q-1', prompt: 'Song request?', answer: 'Respect' }],
+                  },
+                ],
+              },
+            },
+            submittedRsvpCountsByEvent: { 'se-1': 1 },
+          },
+        ]),
+      };
+
+      const rawService = new SubEventService(rawClient);
+      const result = await rawService.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeAllAllowedIds: false,
+        includeFilterOptions: false,
+        includeSubEventMetadata: false,
+        invitationCodeIds: ['inv-1', 'inv-2'],
+      });
+
+      const rawSqlArg = rawClient.$queryRaw.mock.calls[0][0];
+      expect(rawSqlArg.sql).not.toContain('code_filters');
+      expect(rawSqlArg.sql).not.toContain('distinct_groups');
+      expect(rawSqlArg.sql).not.toContain('distinct_households');
+      expect(rawSqlArg.sql).not.toContain('distinct_tags');
+      expect(rawSqlArg.sql).toContain('sa."invitationCodeId" = ANY(');
+      expect(rawSqlArg.sql).toContain('page_extra_fields');
+      expect(rawSqlArg.sql).toContain("'plusOneNames'");
+      expect(rawSqlArg.sql).toContain("'eventRsvps'");
+      expect(rawSqlArg.sql).toContain("'mealSelections'");
+      expect(rawSqlArg.sql).toContain("'customAnswers'");
+
+      expect(rawClient.invitationCode.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: { in: ['inv-1', 'inv-2'] } },
+        })
+      );
+      expect(rawClient.invitationCode.findMany.mock.calls[0][0].select).not.toHaveProperty('extraFields');
+
+      expect(result.filterOptions).toBeUndefined();
+      expect(result.subEvents).toBeUndefined();
+      expect(result.invitationCodes).toHaveLength(2);
+      expect(result.invitationCodes[0].allowedSubEventIds).toEqual(['se-1']);
+      expect(result.invitationCodes[0].eventRsvps?.['se-1']).toEqual({
+        status: 'attending',
+        plusOneCount: 1,
+        plusOneNames: ['Alex Guest'],
+        dietaryNotes: 'No shellfish',
+        meals: [{ attendee: 'Alice Smith', optionId: 'm-1', label: 'Salmon', dietaryTags: ['gluten-free'] }],
+        answers: [{ questionId: 'q-1', prompt: 'Song request?', answer: 'Dancing Queen' }],
+      });
+      expect(result.invitationCodes[1].eventRsvps?.['se-1']).toEqual({
+        status: 'attending',
+        plusOneCount: 1,
+        plusOneNames: ['Jordan Legacy'],
+        dietaryNotes: 'Vegan',
+        meals: [{ attendee: 'Legacy Guest', optionId: 'm-veg', label: 'Roasted Veggies', dietaryTags: ['vegan'] }],
+        answers: [{ questionId: 'q-1', prompt: 'Song request?', answer: 'Respect' }],
+      });
+    });
+
+    it('skips distinct filter queries in ORM fallback when includeFilterOptions is false', async () => {
+      mockPrisma.invitationCode.count.mockResolvedValue(1);
+      mockPrisma.invitationCode.findMany.mockImplementation((args: any) => {
+        if (args?.select?.subEventRsvps && !args?.select?.code) {
+          return Promise.resolve([]);
+        }
+        return Promise.resolve([
+          {
+            id: 'inv-1',
+            code: 'VIP01',
+            guestName: 'Alice Smith',
+            householdName: 'Smith Family',
+            partyGroup: 'Bridal Party',
+            partyTags: ['VIP'],
+            extraFields: {},
+            subEventAccesses: [{ subEventId: 'se-1' }],
+            subEventRsvps: [],
+          },
+        ]);
+      });
+      mockPrisma.subEvent.findMany.mockResolvedValue([
+        {
+          id: 'se-1',
+          mealOptions: [],
+          customQuestions: [],
+          accesses: [{ invitationCodeId: 'inv-1' }],
+        },
+      ]);
+
+      const result = await service.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeAllAllowedIds: false,
+        includeFilterOptions: false,
+        includeSubEventMetadata: false,
+        invitationCodeIds: ['inv-1'],
+      });
+
+      expect(result.filterOptions).toBeUndefined();
+      expect(result.subEvents).toBeUndefined();
+      expect(result.invitationCodes[0].allowedSubEventIds).toEqual(['se-1']);
+      const distinctCalls = mockPrisma.invitationCode.findMany.mock.calls.filter(
+        ([args]: [any]) => Boolean(args?.distinct) || (args?.select && Object.keys(args.select).length === 1 && args.select.partyTags)
+      );
+      expect(distinctCalls).toHaveLength(0);
     });
   });
 

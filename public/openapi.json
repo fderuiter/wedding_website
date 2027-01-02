@@ -20613,6 +20613,19 @@
         ],
         "parameters": [
           {
+            "name": "invitationCodeIds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "maxItems": 100,
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
             "name": "page",
             "in": "query",
             "required": false,
@@ -20673,6 +20686,22 @@
             "schema": {
               "type": "boolean"
             }
+          },
+          {
+            "name": "includeFilterOptions",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "includeSubEventMetadata",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -20697,7 +20726,8 @@
                           "items": {
                             "type": "object",
                             "additionalProperties": true
-                          }
+                          },
+                          "nullable": true
                         },
                         "invitationCodes": {
                           "type": "array",
@@ -20716,15 +20746,14 @@
                         },
                         "filterOptions": {
                           "type": "object",
-                          "additionalProperties": true
+                          "additionalProperties": true,
+                          "nullable": true
                         }
                       },
                       "required": [
-                        "subEvents",
                         "invitationCodes",
                         "submittedRsvpCountsByEvent",
-                        "pagination",
-                        "filterOptions"
+                        "pagination"
                       ]
                     }
                   },

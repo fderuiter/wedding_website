@@ -2251,4 +2251,100 @@ describe('SubEventsMatrixPage', () => {
     expect(screen.getByText('1 Guests Selected')).toBeInTheDocument();
     expect(screen.getByLabelText('Select row for Alice Smith')).toBeChecked();
   });
+
+  test('requests full metadata on mount and mutations, and omits metadata on page/search/filter changes while retaining cached state', async () => {
+    const baseFetch = global.fetch;
+    global.fetch = jest.fn().mockImplementation((url: string, options?: RequestInit) => {
+      if (
+        typeof url === 'string' &&
+        url.startsWith('/api/admin/sub-events/access?') &&
+        (!options || !options.method || options.method === 'GET')
+      ) {
+        const parsed = new URL(url, 'http://localhost:3000');
+        const page = Number(parsed.searchParams.get('page') || '1');
+        const includeFilterOptions = parsed.searchParams.get('includeFilterOptions') !== 'false';
+        const includeSubEventMetadata = parsed.searchParams.get('includeSubEventMetadata') !== 'false';
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              success: true,
+              data: {
+                ...(includeSubEventMetadata ? { subEvents: mockMatrixData.subEvents } : {}),
+                invitationCodes:
+                  page === 2
+                    ? [
+                      {
+                        id: 'inv-3',
+                        code: 'PAGE203',
+                        guestName: 'Carol PageTwo',
+                        householdName: 'PageTwo Family',
+                        partyGroup: 'Family',
+                        partyTags: ['VIP'],
+                        allowedSubEventIds: ['se-rehearsal'],
+                      },
+                    ]
+                    : mockMatrixData.invitationCodes,
+                pagination: { total: 50, page, limit: 25, totalPages: 2 },
+                ...(includeFilterOptions
+                  ? {
+                    filterOptions: {
+                      partyTags: ['Bridal Party', 'VIP', 'Friends'],
+                      partyGroups: ['Bridal Party', 'Friends'],
+                      householdNames: ['Smith Family', 'Jones Household'],
+                    },
+                  }
+                  : {}),
+              },
+            }),
+        });
+      }
+      return (baseFetch as typeof fetch)(url, options);
+    }) as typeof fetch;
+
+    const getAccessCalls = () =>
+      (global.fetch as jest.Mock).mock.calls
+        .filter(
+          ([url, opts]) =>
+            typeof url === 'string' &&
+            url.startsWith('/api/admin/sub-events/access?') &&
+            (!opts || !opts.method || opts.method === 'GET')
+        )
+        .map(([url]) => url as string);
+
+    render(<SubEventsMatrixPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Alice Smith')).toBeInTheDocument();
+    });
+
+    // Mount call requests full metadata
+    expect(getAccessCalls()).toHaveLength(1);
+    expect(getAccessCalls()[0]).toContain('includeFilterOptions=true');
+    expect(getAccessCalls()[0]).toContain('includeSubEventMetadata=true');
+
+    // Page 2 opts out of filterOptions and subEvents metadata while retaining cached columns and dropdowns
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      expect(screen.getByText('Carol PageTwo')).toBeInTheDocument();
+    });
+    expect(getAccessCalls()).toHaveLength(2);
+    expect(getAccessCalls()[1]).toContain('page=2');
+    expect(getAccessCalls()[1]).toContain('includeFilterOptions=false');
+    expect(getAccessCalls()[1]).toContain('includeSubEventMetadata=false');
+    const matrixTable = screen.getByRole('table', { name: 'Sub-events access matrix' });
+    expect(within(matrixTable).getByText('Rehearsal Dinner')).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: 'Tag: Bridal Party' })).toBeInTheDocument();
+
+    // Filter change also opts out of repeated metadata
+    fireEvent.change(screen.getByLabelText('Filter by Party Tag'), {
+      target: { value: 'VIP' },
+    });
+    await waitFor(() => {
+      expect(getAccessCalls()).toHaveLength(3);
+    });
+    expect(getAccessCalls()[2]).toContain('partyTag=VIP');
+    expect(getAccessCalls()[2]).toContain('includeFilterOptions=false');
+    expect(getAccessCalls()[2]).toContain('includeSubEventMetadata=false');
+  });
 });

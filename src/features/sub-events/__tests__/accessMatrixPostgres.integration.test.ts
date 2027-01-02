@@ -226,9 +226,9 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
     expect(wireRsvpKeys).not.toContain('inv-130');
 
     // Uncapped allowedInvitationCodeIds preserved across >100 guests when includeAllAllowedIds is omitted
-    const welcomeOut = rawMatrix.subEvents.find((e) => e.id === welcomeEvent.id);
-    const ceremonyOut = rawMatrix.subEvents.find((e) => e.id === ceremonyEvent.id);
-    const brunchOut = rawMatrix.subEvents.find((e) => e.id === brunchEvent.id);
+    const welcomeOut = rawMatrix.subEvents?.find((e) => e.id === welcomeEvent.id);
+    const ceremonyOut = rawMatrix.subEvents?.find((e) => e.id === ceremonyEvent.id);
+    const brunchOut = rawMatrix.subEvents?.find((e) => e.id === brunchEvent.id);
     expect(welcomeOut?.allowedInvitationCodeIds).toHaveLength(115);
     expect(welcomeOut?.allowedInvitationCodeIds).toContain('inv-115');
     expect(welcomeOut?.attireRules).toBe('Cocktail Attire');
@@ -318,8 +318,8 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
     expect(scopedMetaQuery?.sql).toContain('sa."invitationCodeId" = ANY(');
     expect(scopedMetaQuery?.sql).toContain('sr."invitationCodeId" = ANY(');
 
-    const scopedWelcome = rawScopedMatrix.subEvents.find((e) => e.id === welcomeEvent.id);
-    const scopedBrunch = rawScopedMatrix.subEvents.find((e) => e.id === brunchEvent.id);
+    const scopedWelcome = rawScopedMatrix.subEvents?.find((e) => e.id === welcomeEvent.id);
+    const scopedBrunch = rawScopedMatrix.subEvents?.find((e) => e.id === brunchEvent.id);
     expect(scopedWelcome?.allowedInvitationCodeIds).toHaveLength(25);
     expect(scopedWelcome?.allowedInvitationCodeIds).not.toContain('inv-115');
     expect(scopedBrunch?.allowedInvitationCodeIds).toHaveLength(5);
@@ -370,7 +370,7 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
     const emptyMetaQuery = emptySelects.find((q) => q.sql.includes('code_filters'));
     expect(emptyMetaQuery?.sql).not.toContain('sub_event_rsvps');
     expect(rawEmptyScoped.invitationCodes).toEqual([]);
-    expect(rawEmptyScoped.subEvents.every((e) => e.allowedInvitationCodeIds.length === 0)).toBe(true);
+    expect((rawEmptyScoped.subEvents ?? []).every((e) => e.allowedInvitationCodeIds.length === 0)).toBe(true);
 
     const fallbackEmptyScoped = await fallbackService.getAccessMatrix({
       page: 1,
@@ -394,5 +394,58 @@ describe('SubEventService.getAccessMatrix PostgreSQL wire-level integration', ()
     ]);
     expect(rawEmptyDefault.invitationCodes).toEqual([]);
     expect(rawEmptyDefault).toEqual(fallbackEmptyDefault);
+
+    // Opt-out metadata + scoped invitationCodeIds: zero code_filters CTEs, omitted filterOptions/subEvents, and fallback parity
+    const optOutSelects: Array<{ sql: string }> = [];
+    const optOutSpy = jest
+      .spyOn(pool, 'query')
+      .mockImplementation(((...args: unknown[]) => {
+        const firstArg = args[0] as string | { text?: string } | undefined;
+        const sqlText =
+          typeof firstArg === 'string'
+            ? firstArg
+            : firstArg && typeof firstArg === 'object' && typeof firstArg.text === 'string'
+              ? firstArg.text
+              : '';
+        const result = (originalPoolQuery as (...a: unknown[]) => unknown)(...args);
+        if (/^\s*(WITH\b|SELECT\b)/i.test(sqlText) && result && typeof (result as Promise<unknown>).then === 'function') {
+          return (result as Promise<unknown>).then((res) => {
+            optOutSelects.push({ sql: sqlText });
+            return res;
+          });
+        }
+        return result;
+      }) as typeof pool.query);
+
+    let rawOptOut: Awaited<ReturnType<SubEventService['getAccessMatrix']>>;
+    try {
+      rawOptOut = await rawService.getAccessMatrix({
+        page: 1,
+        limit: 25,
+        includeAllAllowedIds: false,
+        includeFilterOptions: false,
+        includeSubEventMetadata: false,
+        invitationCodeIds: ['inv-001', 'inv-005', 'inv-115'],
+      });
+    } finally {
+      optOutSpy.mockRestore();
+    }
+
+    expect(optOutSelects.length).toBeLessThanOrEqual(3);
+    expect(optOutSelects.some((q) => q.sql.includes('code_filters'))).toBe(false);
+    expect(optOutSelects.some((q) => q.sql.includes('page_extra_fields'))).toBe(true);
+    expect(rawOptOut.filterOptions).toBeUndefined();
+    expect(rawOptOut.subEvents).toBeUndefined();
+    expect(rawOptOut.invitationCodes.map((c) => c.id)).toEqual(['inv-001', 'inv-005', 'inv-115']);
+
+    const fallbackOptOut = await fallbackService.getAccessMatrix({
+      page: 1,
+      limit: 25,
+      includeAllAllowedIds: false,
+      includeFilterOptions: false,
+      includeSubEventMetadata: false,
+      invitationCodeIds: ['inv-001', 'inv-005', 'inv-115'],
+    });
+    expect(rawOptOut).toEqual(fallbackOptOut);
   });
 });

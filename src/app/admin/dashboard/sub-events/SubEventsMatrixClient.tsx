@@ -72,14 +72,16 @@ interface AccessMatrixQuery {
   selectedTagFilter: string;
   selectedGroupFilter: string;
   selectedHouseholdFilter: string;
+  includeFilterOptions?: boolean;
+  includeSubEventMetadata?: boolean;
 }
 
 interface AccessMatrixSnapshot {
-  subEvents: SubEvent[];
+  subEvents?: SubEvent[];
   invitationCodes: InvitationCode[];
   totalRecords: number;
   totalPages: number;
-  filterOptions: MatrixFilterOptions;
+  filterOptions?: MatrixFilterOptions;
   accessMatrix: Record<string, string[]>;
   submittedRsvpCountsByEvent: Record<string, number> | null;
 }
@@ -119,10 +121,14 @@ function getErrorMessage(err: unknown, fallback: string): string {
 }
 
 async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatrixSnapshot> {
+  const includeFilterOptions = query.includeFilterOptions ?? true;
+  const includeSubEventMetadata = query.includeSubEventMetadata ?? true;
   const params = new URLSearchParams();
   params.set('page', query.page.toString());
   params.set('limit', query.limit.toString());
   params.set('includeAllAllowedIds', 'false');
+  params.set('includeFilterOptions', String(includeFilterOptions));
+  params.set('includeSubEventMetadata', String(includeSubEventMetadata));
   if (query.searchQuery.trim()) params.set('search', query.searchQuery.trim());
   if (query.selectedTagFilter !== 'all') params.set('partyTag', query.selectedTagFilter);
   if (query.selectedGroupFilter !== 'all') params.set('partyGroup', query.selectedGroupFilter);
@@ -133,7 +139,11 @@ async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatr
   const json = await res.json();
   const data = json.data || json;
 
-  const events: SubEvent[] = data.subEvents || [];
+  const events: SubEvent[] | undefined = includeSubEventMetadata
+    ? Array.isArray(data.subEvents)
+      ? (data.subEvents as SubEvent[])
+      : []
+    : undefined;
   const codes: InvitationCode[] = data.invitationCodes || [];
   const pagination = data.pagination || {
     total: codes.length,
@@ -141,11 +151,13 @@ async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatr
     limit: query.limit,
     totalPages: 1,
   };
-  const opts: MatrixFilterOptions = data.filterOptions || {
-    partyTags: [],
-    partyGroups: [],
-    householdNames: [],
-  };
+  const opts: MatrixFilterOptions | undefined = includeFilterOptions
+    ? (data.filterOptions || {
+      partyTags: [],
+      partyGroups: [],
+      householdNames: [],
+    })
+    : undefined;
 
   const matrixMap: Record<string, string[]> = {};
   codes.forEach((c) => {
@@ -159,11 +171,11 @@ async function requestAccessMatrix(query: AccessMatrixQuery): Promise<AccessMatr
       : null;
 
   return {
-    subEvents: events,
+    ...(events !== undefined ? { subEvents: events } : {}),
     invitationCodes: codes,
     totalRecords: pagination.total ?? codes.length,
     totalPages: pagination.totalPages ?? 1,
-    filterOptions: opts,
+    ...(opts !== undefined ? { filterOptions: opts } : {}),
     accessMatrix: matrixMap,
     submittedRsvpCountsByEvent,
   };
@@ -173,11 +185,15 @@ function applyAccessMatrixSnapshot(
   snapshot: AccessMatrixSnapshot,
   setters: AccessMatrixSetters
 ): void {
-  setters.setSubEvents(snapshot.subEvents);
+  if (snapshot.subEvents !== undefined) {
+    setters.setSubEvents(snapshot.subEvents);
+  }
   setters.setInvitationCodes(snapshot.invitationCodes);
   setters.setTotalRecords(snapshot.totalRecords);
   setters.setTotalPages(snapshot.totalPages);
-  setters.setFilterOptions(snapshot.filterOptions);
+  if (snapshot.filterOptions !== undefined) {
+    setters.setFilterOptions(snapshot.filterOptions);
+  }
   setters.setAccessMatrix(snapshot.accessMatrix);
   setters.setSubmittedRsvpCountsByEvent(snapshot.submittedRsvpCountsByEvent);
 }
@@ -230,12 +246,16 @@ async function executeAccessMatrixFetch(params: {
   setHasLoadedOnce: React.Dispatch<React.SetStateAction<boolean>>;
   addToast: ReturnType<typeof useToast>['addToast'];
   isCancelled?: () => boolean;
+  onMetadataLoaded?: () => void;
 }): Promise<void> {
-  const { query, setters, setIsLoading, setHasLoadedOnce, addToast, isCancelled } = params;
+  const { query, setters, setIsLoading, setHasLoadedOnce, addToast, isCancelled, onMetadataLoaded } = params;
   try {
     const snapshot = await requestAccessMatrix(query);
     if (isCancelled?.()) return;
     applyAccessMatrixSnapshot(snapshot, setters);
+    if (snapshot.subEvents !== undefined && snapshot.filterOptions !== undefined) {
+      onMetadataLoaded?.();
+    }
   } catch (err: unknown) {
     if (!isCancelled?.()) {
       notifyAccessMatrixError(err, addToast);
@@ -814,6 +834,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
   const [deletingSubEvent, setDeletingSubEvent] = useState<SubEvent | null>(null);
 
   const latestRequestIdRef = useRef<number>(0);
+  const hasLoadedMetadataRef = useRef<boolean>(false);
 
   const invalidateRsvpSummary = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
@@ -850,6 +871,10 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
   const fetchMatrix = useCallback(
     async (overrides?: Partial<AccessMatrixQuery>) => {
       const requestId = ++latestRequestIdRef.current;
+      const includeFilterOptions =
+        overrides?.includeFilterOptions ?? !hasLoadedMetadataRef.current;
+      const includeSubEventMetadata =
+        overrides?.includeSubEventMetadata ?? !hasLoadedMetadataRef.current;
       setIsLoading(true);
       await executeAccessMatrixFetch({
         query: {
@@ -859,12 +884,17 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
           selectedTagFilter: overrides?.selectedTagFilter ?? selectedTagFilter,
           selectedGroupFilter: overrides?.selectedGroupFilter ?? selectedGroupFilter,
           selectedHouseholdFilter: overrides?.selectedHouseholdFilter ?? selectedHouseholdFilter,
+          includeFilterOptions,
+          includeSubEventMetadata,
         },
         setters: matrixSetters,
         setIsLoading,
         setHasLoadedOnce,
         addToast,
         isCancelled: () => latestRequestIdRef.current !== requestId,
+        onMetadataLoaded: () => {
+          hasLoadedMetadataRef.current = true;
+        },
       });
     },
     [
@@ -882,6 +912,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
   // Fetch matrix when page, debounced search, filters, or pageSize change
   useEffect(() => {
     const requestId = ++latestRequestIdRef.current;
+    const needsFullMetadata = !hasLoadedMetadataRef.current;
     void executeAccessMatrixFetch({
       query: {
         page: currentPage,
@@ -890,12 +921,17 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         selectedTagFilter,
         selectedGroupFilter,
         selectedHouseholdFilter,
+        includeFilterOptions: needsFullMetadata,
+        includeSubEventMetadata: needsFullMetadata,
       },
       setters: matrixSetters,
       setIsLoading,
       setHasLoadedOnce,
       addToast,
       isCancelled: () => latestRequestIdRef.current !== requestId,
+      onMetadataLoaded: () => {
+        hasLoadedMetadataRef.current = true;
+      },
     });
 
     return () => {
@@ -1387,7 +1423,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
       if (editingId) {
         const updated = await updateSubEvent(editingId, payload);
         invalidateRsvpSummary();
-        await fetchMatrix();
+        await fetchMatrix({ includeFilterOptions: true, includeSubEventMetadata: true });
         setSubEvents((prev) =>
           sortSubEventsBySchedule(
             prev.map((evt) =>
@@ -1407,7 +1443,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
         const created = await createSubEvent(payload);
         invalidateRsvpSummary();
         addToast('Sub-event created successfully!', 'success');
-        await fetchMatrix();
+        await fetchMatrix({ includeFilterOptions: true, includeSubEventMetadata: true });
         if (created && created.id) {
           setSubEvents((prev) =>
             prev.some((evt) => evt.id === created.id)
@@ -1441,7 +1477,7 @@ function SubEventsMatrixPageContent({ onProfilerRender }: SubEventsMatrixPagePro
     try {
       await removeSubEvent(target.id);
       invalidateRsvpSummary();
-      await fetchMatrix();
+      await fetchMatrix({ includeFilterOptions: true, includeSubEventMetadata: true });
       setSubEvents((prev) => prev.filter((evt) => evt.id !== target.id));
       setAccessMatrix((prev) => {
         const next: Record<string, string[]> = {};

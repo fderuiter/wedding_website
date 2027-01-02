@@ -956,53 +956,117 @@ export default function InvitationCodesDashboardPage() {
     }
   };
 
-  const fetchSubEventsAndMatrix = async () => {
-    try {
-      const res = await fetch(withBasePath('/api/admin/sub-events/access'));
-      if (res.ok) {
-        const json = await res.json();
-        const data = json.data || json;
+  const hasLoadedSubEventsMetadataRef = useRef(false);
+  const latestAccessMatrixRequestIdRef = useRef(0);
+  const visibleInvitationCodeIdsRef = useRef<string[]>([]);
+
+  const fetchSubEventsAndMatrix = useCallback(
+    async (options?: { includeSubEventMetadata?: boolean; invitationCodeIds?: string[] }) => {
+      const targetIds = (options?.invitationCodeIds ?? visibleInvitationCodeIdsRef.current)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      const includeSubEventMetadata =
+        options?.includeSubEventMetadata ?? !hasLoadedSubEventsMetadataRef.current;
+
+      if (!includeSubEventMetadata && targetIds.length === 0) {
+        return;
+      }
+
+      const requestId = ++latestAccessMatrixRequestIdRef.current;
+      const chunks: string[][] = [];
+      for (let i = 0; i < targetIds.length; i += 100) {
+        chunks.push(targetIds.slice(i, i + 100));
+      }
+      if (chunks.length === 0) {
+        chunks.push([]);
+      }
+
+      try {
         const map: Record<string, Set<string>> = {};
 
-        if (Array.isArray(data.subEvents)) {
-          setSubEvents(data.subEvents);
-          data.subEvents.forEach(
-            (evt: { id: string; allowedInvitationCodeIds?: string[] }) => {
-              if (Array.isArray(evt.allowedInvitationCodeIds)) {
-                evt.allowedInvitationCodeIds.forEach((invId: string) => {
-                  if (!map[invId]) map[invId] = new Set<string>();
-                  map[invId].add(evt.id);
-                });
-              }
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          const chunkIds = chunks[idx];
+          const requestMetadata = idx === 0 && includeSubEventMetadata;
+          const params = new URLSearchParams();
+          params.set('includeAllAllowedIds', 'false');
+          params.set('includeFilterOptions', 'false');
+          params.set('includeSubEventMetadata', String(requestMetadata));
+          if (chunkIds.length > 0) {
+            params.set('invitationCodeIds', chunkIds.join(','));
+            params.set('limit', String(chunkIds.length));
+          } else {
+            params.set('limit', '1');
+          }
+
+          const res = await fetch(withBasePath(`/api/admin/sub-events/access?${params.toString()}`));
+          if (!res.ok || latestAccessMatrixRequestIdRef.current !== requestId) return;
+
+          const json = await res.json();
+          if (latestAccessMatrixRequestIdRef.current !== requestId) return;
+
+          const data = json.data || json;
+
+          if (Array.isArray(data.subEvents)) {
+            if (requestMetadata) {
+              setSubEvents(data.subEvents);
+              hasLoadedSubEventsMetadataRef.current = true;
             }
-          );
+            data.subEvents.forEach(
+              (evt: { id: string; allowedInvitationCodeIds?: string[] }) => {
+                if (Array.isArray(evt.allowedInvitationCodeIds)) {
+                  evt.allowedInvitationCodeIds.forEach((invId: string) => {
+                    if (!map[invId]) map[invId] = new Set<string>();
+                    map[invId].add(evt.id);
+                  });
+                }
+              }
+            );
+          }
+
+          if (Array.isArray(data.invitationCodes)) {
+            data.invitationCodes.forEach(
+              (c: { id: string; allowedSubEventIds?: string[] }) => {
+                if (Array.isArray(c.allowedSubEventIds)) {
+                  if (!map[c.id]) map[c.id] = new Set<string>();
+                  c.allowedSubEventIds.forEach((seId: string) => map[c.id].add(seId));
+                }
+              }
+            );
+          }
         }
 
-        if (Array.isArray(data.invitationCodes)) {
-          data.invitationCodes.forEach(
-            (c: { id: string; allowedSubEventIds?: string[] }) => {
-              if (Array.isArray(c.allowedSubEventIds)) {
-                if (!map[c.id]) map[c.id] = new Set<string>();
-                c.allowedSubEventIds.forEach((seId: string) => map[c.id].add(seId));
-              }
+        setAccessMatrix((prev) => {
+          let changed = false;
+          const next: Record<string, string[]> = { ...prev };
+          const updateEntry = (invId: string, nextIds: string[]) => {
+            const normalized = nextIds.length > 0 ? nextIds : EMPTY_SUB_EVENT_IDS;
+            const prevIds = prev[invId];
+            if (
+              prevIds &&
+              prevIds.length === normalized.length &&
+              prevIds.every((id, idx) => id === normalized[idx])
+            ) {
+              return;
             }
-          );
-        }
-
-        const resolvedMatrix: Record<string, string[]> = {};
-        Object.entries(map).forEach(([invId, set]) => {
-          resolvedMatrix[invId] = Array.from(set);
+            if (!prevIds && normalized.length === 0) {
+              return;
+            }
+            next[invId] = normalized;
+            changed = true;
+          };
+          targetIds.forEach((invId) => {
+            updateEntry(invId, map[invId] ? Array.from(map[invId]) : EMPTY_SUB_EVENT_IDS);
+          });
+          Object.entries(map).forEach(([invId, set]) => {
+            updateEntry(invId, Array.from(set));
+          });
+          return changed ? next : prev;
         });
-        setAccessMatrix(resolvedMatrix);
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
-    }
-  };
-
-  useEffect(() => {
-    fetchSubEventsAndMatrix();
-  }, []);
+    },
+    []
+  );
 
   const accessMatrixRef = useRef(accessMatrix);
   useEffect(() => {
@@ -1039,9 +1103,9 @@ export default function InvitationCodesDashboardPage() {
         e instanceof Error && e.message ? e.message : 'Failed to update sub-event permissions.',
         'error'
       );
-      fetchSubEventsAndMatrix();
+      void fetchSubEventsAndMatrix();
     }
-  }, [addToast, queryClient]);
+  }, [addToast, queryClient, fetchSubEventsAndMatrix]);
 
   const handleSaveGuest = async (id: string, payload: Partial<InvitationCodeDTO>) => {
     try {
@@ -1073,7 +1137,7 @@ export default function InvitationCodesDashboardPage() {
         }
         addToast('Sub-event created successfully.', 'success');
       }
-      fetchSubEventsAndMatrix();
+      void fetchSubEventsAndMatrix({ includeSubEventMetadata: true });
       void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       void fetchAll?.();
     } catch (e: unknown) {
@@ -1104,7 +1168,7 @@ export default function InvitationCodesDashboardPage() {
         setEditingSubEvent(null);
       }
       addToast('Sub-event deleted successfully.', 'success');
-      fetchSubEventsAndMatrix();
+      void fetchSubEventsAndMatrix({ includeSubEventMetadata: true });
       void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       void fetchAll?.();
     } catch (e: unknown) {
@@ -1377,6 +1441,21 @@ export default function InvitationCodesDashboardPage() {
     return filteredCodes.slice(startIdx, startIdx + pageSize);
   }, [filteredCodes, safeCurrentPage, pageSize]);
 
+  const visibleInvitationCodeIds = useMemo(
+    () => paginatedCodes.map((item) => item.id).filter(Boolean),
+    [paginatedCodes]
+  );
+  const visibleInvitationCodeIdsKey = visibleInvitationCodeIds.join(',');
+
+  useEffect(() => {
+    visibleInvitationCodeIdsRef.current = visibleInvitationCodeIds;
+    void fetchSubEventsAndMatrix({
+      includeSubEventMetadata: !hasLoadedSubEventsMetadataRef.current,
+      invitationCodeIds: visibleInvitationCodeIds,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleInvitationCodeIdsKey, fetchSubEventsAndMatrix]);
+
   const allFilteredSelected = useMemo(() => {
     if (filteredCodes.length === 0 || selectedIdsSet.size === 0) return false;
     return filteredCodes.every((item) => selectedIdsSet.has(item.id));
@@ -1568,7 +1647,7 @@ export default function InvitationCodesDashboardPage() {
         await mergeDuplicates(targetHousehold.id, [submission.id]);
         void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
         void queryClient.invalidateQueries({ queryKey: ['admin-onboarding-milestones'] });
-        fetchSubEventsAndMatrix();
+        void fetchSubEventsAndMatrix();
         addToast(
           `Merged ${submission.guestName}'s address into ${targetHousehold.householdName || targetHousehold.guestName}.`,
           'success'
@@ -1582,7 +1661,7 @@ export default function InvitationCodesDashboardPage() {
         );
       }
     },
-    [mergeDuplicates, queryClient, addToast]
+    [mergeDuplicates, queryClient, addToast, fetchSubEventsAndMatrix]
   );
 
   const handleMergeAllMatchedAddressGuests = useCallback(async () => {
@@ -1600,7 +1679,7 @@ export default function InvitationCodesDashboardPage() {
       }
       void queryClient.invalidateQueries({ queryKey: ADMIN_RSVP_SUMMARY_QUERY_KEY });
       void queryClient.invalidateQueries({ queryKey: ['admin-onboarding-milestones'] });
-      fetchSubEventsAndMatrix();
+      void fetchSubEventsAndMatrix();
       setIsAddressMatchReviewOpen(false);
       addToast(
         `Merged ${addressCollectionMatches.length} matched address submission(s) into invited households.`,
@@ -1616,7 +1695,7 @@ export default function InvitationCodesDashboardPage() {
     } finally {
       setIsMergingAddressMatches(false);
     }
-  }, [addressCollectionMatches, mergeDuplicates, queryClient, addToast]);
+  }, [addressCollectionMatches, mergeDuplicates, queryClient, addToast, fetchSubEventsAndMatrix]);
 
   const handlePromoteGuest = useCallback(
     async (item: InvitationCodeDTO) => {
