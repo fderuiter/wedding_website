@@ -931,6 +931,7 @@ describe('verify-setup-guides contract check', () => {
     ];
     delete parsedPkg['lint-staged']['next.config.ts'];
     delete parsedPkg['lint-staged']['{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}'];
+    delete parsedPkg['lint-staged']['{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,.markdownlint-cli2.jsonc}'];
     const standaloneKey =
       '{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json,.github/workflows/*.{yml,yaml},.github/actions/**/action.{yml,yaml}}';
     parsedPkg['lint-staged'][
@@ -956,6 +957,8 @@ describe('verify-setup-guides contract check', () => {
         'package.json: "lint-staged" must route staged files to "check:prose"',
         'package.json: "lint-staged" must route staged ".devcontainer/**" edits to "check:standalone -- --static-only"',
         'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}" to "check:prose"',
+        'package.json: "lint-staged" must route staged files to "lint:markdown"',
+        'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,.markdownlint-cli2.jsonc}" to "lint:markdown"',
         'package.json: "lint-staged" must route staged files to "check:setup-guides"',
         'package.json: "lint-staged" must route staged files to "check:runtime-eol"',
         'package.json: "lint-staged" must route "{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}" to "check:runtime-eol"',

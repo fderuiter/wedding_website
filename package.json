@@ -249,6 +249,7 @@
     "{Dockerfile,.dockerignore,docker-entrypoint.sh,docker-compose*.yml,docker/**,.devcontainer/**,package.json,package-lock.json,.github/workflows/*.{yml,yaml},.github/actions/**/action.{yml,yaml}}": "npm run check:standalone -- --static-only",
     "{*.md,**/*.md,docs-portal/.vitepress/config.mts}": "npm run check:links",
     "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}": "npm run check:prose",
+    "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,.markdownlint-cli2.jsonc}": "npm run lint:markdown",
     "{*.sh,**/*.sh,*.py,**/*.py}": "node scripts/check-scripts.mjs",
     "{.nvmrc,.node-version,.npmrc}": "npm run check:setup-guides",
     "{Dockerfile,docker-compose.yml,.nvmrc,.node-version,.devcontainer/Dockerfile,.devcontainer/docker-compose.yml,package.json,scripts/check-runtime-eol.ts}": "npm run check:runtime-eol",

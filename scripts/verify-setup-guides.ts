@@ -1099,6 +1099,18 @@ export function verifySetupGuides(
   if (!scripts['check:prose']?.includes('scripts/check-doc-prose.py')) {
     errors.push('package.json: "check:prose" must invoke "python3 scripts/check-doc-prose.py"');
   }
+  const lintMarkdownCmd = scripts['lint:markdown'] ?? '';
+  if (
+    !lintMarkdownCmd.includes('markdownlint-cli2') ||
+    !lintMarkdownCmd.includes('README.md') ||
+    !lintMarkdownCmd.includes('CONTRIBUTING.md') ||
+    !lintMarkdownCmd.includes('SECURITY.md') ||
+    !lintMarkdownCmd.includes('CODE_OF_CONDUCT.md')
+  ) {
+    errors.push(
+      'package.json: "lint:markdown" must invoke "markdownlint-cli2" on README.md, CONTRIBUTING.md, SECURITY.md, and CODE_OF_CONDUCT.md'
+    );
+  }
 
   const qualityStepsSource = qualityStepsRaw || checkQualityRaw;
   if (!qualityStepsRaw) {
@@ -1145,6 +1157,9 @@ export function verifySetupGuides(
   }
   if (!staticStepScripts.includes('check:prose')) {
     errors.push('scripts/quality/quality-steps.mjs: staticSteps must include "check:prose"');
+  }
+  if (!staticStepScripts.includes('lint:markdown')) {
+    errors.push('scripts/quality/quality-steps.mjs: staticSteps must include "lint:markdown"');
   }
 
   const checkPrePushCmd = scripts['check:pre-push'] ?? '';
@@ -1320,6 +1335,7 @@ export function verifySetupGuides(
     'check:standalone',
     'check:links',
     'check:prose',
+    'lint:markdown',
     'check:setup-guides',
     'check:runtime-eol',
     'check:runbooks',
@@ -1389,6 +1405,20 @@ export function verifySetupGuides(
       'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,docs/assets/*.svg}" to "check:prose"'
     );
   }
+  const hasMarkdownLintRouting = Object.entries(lintStagedConfig).some(
+    ([pattern, cmd]) =>
+      pattern.includes('README.md') &&
+      pattern.includes('CONTRIBUTING.md') &&
+      pattern.includes('SECURITY.md') &&
+      pattern.includes('CODE_OF_CONDUCT.md') &&
+      pattern.includes('.markdownlint-cli2.jsonc') &&
+      cmd.includes('lint:markdown')
+  );
+  if (!hasMarkdownLintRouting) {
+    errors.push(
+      'package.json: "lint-staged" must route "{README.md,CONTRIBUTING.md,SECURITY.md,CODE_OF_CONDUCT.md,.markdownlint-cli2.jsonc}" to "lint:markdown"'
+    );
+  }
   const hasToolchainGuidesRouting = Object.entries(lintStagedConfig).some(
     ([pattern, cmd]) =>
       pattern.includes('.nvmrc') &&
@@ -1434,6 +1464,8 @@ export function verifySetupGuides(
       !docText.includes(UNIFIED_ESLINT_LINT_STAGED_KEY) ||
       !docText.includes('docs-portal/.vitepress/config.mts') ||
       !docText.includes('check:prose') ||
+      !docText.includes('lint:markdown') ||
+      !docText.includes('.markdownlint-cli2.jsonc') ||
       !docText.includes('.devcontainer/**') ||
       !docText.includes('check:setup-guides') ||
       !docText.includes('check:runtime-eol') ||

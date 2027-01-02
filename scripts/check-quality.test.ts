@@ -194,12 +194,20 @@ describe('check-quality', () => {
     expect(pkg.scripts['check:version-parity']).toBe('npx tsx scripts/prepare-release.ts --check');
     expect(pkg.scripts['check:runtime-eol']).toBe('npx tsx scripts/check-runtime-eol.ts');
     expect(pkg.scripts['check:prose']).toBe('python3 scripts/check-doc-prose.py');
+    expect(pkg.scripts['lint:markdown']).toBe(
+      'markdownlint-cli2 README.md CONTRIBUTING.md SECURITY.md CODE_OF_CONDUCT.md'
+    );
     expect(pkg.scripts['check:scripts']).toBe('node scripts/check-scripts.mjs');
     const proseStep = staticSteps.find(
       (s) => s.script === 'check:prose' && s.command === 'npm run check:prose'
     );
     expect(proseStep).toBeDefined();
     expect(proseStep?.remediation).toContain('scripts/check-doc-prose.py');
+    const markdownLintStep = staticSteps.find(
+      (s) => s.script === 'lint:markdown' && s.command === 'npm run lint:markdown'
+    );
+    expect(markdownLintStep).toBeDefined();
+    expect(markdownLintStep?.remediation).toContain('.markdownlint-cli2.jsonc');
     const scriptsStep = staticSteps.find(
       (s) => s.script === 'check:scripts' && s.command === 'npm run check:scripts'
     );
@@ -288,6 +296,7 @@ describe('check-quality', () => {
         'lint:unused',
         'check:audit',
         'check:doc-sync',
+        'lint:markdown',
         'check:scripts',
       ])
     );
